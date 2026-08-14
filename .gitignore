@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+configs_apis_jb.txt
 local.settings.json
 .venv/
 venv/

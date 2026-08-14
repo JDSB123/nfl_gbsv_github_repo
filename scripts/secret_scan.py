@@ -15,7 +15,12 @@ EXCLUDED_PARTS = {
     "__pycache__",
     "node_modules",
 }
-EXCLUDED_NAMES = {".env", "GBSV_NFL_AGENT_BOOTSTRAP.zip", "uv.lock"}
+EXCLUDED_NAMES = {
+    ".env",
+    "GBSV_NFL_AGENT_BOOTSTRAP.zip",
+    "configs_apis_jb.txt",
+    "uv.lock",
+}
 PATTERNS = {
     "private_key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     "azure_connection_string": re.compile(r"DefaultEndpointsProtocol=https?;.*AccountKey=", re.I),

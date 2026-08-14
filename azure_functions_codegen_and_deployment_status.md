@@ -9,7 +9,7 @@ Updated: 2026-08-14 UTC
 | Git/environment skeleton | Complete | Git initialized on `main`; workspace Python 3.12 `.venv`; `uv.lock`; `.env` and `.venv` ignored. |
 | Secret scan | Complete | Repository-local non-value-printing scan: zero findings. |
 | Provider documentation | Complete for initial sources | Current official provider evidence and source gaps recorded under `docs/provider_research`. |
-| Live provider probes | Blocked by local configuration | `THE_ODDS_API_KEY` and `VIRTUAL_CROSSING_API_KEY` are absent/blank. Actual sportsbook NFL availability and historical entitlement remain `UNKNOWN`. |
+| Live provider probes | Partial authenticated evidence | The Odds API zero-credit health/current-event probe returned HTTP 200 with 272 preserved NFL event records and quota-header names. Bookmaker 15-cell coverage and historical entitlement remain `UNKNOWN`. Virtual Crossing is configured but not yet probed. |
 | Canonical domain/invariant | Complete foundation | Typed UTC records, all 32 NFL franchises, deterministic event IDs, and exactly 15 cells per game. |
 | Odds ingestion/replay | Complete foundation | Current adapter, immutable content-addressed raw store, direct-quote normalization, team-total split, replay and malformed-side tests. |
 | Weather ingestion | Complete foundation | UTC Timeline adapter and raw persistence; live/historical entitlement probe blocked. |

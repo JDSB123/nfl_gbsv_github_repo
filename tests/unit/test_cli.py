@@ -1,8 +1,23 @@
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
 from typer.testing import CliRunner
 
 from gbsv_nfl.cli import app
+from gbsv_nfl.settings import get_settings
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+    monkeypatch.delenv("VIRTUAL_CROSSING_API_KEY", raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def test_doctor_reports_scope_without_secrets() -> None:

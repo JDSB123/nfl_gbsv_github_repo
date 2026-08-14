@@ -1,7 +1,7 @@
 # The Odds API Capability Matrix
 
-Evidence review timestamp: 2026-08-14 UTC  
-Live probe status: `BLOCKED_NOT_CONFIGURED` (`THE_ODDS_API_KEY` is absent/blank)  
+Evidence review timestamp: 2026-08-14 UTC
+Live probe status: `PARTIAL_AUTHENTICATED` (`/sports` and NFL `/events` returned HTTP 200; 272 event records were preserved; quota-header names were present)
 NFL sport key from current official documentation: `americanfootball_nfl`
 
 ## Evidence policy
@@ -44,7 +44,7 @@ The official documentation confirms accepted API routes and market-key vocabular
 | FG | Away Team Total | away-team outcome in `team_totals` | `UNKNOWN` — live probe blocked |
 | FG | Home Team Total | home-team outcome in `team_totals` | `UNKNOWN` — live probe blocked |
 
-No bookmaker is listed as supporting any cell because no authenticated current NFL response was available. Once configured, the probe must record availability by event, bookmaker, provider timestamp, ingestion timestamp, response hash, and reason for absence.
+No bookmaker is listed as supporting any cell because event-market and event-odds responses have not yet been captured. The authenticated zero-credit probe established access and current NFL event visibility, but it did not establish sportsbook or 15-cell coverage. The next probe must record availability by event, bookmaker, provider timestamp, ingestion timestamp, response hash, and reason for absence.
 
 ## Documented quota and timing behavior
 
@@ -69,10 +69,10 @@ The pages were fetched on 2026-08-14. Terms and redistribution rights require ex
 
 ## Required authenticated probe
 
-When `THE_ODDS_API_KEY` is locally configured:
+Authenticated progress and remaining work:
 
-1. Call `/sports?all=true` (zero documented quota cost) and verify `americanfootball_nfl` from the actual response.
-2. Call NFL `/events` (zero documented quota cost).
+1. Complete: call `/sports?all=true` (zero documented quota cost) and receive HTTP 200.
+2. Complete: call NFL `/events` (zero documented quota cost), receive HTTP 200, and preserve 272 event records.
 3. For a current event, call `/markets?regions=us` and preserve the immutable raw response.
 4. Intersect recently seen response keys with the documented scope keys; do not request invented keys.
 5. Fetch only returned scope keys from event odds.

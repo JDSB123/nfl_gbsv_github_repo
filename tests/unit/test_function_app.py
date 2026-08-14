@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import azure.functions as func
 import pytest
@@ -14,7 +15,10 @@ def _request(route: str) -> func.HttpRequest:
     )
 
 
-def test_health_is_secret_safe_and_reports_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_is_secret_safe_and_reports_invariant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
     monkeypatch.delenv("VIRTUAL_CROSSING_API_KEY", raising=False)
     response = health(_request("health"))

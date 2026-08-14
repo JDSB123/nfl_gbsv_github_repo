@@ -1,7 +1,7 @@
 # Virtual Crossing Capability Evidence
 
 Evidence review timestamp: 2026-08-14 UTC  
-Live probe status: `BLOCKED_NOT_CONFIGURED` (`VIRTUAL_CROSSING_API_KEY` is absent/blank)
+Live probe status: `CONFIGURED_NOT_PROBED` (the key is present only in ignored local configuration; no request or entitlement claim has been made)
 
 Current official documentation recommends the Timeline Weather API for new work. The legacy API is scheduled for retirement on 2026-12-31 and will not be used.
 
