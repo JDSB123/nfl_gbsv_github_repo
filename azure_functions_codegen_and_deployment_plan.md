@@ -1,0 +1,26 @@
+# Azure Functions Code Generation and Deployment Plan
+
+Updated: 2026-08-14 UTC
+
+## Immutable scope
+
+NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` crossed with spread, total, moneyline, away team total, and home team total. Missing quoted markets are `UNAVAILABLE` with provenance and reason. Provider quotes are never fabricated or algebraically substituted.
+
+## Execution phases
+
+1. Bootstrap: audit local tools/authentication, initialize Git, create a Python 3.12 `uv` environment and package skeleton, scan for secrets, and establish lint/type/test gates.
+2. Provider evidence: safely probe only configured providers, preserve sanitized response evidence, and verify capability claims against current official documentation and actual responses.
+3. Canonical domain: implement typed UTC-aware game/provider/odds/availability models, canonical NFL identities, and the 15-cell invariant.
+4. Ingestion and storage: implement provider adapters, immutable content-addressed raw persistence, normalization, deduplication, and replay tests.
+5. Historical and live paths: coverage reports, point-in-time datasets, leakage checks, baselines, and complete 15-cell exports.
+6. Azure/ADO: after local gates pass, discover existing resources without mutation, then prepare isolated non-production IaC using managed identity, Key Vault, monitoring, and Flex Consumption if Azure Functions is selected.
+
+## Validation gates
+
+- Python 3.12 environment reproducible from lockfile.
+- Ruff, mypy, and pytest pass; coverage target at least 80%.
+- No secret values logged or committed.
+- UTC-awareness and point-in-time rules tested.
+- Exactly 15 unique output cells per game, including explicit unavailable states.
+- Provider capabilities supported by dated official documentation and/or actual sanitized responses.
+- No Azure/ADO provisioning or mutation before local gates and discovery.

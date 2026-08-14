@@ -1,0 +1,101 @@
+from datetime import UTC, datetime
+
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.evaluation.coverage import coverage_by_cell
+from gbsv_nfl.providers.normalization import normalize_event_odds
+
+
+def test_sanitized_direct_quotes_replay_without_derived_team_totals() -> None:
+    payload = {
+        "id": "sanitized-event",
+        "home_team": "Philadelphia Eagles",
+        "away_team": "Dallas Cowboys",
+        "bookmakers": [
+            {
+                "key": "sanitized-book",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "last_update": "2026-08-14T20:00:00Z",
+                        "outcomes": [
+                            {"name": "Dallas Cowboys", "price": 2.2},
+                            {"name": "Philadelphia Eagles", "price": 1.75},
+                        ],
+                    },
+                    {
+                        "key": "team_totals_q1",
+                        "last_update": "2026-08-14T20:00:00Z",
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "description": "Dallas Cowboys",
+                                "price": 1.9,
+                                "point": 3.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "Dallas Cowboys",
+                                "price": 1.9,
+                                "point": 3.5,
+                            },
+                            {
+                                "name": "Over",
+                                "description": "Philadelphia Eagles",
+                                "price": 1.8,
+                                "point": 6.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "Philadelphia Eagles",
+                                "price": 2.0,
+                                "point": 6.5,
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    observations = normalize_event_odds(
+        payload,
+        game_id="game-1",
+        raw_payload_ref="raw/test.json.gz#sha256=test-only",
+        ingested_at_utc=datetime(2026, 8, 14, 20, 1, tzinfo=UTC),
+    )
+    cells = {(observation.segment, observation.market) for observation in observations}
+    assert cells == {
+        (Segment.FULL_GAME, Market.MONEYLINE),
+        (Segment.FIRST_QUARTER, Market.AWAY_TEAM_TOTAL),
+        (Segment.FIRST_QUARTER, Market.HOME_TEAM_TOTAL),
+    }
+    assert all(not observation.source_quality_flags for observation in observations)
+    coverage = coverage_by_cell(observations)
+    assert len(coverage) == 15
+    assert sum(row.games_with_quote > 0 for row in coverage) == 3
+
+
+def test_one_sided_market_is_detected() -> None:
+    payload = {
+        "id": "sanitized-event",
+        "home_team": "Philadelphia Eagles",
+        "away_team": "Dallas Cowboys",
+        "bookmakers": [
+            {
+                "key": "sanitized-book",
+                "markets": [
+                    {
+                        "key": "totals_h1",
+                        "last_update": "2026-08-14T20:00:00Z",
+                        "outcomes": [{"name": "Over", "price": 1.9, "point": 23.5}],
+                    }
+                ],
+            }
+        ],
+    }
+    observations = normalize_event_odds(
+        payload,
+        game_id="game-1",
+        raw_payload_ref="test-only",
+        ingested_at_utc=datetime(2026, 8, 14, 20, 1, tzinfo=UTC),
+    )
+    assert observations[0].source_quality_flags == ("MALFORMED_ONE_SIDED_MARKET",)

@@ -1,0 +1,87 @@
+# Azure Deployment Verification
+
+Verified: 2026-08-14 UTC
+
+## Deployment target
+
+- Subscription: Azure Green Bier Capital (`3a1a4a94-45a5-4f7c-8ada-97978221052c`)
+- Tenant: Green Bier Capital (`18ee0910-417d-4a81-a3f5-7945bdbd5a78`)
+- Resource group: `nfl_gbsv_v1.26_az_rg`
+- Location: `centralus`
+- Azure Developer CLI environment: `nfl-gbsv-v126-dev`
+- Service endpoint: `https://azfnw4mvyt43ca5us.azurewebsites.net/`
+
+## Complete project resource inventory
+
+Azure Resource Graph considered all accessible subscriptions and found eight
+matching project resources. All eight reside in the dedicated resource group;
+none were found outside it.
+
+| Resource | Type | Location | State |
+| --- | --- | --- | --- |
+| `azfnw4mvyt43ca5us` | Function App | Central US | Running and verified |
+| `azplnw4mvyt43ca5us` | Flex Consumption plan | Central US | Succeeded |
+| `azstw4mvyt43ca5us` | Storage account | Central US | Succeeded |
+| `azkvw4mvyt43ca5us` | Key Vault | Central US | Succeeded |
+| `azidw4mvyt43ca5us` | User-assigned managed identity | Central US | Available |
+| `azaiw4mvyt43ca5us` | Application Insights | Central US | Succeeded |
+| `azlogw4mvyt43ca5us` | Log Analytics workspace | Central US | Succeeded |
+| `Failure Anomalies - azaiw4mvyt43ca5us` | Smart detector alert rule | Global | App Insights-managed |
+
+The seven authored resources carry the complete workload tag set. The
+App Insights-managed alert carries the four mandatory governance tags inherited
+by subscription policy. Every resource has `costCenter=gbsv`,
+`workload=nfl-predictions`, `owner=jb@greenbiercapital.com`, and
+`environment=dev`.
+
+## Runtime and endpoint verification
+
+- Hosting plan: `FC1` / `FlexConsumption`; Linux Function App.
+- Runtime: Python 3.12 through `functionAppConfig.runtime`.
+- Deployment package: dedicated blob container with user-assigned identity authentication.
+- Indexed functions: exactly `health` and `scope`.
+- Anonymous `health` and `scope` requests: HTTP 401.
+- Key-authenticated `health`: HTTP 200 and `status=ready`.
+- Key-authenticated `scope`: HTTP 200, NFL only, exactly 15 unique cells.
+- Provider state: The Odds API and Virtual Crossing both explicitly `not_configured`.
+- Function keys were held only in a transient shell variable and were not printed or persisted.
+
+## Security and role verification
+
+- Storage: TLS 1.2, shared-key access disabled, public blob access disabled.
+- Key Vault: role-based access enabled, soft delete enabled, purge protection enabled.
+- Function App: HTTPS only; diagnostic setting sends all logs and metrics to the contained workspace.
+- Managed identity `azidw4mvyt43ca5us` has only resource-scoped data-plane roles:
+  - Storage Blob Data Owner
+  - Storage Blob Data Contributor
+  - Storage Queue Data Contributor
+  - Storage Table Data Contributor
+  - Key Vault Secrets User
+  - Monitoring Metrics Publisher
+- No generic application-identity Contributor or Owner assignment exists.
+
+## Telemetry verification
+
+Workspace Application Insights traces confirmed:
+
+- Two functions loaded.
+- Both HTTP routes mapped.
+- `Functions.health` succeeded in 13 milliseconds.
+- `Functions.scope` succeeded in 12 milliseconds.
+- The health trace recorded the expected 15-cell invariant.
+
+## Deployment attempts and recovery
+
+1. FC1 rejected the redundant legacy `FUNCTIONS_WORKER_RUNTIME` setting. It was
+   removed because runtime is defined in `functionAppConfig`; the corrected
+   infrastructure was fully revalidated and provisioned idempotently.
+2. The first successful application upload indexed zero functions. Telemetry
+   identified `ModuleNotFoundError: No module named 'gbsv_nfl'` even though the
+   package contained `src/gbsv_nfl` and the app setting contained `PYTHONPATH`.
+   The entry point now bootstraps its packaged source directory before imports.
+3. All gates and the authoritative validation workflow passed again. The
+   application-only redeployment succeeded, both functions indexed, authenticated
+   endpoint checks passed, and telemetry confirmed successful execution.
+
+No shared Azure resource was modified or deleted. No cleanup command was needed;
+all recovery was idempotent and remained inside the dedicated resource group.

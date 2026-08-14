@@ -1,0 +1,35 @@
+{
+    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.terminal.useEnvFile": true,
+    "flake8.enabled": false,
+    "mypy-type-checker.importStrategy": "fromEnvironment",
+    "mypy-type-checker.interpreter": [
+        "${workspaceFolder}\\.venv\\Scripts\\python.exe"
+    ],
+    "mypy-type-checker.args": [
+        "--config-file=${workspaceFolder}\\pyproject.toml"
+    ],
+    "terminal.integrated.cwd": "${workspaceFolder}",
+    "workbench.panel.defaultLocation": "right",
+    "cSpell.words": [
+        "azd",
+        "Entra",
+        "gitleaks",
+        "gzip",
+        "IaC",
+        "lockfile",
+        "Moneyline",
+        "mypy",
+        "nflfastR",
+        "nflverse",
+        "npm",
+        "pytest",
+        "Sportradar",
+        "timezone",
+        "trufflehog",
+        "uv",
+        "vig"
+    ],
+    "audioCues.enabled": false,
+    "accessibility.signals.enabled": false
+}

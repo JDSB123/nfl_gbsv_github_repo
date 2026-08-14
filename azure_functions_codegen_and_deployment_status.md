@@ -1,0 +1,33 @@
+# Azure Functions Code Generation and Deployment Status
+
+Updated: 2026-08-14 UTC
+
+| Phase | Status | Evidence |
+| --- | --- | --- |
+| Governing instructions | Complete | `START_HERE.md` and `AGENTS.md` read completely. |
+| Local environment audit | Complete | Host, runtimes, Docker, Git, Azure/ADO tools and isolated auth contexts recorded in `docs/audits/LOCAL_ENVIRONMENT_AUDIT.md`. |
+| Git/environment skeleton | Complete | Git initialized on `main`; workspace Python 3.12 `.venv`; `uv.lock`; `.env` and `.venv` ignored. |
+| Secret scan | Complete | Repository-local non-value-printing scan: zero findings. |
+| Provider documentation | Complete for initial sources | Current official provider evidence and source gaps recorded under `docs/provider_research`. |
+| Live provider probes | Blocked by local configuration | `THE_ODDS_API_KEY` and `VIRTUAL_CROSSING_API_KEY` are absent/blank. Actual sportsbook NFL availability and historical entitlement remain `UNKNOWN`. |
+| Canonical domain/invariant | Complete foundation | Typed UTC records, all 32 NFL franchises, deterministic event IDs, and exactly 15 cells per game. |
+| Odds ingestion/replay | Complete foundation | Current adapter, immutable content-addressed raw store, direct-quote normalization, team-total split, replay and malformed-side tests. |
+| Weather ingestion | Complete foundation | UTC Timeline adapter and raw persistence; live/historical entitlement probe blocked. |
+| Coverage and pricing | Complete foundation | Explicit 15-cell coverage rows, American/decimal conversion and proportional margin-free utility. |
+| Local validation | Passing | 31 tests; 95.58% coverage; Ruff, strict static typing, secret scan, Bicep compile, clean Functions host startup, and live local endpoints pass. |
+| Functions application | Generated; locally validated | Python v2 function app exposes function-authenticated health and exact 15-cell scope endpoints. |
+| Azure infrastructure | Validated | Authoritative Azure validation workflow complete; Bicep compile, policy review, read-only preview, package, RBAC review, and proof pass. |
+| Historical/model/live pipeline | Not started | Requires genuine provider history; no synthetic production outputs will be substituted. |
+| Azure/ADO discovery | Deferred | Authentication audited; discovery starts only after local data/provider gates. |
+| Deployment | Complete | Dedicated FC1 stack provisioned; corrected application deployed; no shared resource changed or deleted. |
+| Post-deployment verification | Complete | Two functions indexed; authenticated endpoints, 15-cell invariant, telemetry, RBAC, security posture, tags, and containment passed. |
+
+## Failures and recovery
+
+- Deterministic compressed storage initially used an unsupported convenience API; changed to the lower-level file API that accepts a fixed modification time.
+- Initial type/lint/coverage failures were corrected and validated.
+- A 101-character test line was wrapped; the final all-gates rerun passed.
+
+## Blocker resolution
+
+Configure provider keys locally in ignored `.env` or process environment; never place key values in chat. Then run authenticated low-cost capability probes and persist actual responses before asserting any book/cell availability.

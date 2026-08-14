@@ -1,0 +1,41 @@
+from datetime import UTC, datetime
+
+import pytest
+
+from gbsv_nfl.canonical.events import canonical_game_id
+from gbsv_nfl.canonical.teams import NFL_TEAMS, resolve_team
+
+
+def test_exactly_32_current_franchises_are_canonical() -> None:
+    assert len(NFL_TEAMS) == 32
+    assert len({team.team_id for team in NFL_TEAMS}) == 32
+
+
+def test_historical_alias_resolves_to_franchise_identity() -> None:
+    assert resolve_team("Oakland Raiders").team_id == "LV"
+    assert resolve_team("Washington Football Team").team_id == "WAS"
+
+
+def test_canonical_game_id_is_provider_independent_and_deterministic() -> None:
+    kickoff = datetime(2026, 9, 11, 0, 20, tzinfo=UTC)
+    first = canonical_game_id("Philadelphia Eagles", "Dallas Cowboys", kickoff)
+    second = canonical_game_id("PHI", "DAL", kickoff)
+    assert first == second
+    assert first.startswith("nfl-")
+
+
+def test_unknown_alias_is_quarantined_not_guessed() -> None:
+    with pytest.raises(ValueError, match="unknown NFL team alias"):
+        resolve_team("New York")
+
+
+def test_naive_kickoff_is_rejected() -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        canonical_game_id("Philadelphia Eagles", "Dallas Cowboys", datetime(2026, 9, 11))
+
+
+def test_same_team_game_is_rejected() -> None:
+    with pytest.raises(ValueError, match="must differ"):
+        canonical_game_id(
+            "Philadelphia Eagles", "PHI", datetime(2026, 9, 11, tzinfo=UTC)
+        )
