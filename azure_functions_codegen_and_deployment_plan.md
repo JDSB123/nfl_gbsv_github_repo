@@ -14,6 +14,7 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 4. Ingestion and storage: implement provider adapters, immutable content-addressed raw persistence, normalization, deduplication, and replay tests.
 5. Historical and live paths: coverage reports, point-in-time datasets, leakage checks, baselines, and complete 15-cell exports.
 6. Azure/ADO: after local gates pass, discover existing resources without mutation, then prepare isolated non-production IaC using managed identity, Key Vault, monitoring, and Flex Consumption if Azure Functions is selected.
+7. Continuous integration: register a secretless Azure DevOps YAML pipeline that restores the locked environment, runs every local quality gate, compiles Bicep, validates the Function package, publishes auditable results, and protects `main` with required automatic build validation.
 
 ## Validation gates
 
@@ -24,3 +25,4 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 - Exactly 15 unique output cells per game, including explicit unavailable states.
 - Provider capabilities supported by dated official documentation and/or actual sanitized responses.
 - No Azure/ADO provisioning or mutation before local gates and discovery.
+- Every pull request targeting `main` must pass the registered CI pipeline before completion.

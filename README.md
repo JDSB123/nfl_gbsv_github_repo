@@ -25,8 +25,13 @@ Never paste secrets into prompts or commit `.env`.
 
 - `uv run ruff check .`
 - `uv run mypy`
-- `uv run pytest`
+- `uv run python -m pytest`
 - `uv run python scripts/secret_scan.py`
+
+The Azure DevOps CI definition in [.pipelines/ci.yml](.pipelines/ci.yml) repeats these
+gates from the frozen lockfile, compiles the Bicep templates, validates the Azure
+Functions package, and publishes test, coverage, infrastructure, and package artifacts.
+Pull requests targeting `main` must satisfy its required build-validation policy.
 
 ## Azure Functions deployment
 
