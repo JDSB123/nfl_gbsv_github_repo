@@ -14,7 +14,8 @@ Exactly:
 ## Local setup
 
 1. Use Python 3.12.
-2. Run `uv sync --all-groups`.
+2. Run `pwsh -NoProfile -File scripts/bootstrap_local.ps1`. This restores the frozen
+	Python environment and the exact repository-local Functions Core Tools version.
 3. Copy `.env.example` to ignored `.env` and configure keys locally.
 4. Run `uv run gbsv-nfl doctor`.
 5. Run the validation commands below.
@@ -32,6 +33,24 @@ The Azure DevOps CI definition in [.pipelines/ci.yml](.pipelines/ci.yml) repeats
 gates from the frozen lockfile, compiles the Bicep templates, validates the Azure
 Functions package, and publishes test, coverage, infrastructure, and package artifacts.
 Pull requests targeting `main` must satisfy its required build-validation policy.
+
+## VS Code workflow and boundaries
+
+- **Local:** use **Run and Debug > Attach to Python Functions** or press F5. The
+	pre-launch task restores locked tools and starts the host on port 7072. VS Code is
+	pinned to `.venv` and `.tools/functions-core-tools`; it does not use the globally
+	installed preview Functions Core Tools. The ignored `.azurite` directory provides
+	repository-local development storage and is started before the Functions host. The
+	post-debug task stops only processes whose ancestry is scoped to this repository.
+- **Azure DevOps:** use pull requests into protected `main`. The YAML pipeline remains
+	the authoritative clean-agent validation and package build path.
+- **Azure:** use only the reviewed `azd`/Bicep commands below, with the selected
+	`nfl-gbsv-v126-dev` environment targeting `nfl_gbsv_v1.26_az_rg`. Do not use the
+	Azure Functions extension's direct Publish command for infrastructure changes.
+
+The ignored `local.settings.json`, `.env`, `.azure`, `.venv`, and installed `.tools`
+payload remain machine-local. Only tool manifests and VS Code workflow metadata are
+tracked.
 
 ## Azure Functions deployment
 

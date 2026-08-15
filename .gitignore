@@ -5,7 +5,12 @@ configs_apis_jb.txt
 local.settings.json
 .venv/
 venv/
-.tools/
+.tools/*
+!.tools/functions-core-tools/
+.tools/functions-core-tools/*
+!.tools/functions-core-tools/package.json
+!.tools/functions-core-tools/package-lock.json
+.azurite/
 node_modules/
 __pycache__/
 *.py[cod]

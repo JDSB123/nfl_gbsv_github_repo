@@ -1,0 +1,62 @@
+{
+  "verified_at_utc": "2026-08-15T00:10:08Z",
+  "local": {
+    "python": "3.12.10",
+    "environment": ".venv",
+    "user_site_enabled": false,
+    "functions_core_tools": "4.11.0",
+    "azurite": "3.36.0",
+    "functions_port": 7072,
+    "debug_port": 9091,
+    "host_startup": "clean",
+    "health_status": "ready",
+    "cell_count": 15,
+    "unique_cell_count": 15,
+    "tests_passed": 31,
+    "coverage_percent": 95.58,
+    "secret_scan_findings": 0,
+    "cleanup_ports_closed": [7072, 9091, 10000, 10001, 10002],
+    "npm_audit": {
+      "critical": 0,
+      "high": 3,
+      "moderate": 8,
+      "low": 0,
+      "scope": "ignored_loopback_local_development_tools"
+    }
+  },
+  "azure_devops": {
+    "organization": "https://dev.azure.com/greenbiercapital",
+    "project": "gbsv-dashboard",
+    "repository": "nfl_gbsv_AZDO",
+    "repository_id": "1ad0a9a7-5f28-48e8-afc2-d9560cc4623f",
+    "pipeline_id": 12,
+    "pipeline_name": "nfl-gbsv-ci",
+    "pipeline_yaml": ".pipelines/ci.yml",
+    "latest_verified_run_id": 1575,
+    "latest_verified_run_result": "succeeded",
+    "main_build_policy_id": 10,
+    "main_build_policy_enabled": true,
+    "main_build_policy_blocking": true,
+    "main_build_policy_scope": "refs/heads/main"
+  },
+  "azure": {
+    "subscription_id": "3a1a4a94-45a5-4f7c-8ada-97978221052c",
+    "azd_environment": "nfl-gbsv-v126-dev",
+    "resource_group": "nfl_gbsv_v1.26_az_rg",
+    "location": "centralus",
+    "function_app": "azfnw4mvyt43ca5us",
+    "function_app_state": "Running",
+    "function_app_identity": "UserAssigned",
+    "resource_count": 8,
+    "resources": [
+      "Failure Anomalies - azaiw4mvyt43ca5us",
+      "azaiw4mvyt43ca5us",
+      "azkvw4mvyt43ca5us",
+      "azidw4mvyt43ca5us",
+      "azlogw4mvyt43ca5us",
+      "azstw4mvyt43ca5us",
+      "azplnw4mvyt43ca5us",
+      "azfnw4mvyt43ca5us"
+    ]
+  }
+}

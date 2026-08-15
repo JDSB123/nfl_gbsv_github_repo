@@ -22,6 +22,7 @@ Updated: 2026-08-14 UTC
 | Deployment | Complete | Dedicated FC1 stack provisioned; corrected application deployed; no shared resource changed or deleted. |
 | Post-deployment verification | Complete | Two functions indexed; authenticated endpoints, 15-cell invariant, telemetry, RBAC, security posture, tags, and containment passed. |
 | Azure DevOps CI | Complete | Pipeline 12 (`nfl-gbsv-ci`) hosted run 1571 passed against commit `8aef270`; all 17 timeline tasks succeeded. Blocking automatic build policy 10 is enabled for the exact `main` branch scope. |
+| VS Code local/AZDO/Azure boundaries | Complete | F5 task chain pins `.venv`, Functions Core Tools 4.11.0, and Azurite 3.36.0; clean host startup, debug port, both endpoints, 15 unique cells, scoped cleanup, Azure DevOps pipeline/policy, azd target, and deployed RG inventory verified. |
 
 ## Failures and recovery
 

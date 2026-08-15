@@ -15,6 +15,7 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 5. Historical and live paths: coverage reports, point-in-time datasets, leakage checks, baselines, and complete 15-cell exports.
 6. Azure/ADO: after local gates pass, discover existing resources without mutation, then prepare isolated non-production IaC using managed identity, Key Vault, monitoring, and Flex Consumption if Azure Functions is selected.
 7. Continuous integration: register a secretless Azure DevOps YAML pipeline that restores the locked environment, runs every local quality gate, compiles Bicep, validates the Function package, publishes auditable results, and protects `main` with required automatic build validation.
+8. VS Code orchestration: commit reviewed workspace metadata that pins Python to `.venv` and Functions Core Tools to a repository-local exact version, supports local F5 debugging on port 7072, exposes the same quality gates as CI, and preserves `azd`/Bicep as the only infrastructure deployment workflow.
 
 ## Validation gates
 
@@ -26,3 +27,5 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 - Provider capabilities supported by dated official documentation and/or actual sanitized responses.
 - No Azure/ADO provisioning or mutation before local gates and discovery.
 - Every pull request targeting `main` must pass the registered CI pipeline before completion.
+- VS Code local execution must not resolve the globally installed preview Functions Core Tools or add external Python analysis paths.
+- VS Code metadata must not contain secrets, Azure credentials, or an alternate one-click infrastructure mutation path.
