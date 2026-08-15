@@ -1,6 +1,6 @@
 # GBSV NFL Roadmap
 
-Updated: 2026-08-14 UTC
+Updated: 2026-08-15 UTC
 
 ## Delivered locally
 
@@ -13,6 +13,12 @@ Updated: 2026-08-14 UTC
 - Virtual Crossing UTC Timeline adapter with immutable raw persistence.
 - Contract, replay and invariant tests; Ruff, strict mypy, coverage and secret gates.
 - Current official provider research with blockers and source-gap ranking.
+- nflverse schedule ingestion through an immutable commit URL, exact-byte checksum,
+  strict schema contract, documented Eastern-to-UTC normalization, canonical game and
+  venue mappings, neutral-site handling, and per-game roof observations.
+- A live public nflverse ingestion verified 272 records for the 2026 season, including
+  eight neutral-site games. Schedule odds columns are explicitly excluded from
+  direct-quote models.
 
 ## Authenticated access and remaining license gates
 
@@ -21,14 +27,14 @@ Updated: 2026-08-14 UTC
 - Historical odds subscription verification and backfill remain unproven.
 - Virtual Crossing is configured locally; current weather and historical-forecast entitlement remain unproven until probed.
 - xAI/Grok is configured locally but is not a canonical sports-data or odds source and has no production adapter.
-- SportsDataIO period/team-total and betting-split proof-of-concept still requires licensed API access.
 - Action Network account credentials are not API authorization and will not be used for scraping or undocumented endpoints.
 
 Keys must be supplied through ignored `.env` or process environment, never chat or source control.
 
 ## Next local engineering increments
 
-1. Add canonical venues, roof histories and schedule-source ingestion.
+1. Resolve canonical venue coordinates and venue-local timezones from a separately
+   verified source; nflverse does not supply those fields.
 2. Persist normalized observations in an analytical table with deterministic dedupe keys.
 3. Produce a machine-readable 15-cell coverage report by event/book/date.
 4. Add point-in-time dataset joins and leakage tests.
@@ -36,6 +42,11 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 6. Add calibration, profitability and walk-forward evaluation with low-sample suppression.
 7. Add live orchestration, line-movement/freshness features and an operator dashboard.
 
-## Cloud gate
+## Cloud and source gates
 
-Azure and Azure DevOps inventory/discovery must occur before any provisioning. No shared resource may be modified or deleted. Deployment remains deferred until local data contracts and authenticated provider evidence pass.
+- Azure discovery, dedicated-resource deployment, post-deployment verification, Azure
+  DevOps CI, and protected `main` are complete. No shared resource was repurposed.
+- This schedule milestone requires no Azure mutation and consumes no commercial-provider
+  quota.
+- Complete bookmaker-level historical movement for all 15 cells remains unproven.
+- No model phase begins until genuine point-in-time observations and leakage tests exist.

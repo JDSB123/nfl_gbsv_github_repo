@@ -1,53 +1,64 @@
 # Source Gap Analysis
 
-Evidence review timestamp: 2026-08-14 UTC
+Evidence review timestamp: 2026-08-15 UTC
 
-This analysis distinguishes documented capability from authenticated entitlement and actual NFL response coverage. No source is approved for production solely because its documentation lists an endpoint.
+This analysis distinguishes documented capability, authenticated entitlement, and actual
+NFL response coverage. A source is not production-approved merely because documentation
+lists a dataset or endpoint.
 
-## Current gaps and ranked candidates
+## Current source decisions
 
-| Rank | Gap | Candidate | Documented fit | Current decision |
-| ---: | --- | --- | --- | --- |
-| 1 | NFL schedule, results, play-by-play, team/player stats | nflverse / nflfastR release data | PBP back to 1999; complete regular/postseason seasons; documented nightly in-season updates; schedule and weekly roster releases | Best bootstrap/research candidate. Validate every release schema/checksum and review upstream NFL data rights before redistribution. Not a low-latency live feed. |
-| 2 | 1Q/1H sportsbook redundancy and betting splits | SportsDataIO NFL API | Official docs list period odds, period line movement, team props, betting metadata, active books, and money/bet percentage split endpoints | Highest-priority commercial proof-of-concept. Actual 15-cell/team-total coverage, historical depth, price, and entitlement are `UNKNOWN` until account/key and responses exist. Use only documented API, never site scraping. |
-| 3 | Licensed low-latency stats, injuries, rosters, depth charts, PBP | Sportradar NFL API v7 | Official docs list all NFL games at full coverage, real-time PBP/stats, weekly injuries/depth charts, rosters and change logs; authentication required | Strong enterprise stats candidate. Pricing, licensing rights, historical entitlement and betting-market fit require commercial confirmation. |
-| 4 | Public bet/money percentages | Action Network | Current NFL page visibly offers ticket/money percentages, much of it under Action PRO | Do not integrate now. No supported public API was identified in reviewed official pages. Browser scraping/undocumented endpoints are prohibited pending explicit written authorization and API terms. |
-| 5 | Venue-hourly weather and historical forecasts | Virtual Crossing Timeline | Official API supports hourly fields, UTC epoch, observations, forecasts and licensed historical forecasts | Adapter implemented. Actual entitlement remains `UNKNOWN` until key is configured; observed history cannot substitute for historical forecasts. |
+| Gap | Candidate | Verified fit | Current decision |
+| --- | --- | --- | --- |
+| Schedule, results, venue/roof observations | nflverse `nfldata` schedules | The official dictionary defines game, date, Eastern kickoff time, teams, neutral location, roof, stadium ID/name, scores, and schedule-level odds columns. The loader identifies this as data maintained by Lee Sharpe. | Implemented for schedule canonicalization. Exact bytes and commit metadata are immutable locally. Not a low-latency feed. |
+| Historical play-by-play and football statistics | nflverse ecosystem | The official nflverse overview identifies nflfastR play-by-play back to 1999. | Preferred research foundation, subject to separate artifact contracts and redistribution review. |
+| Licensed low-latency stats, injuries, rosters, depth charts, PBP | Sportradar NFL API | Official documentation requires authentication and advertises broad NFL feeds. | Candidate only. Price, rights, history, latency, and actual entitlement remain unproven. |
+| Public bet/money percentages | Action Network | Public pages expose some percentages, frequently behind a paid product. No supported public API was established. | No integration. Account credentials are not API authorization; scraping and undocumented endpoints remain prohibited. |
+| Venue-hourly weather and historical forecasts | Virtual Crossing Timeline | Official API supports hourly fields, UTC epoch values, observations, forecasts, and licensed historical forecasts. | Adapter implemented. Entitlement and point-in-time historical forecast access remain unproven until an authorized probe. |
 
-## SportsDataIO details that require proof
+## nflverse schedule boundaries
 
-Official current documentation identifies:
+- `gametime` is documented as 24-hour Eastern time regardless of the venue timezone.
+- `location` is `Home` or `Neutral`; the designated home team remains in `home_team` for
+  international games and Super Bowls.
+- `roof` is a game-level observation and can capture open/closed retractable-roof state.
+- Stadium coordinates and venue-local timezone are not in the verified schedule schema.
+  They remain an explicit unresolved venue-enrichment gap.
+- The artifact includes moneyline, spread, total, and associated price columns. Those are
+  benchmark metadata, not bookmaker-attributed observations, do not cover all 15 cells,
+  and are excluded from direct-quote ingestion and models.
+- The artifact has no explicit postponed/cancelled status. Current normalization marks
+  score-complete rows final and score-empty rows scheduled, with quality flags documenting
+  that inference. Retrieval snapshots preserve later schedule changes.
+- A current non-quota fetch verified the exact 46-column schema and normalized 272 records
+  for the 2026 season, including eight neutral-site records.
 
-- `AlternateMarketGameOddsByWeek/{season}/{week}` for latest non-full-game odds such as first half or first quarter.
-- `AlternateMarketGameOddsLineMovement/{scoreid}` for period line movement.
-- `PreGameOddsByWeek/.../{sportsbookgroup}` and corresponding line-movement endpoints for full plus partial games.
-- Betting metadata for MarketType, BetType, PeriodType, OutcomeType and supported resulting combinations.
-- Team props through Betting Markets endpoints and MarketType `3`.
-- Betting split endpoints by market and game, with documented 15-minute call intervals.
-- Eastern-time dates in the data dictionary, requiring explicit timezone normalization.
+## Remaining hard gaps
 
-These descriptions do not establish away/home team-total availability for every required period, sportsbook availability, or subscription rights. A proof-of-concept must capture metadata first, enumerate returned IDs, preserve raw responses, and emit `UNAVAILABLE` for every absent cell.
+1. Complete historical bookmaker-level line movement across all 15 required cells.
+2. Written rights and authenticated evidence for public ticket/money splits.
+3. Point-in-time historical injuries and depth charts with publication timestamps.
+4. Verified venue coordinates, canonical aliases, and venue-local timezone history.
+5. Historical forecast issuance snapshots; realized weather cannot substitute for them.
 
-## Minimum purchase/proof criteria
+## Minimum paid-source proof criteria
 
-Before selecting a paid source, obtain written terms and run a small authorized evaluation covering:
+Before selecting any paid source, obtain written terms and run an authorized evaluation:
 
 1. At least one active NFL week and one historical completed week.
 2. Every returned sportsbook and all 15 required cells separately.
-3. Provider timestamps, correction behavior, historical as-of semantics, retention and redistribution rights.
-4. Trial and paid rate limits from account evidence, not guesses.
+3. Provider timestamps, corrections, historical as-of semantics, retention, and rights.
+4. Trial and paid limits from account evidence rather than assumptions.
 5. Stable event/team IDs and mapping/export rights.
-6. Explicit costs for production polling and historical backfill.
+6. Explicit production polling and historical backfill costs.
 
 ## Sources reviewed
 
-- [nflverse](https://nflverse.nflverse.com/)
-- [nflfastR](https://github.com/nflverse/nflfastR)
-- [nflverse-data releases](https://github.com/nflverse/nflverse-data/releases)
+- [nflverse overview](https://nflverse.nflverse.com/)
+- [nflreadr schedule loader](https://nflreadr.nflverse.com/reference/load_schedules.html)
+- [nflreadr schedule dictionary](https://nflreadr.nflverse.com/articles/dictionary_schedules.html)
+- [nfldata schedule repository](https://github.com/nflverse/nfldata)
 - [Sportradar NFL API overview](https://developer.sportradar.com/football/reference/nfl-overview)
-- [SportsDataIO NFL API documentation](https://sportsdata.io/developers/api-documentation/nfl)
-- [SportsDataIO NFL data dictionary](https://sportsdata.io/developers/data-dictionary/nfl)
-- [SportsDataIO terms](https://sportsdata.io/terms-of-service)
 - [Action Network NFL public betting](https://www.actionnetwork.com/nfl/public-betting)
 
-Official pages were fetched on 2026-08-14. The SportsDataIO terms prohibit unauthorized automated scraping; only authorized APIs are candidates.
+Official pages and the public nflverse artifact were verified on 2026-08-15 UTC.

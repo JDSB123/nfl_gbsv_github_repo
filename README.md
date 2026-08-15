@@ -15,12 +15,26 @@ Exactly:
 
 1. Use Python 3.12.
 2. Run `pwsh -NoProfile -File scripts/bootstrap_local.ps1`. This restores the frozen
-	Python environment and the exact repository-local Functions Core Tools version.
+   Python environment and the exact repository-local Functions Core Tools version.
 3. Copy `.env.example` to ignored `.env` and configure keys locally.
 4. Run `uv run gbsv-nfl doctor`.
 5. Run the validation commands below.
 
 Never paste secrets into prompts or commit `.env`.
+
+## Schedule ingestion
+
+Run `uv run gbsv-nfl ingest schedule --season 2026` to ingest the public nflverse
+schedule. The command resolves the latest schedule commit first, downloads through an
+immutable commit URL, stores exact compressed source bytes and commit metadata under the
+ignored data directory, verifies the exact schema, and converts the documented Eastern
+kickoff time to UTC.
+
+The schedule artifact's aggregate odds columns are deliberately excluded from direct
+bookmaker quote models. Venue coordinates and venue-local timezones are also not supplied
+by this source and remain an explicit enrichment gap. See the
+[schedule data contract](docs/data_contracts/NFLVERSE_SCHEDULE_INGESTION.md) and
+[verification audit](docs/audits/NFLVERSE_SCHEDULE_INGESTION_AUDIT.md).
 
 ## Validation
 
@@ -37,16 +51,16 @@ Pull requests targeting `main` must satisfy its required build-validation policy
 ## VS Code workflow and boundaries
 
 - **Local:** use **Run and Debug > Attach to Python Functions** or press F5. The
-	pre-launch task restores locked tools and starts the host on port 7072. VS Code is
-	pinned to `.venv` and `.tools/functions-core-tools`; it does not use the globally
-	installed preview Functions Core Tools. The ignored `.azurite` directory provides
-	repository-local development storage and is started before the Functions host. The
-	post-debug task stops only processes whose ancestry is scoped to this repository.
+  pre-launch task restores locked tools and starts the host on port 7072. VS Code is
+  pinned to `.venv` and `.tools/functions-core-tools`; it does not use the globally
+  installed preview Functions Core Tools. The ignored `.azurite` directory provides
+  repository-local development storage and is started before the Functions host. The
+  post-debug task stops only processes whose ancestry is scoped to this repository.
 - **Azure DevOps:** use pull requests into protected `main`. The YAML pipeline remains
-	the authoritative clean-agent validation and package build path.
+  the authoritative clean-agent validation and package build path.
 - **Azure:** use only the reviewed `azd`/Bicep commands below, with the selected
-	`nfl-gbsv-v126-dev` environment targeting `nfl_gbsv_v1.26_az_rg`. Do not use the
-	Azure Functions extension's direct Publish command for infrastructure changes.
+  `nfl-gbsv-v126-dev` environment targeting `nfl_gbsv_v1.26_az_rg`. Do not use the
+  Azure Functions extension's direct Publish command for infrastructure changes.
 
 The ignored `local.settings.json`, `.env`, `.azure`, `.venv`, and installed `.tools`
 payload remain machine-local. Only tool manifests and VS Code workflow metadata are

@@ -1,0 +1,340 @@
+"""Immutable nflverse schedule ingestion with strict schema and UTC normalization."""
+
+import csv
+import hashlib
+import io
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, cast
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from gbsv_nfl.canonical.events import canonical_scheduled_game_id
+from gbsv_nfl.canonical.teams import resolve_team
+from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation, canonical_venue_id
+from gbsv_nfl.domain.models import CanonicalGame, GameStatus, ProviderEventMapping
+from gbsv_nfl.storage.raw import RawObjectStore, RawPayloadRef
+
+PROVIDER = "nflverse"
+SOURCE_REPOSITORY = "https://github.com/nflverse/nfldata"
+BRANCH_SOURCE_URL = f"{SOURCE_REPOSITORY}/raw/master/data/games.csv"
+COMMIT_API_URL = "https://api.github.com/repos/nflverse/nfldata/commits"
+SOURCE_TIMEZONE = "America/New_York"
+SOURCE_ODDS_COLUMNS = frozenset(
+    {
+        "away_moneyline",
+        "home_moneyline",
+        "spread_line",
+        "away_spread_odds",
+        "home_spread_odds",
+        "total_line",
+        "under_odds",
+        "over_odds",
+    }
+)
+EXPECTED_COLUMNS = (
+    "game_id",
+    "season",
+    "game_type",
+    "week",
+    "gameday",
+    "weekday",
+    "gametime",
+    "away_team",
+    "away_score",
+    "home_team",
+    "home_score",
+    "location",
+    "result",
+    "total",
+    "overtime",
+    "old_game_id",
+    "gsis",
+    "nfl_detail_id",
+    "pfr",
+    "pff",
+    "espn",
+    "ftn",
+    "away_rest",
+    "home_rest",
+    "away_moneyline",
+    "home_moneyline",
+    "spread_line",
+    "away_spread_odds",
+    "home_spread_odds",
+    "total_line",
+    "under_odds",
+    "over_odds",
+    "div_game",
+    "roof",
+    "surface",
+    "temp",
+    "wind",
+    "away_qb_id",
+    "home_qb_id",
+    "away_qb_name",
+    "home_qb_name",
+    "away_coach",
+    "home_coach",
+    "referee",
+    "stadium_id",
+    "stadium",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class NflverseArtifact:
+    commit_sha: str
+    source_url: str
+    immutable_url: str
+    retrieved_at_utc: datetime
+    sha256: str
+    commit_metadata_ref: RawPayloadRef
+    csv_ref: RawPayloadRef
+    columns: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NflverseScheduleRecord:
+    game: CanonicalGame
+    provider_mapping: ProviderEventMapping
+    venue_observation: VenueRoofObservation
+    source_gameday: str
+    source_gametime: str
+    source_timezone: str
+    is_neutral_site: bool
+    source_row_sha256: str
+    raw_payload_ref: str
+    source_quality_flags: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NflverseScheduleIngestion:
+    artifact: NflverseArtifact
+    season: int
+    records: tuple[NflverseScheduleRecord, ...]
+
+
+class NflverseSchedules:
+    def __init__(
+        self,
+        raw_store: RawObjectStore,
+        *,
+        client: httpx.Client | None = None,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self._raw_store = raw_store
+        self._client = client or httpx.Client(
+            timeout=timeout_seconds,
+            headers={"User-Agent": "gbsv-nfl-schedule-ingestion/0.1"},
+            follow_redirects=True,
+        )
+
+    def fetch(self, season: int) -> NflverseScheduleIngestion:
+        retrieved_at = datetime.now(UTC)
+        metadata_response = self._client.get(
+            COMMIT_API_URL,
+            params={"path": "data/games.csv", "per_page": "1"},
+        )
+        metadata_response.raise_for_status()
+        metadata = cast(Any, metadata_response.json())
+        commit_sha = _extract_commit_sha(metadata)
+        metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+
+        immutable_url = (
+            f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
+        )
+        csv_response = self._client.get(immutable_url)
+        csv_response.raise_for_status()
+        csv_payload = csv_response.content
+        csv_ref = self._raw_store.persist_bytes(
+            PROVIDER, csv_payload, retrieved_at, suffix=".csv"
+        )
+        columns = _read_columns(csv_payload)
+        artifact = NflverseArtifact(
+            commit_sha=commit_sha,
+            source_url=BRANCH_SOURCE_URL,
+            immutable_url=immutable_url,
+            retrieved_at_utc=retrieved_at,
+            sha256=csv_ref.sha256,
+            commit_metadata_ref=metadata_ref,
+            csv_ref=csv_ref,
+            columns=columns,
+        )
+        records = normalize_schedule_csv(csv_payload, season=season, artifact=artifact)
+        return NflverseScheduleIngestion(artifact=artifact, season=season, records=records)
+
+
+def normalize_schedule_csv(
+    csv_payload: bytes,
+    *,
+    season: int,
+    artifact: NflverseArtifact,
+) -> tuple[NflverseScheduleRecord, ...]:
+    if season < 1920:
+        raise ValueError("season must be a valid NFL season")
+    text = csv_payload.decode("utf-8-sig", errors="strict")
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    columns = tuple(reader.fieldnames or ())
+    _validate_schema(columns)
+    records = tuple(
+        _normalize_row(row, artifact)
+        for row in reader
+        if _parse_int(row, "season") == season
+    )
+    if not records:
+        raise ValueError(f"nflverse schedule contains no records for season {season}")
+    return records
+
+
+def _read_columns(csv_payload: bytes) -> tuple[str, ...]:
+    text = csv_payload.decode("utf-8-sig", errors="strict")
+    reader = csv.reader(io.StringIO(text, newline=""))
+    try:
+        columns = tuple(next(reader))
+    except StopIteration as error:
+        raise ValueError("nflverse schedule CSV is empty") from error
+    _validate_schema(columns)
+    return columns
+
+
+def _validate_schema(columns: tuple[str, ...]) -> None:
+    if columns != EXPECTED_COLUMNS:
+        missing = sorted(set(EXPECTED_COLUMNS) - set(columns))
+        unexpected = sorted(set(columns) - set(EXPECTED_COLUMNS))
+        raise ValueError(
+            "nflverse schedule schema drift detected: "
+            f"missing={missing}, unexpected={unexpected}, order_or_duplicates_changed="
+            f"{not missing and not unexpected}"
+        )
+
+
+def _extract_commit_sha(metadata: Any) -> str:
+    if not isinstance(metadata, list) or not metadata or not isinstance(metadata[0], dict):
+        raise ValueError("nflverse commit metadata response is malformed")
+    sha = metadata[0].get("sha")
+    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+        raise ValueError("nflverse commit metadata lacks a valid commit SHA")
+    return sha
+
+
+def _normalize_row(
+    row: dict[str, str | None], artifact: NflverseArtifact
+) -> NflverseScheduleRecord:
+    source_game_id = _required(row, "game_id")
+    season = _parse_int(row, "season")
+    week = _parse_int(row, "week")
+    season_type = _required(row, "game_type").upper()
+    source_gameday = _required(row, "gameday")
+    source_gametime = _required(row, "gametime")
+    kickoff = _parse_eastern_kickoff(source_gameday, source_gametime)
+    away = resolve_team(_required(row, "away_team"))
+    home = resolve_team(_required(row, "home_team"))
+    location = _required(row, "location")
+    if location not in {"Home", "Neutral"}:
+        raise ValueError(f"unsupported nflverse location for {source_game_id}: {location!r}")
+
+    game_id = canonical_scheduled_game_id(
+        season=season,
+        season_type=season_type,
+        week=week,
+        home_team=home.team_id,
+        away_team=away.team_id,
+    )
+    venue_source_id = _required(row, "stadium_id")
+    venue_id = canonical_venue_id(venue_source_id)
+    status = _status_from_scores(row, source_game_id)
+    game = CanonicalGame(
+        game_id=game_id,
+        season=season,
+        season_type=season_type,
+        week=week,
+        scheduled_start_utc=kickoff,
+        home_team_id=home.team_id,
+        away_team_id=away.team_id,
+        venue_id=venue_id,
+        status=status,
+        created_at_utc=artifact.retrieved_at_utc,
+        updated_at_utc=artifact.retrieved_at_utc,
+    )
+    mapping = ProviderEventMapping(
+        provider=PROVIDER,
+        provider_event_id=source_game_id,
+        game_id=game_id,
+        first_seen_at_utc=artifact.retrieved_at_utc,
+        last_seen_at_utc=artifact.retrieved_at_utc,
+        method="exact season/type/week/teams",
+        confidence=1.0,
+        audit_notes="nflverse game_id retained only as a provider mapping",
+    )
+    roof_text = (row.get("roof") or "").strip().lower()
+    try:
+        roof = RoofType(roof_text) if roof_text else None
+    except ValueError as error:
+        raise ValueError(
+            f"unsupported nflverse roof value for {source_game_id}: {roof_text!r}"
+        ) from error
+    venue = VenueRoofObservation(
+        venue_id=venue_id,
+        source=PROVIDER,
+        source_venue_id=venue_source_id,
+        source_venue_name=_required(row, "stadium"),
+        roof=roof,
+        observed_for_game_id=game_id,
+        observed_at_utc=kickoff,
+    )
+    serialized_row = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    return NflverseScheduleRecord(
+        game=game,
+        provider_mapping=mapping,
+        venue_observation=venue,
+        source_gameday=source_gameday,
+        source_gametime=source_gametime,
+        source_timezone=SOURCE_TIMEZONE,
+        is_neutral_site=location == "Neutral",
+        source_row_sha256=hashlib.sha256(serialized_row).hexdigest(),
+        raw_payload_ref=artifact.csv_ref.relative_path,
+        source_quality_flags=(
+            "status_inferred_from_score_presence",
+            "source_has_no_explicit_postponed_or_cancelled_status",
+            "schedule_odds_fields_excluded_from_direct_quote_models",
+        ),
+    )
+
+
+def _parse_eastern_kickoff(gameday: str, gametime: str) -> datetime:
+    try:
+        local = datetime.strptime(f"{gameday} {gametime}", "%Y-%m-%d %H:%M").replace(
+            tzinfo=ZoneInfo(SOURCE_TIMEZONE)
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"invalid nflverse Eastern kickoff: gameday={gameday!r}, gametime={gametime!r}"
+        ) from error
+    return local.astimezone(UTC)
+
+
+def _status_from_scores(row: dict[str, str | None], source_game_id: str) -> GameStatus:
+    away_score = (row.get("away_score") or "").strip()
+    home_score = (row.get("home_score") or "").strip()
+    if bool(away_score) != bool(home_score):
+        raise ValueError(f"partial score state for nflverse game {source_game_id}")
+    return GameStatus.FINAL if away_score else GameStatus.SCHEDULED
+
+
+def _required(row: dict[str, str | None], field: str) -> str:
+    value = (row.get(field) or "").strip()
+    if not value:
+        raise ValueError(f"nflverse schedule field {field!r} is required")
+    return value
+
+
+def _parse_int(row: dict[str, str | None], field: str) -> int:
+    value = _required(row, field)
+    try:
+        return int(value)
+    except ValueError as error:
+        raise ValueError(f"nflverse schedule field {field!r} must be an integer") from error

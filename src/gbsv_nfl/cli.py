@@ -6,13 +6,16 @@ from typing import Annotated
 import typer
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
+from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import get_settings
 from gbsv_nfl.storage.raw import RawObjectStore
 
 app = typer.Typer(no_args_is_help=True)
 providers = typer.Typer(no_args_is_help=True)
+ingest = typer.Typer(no_args_is_help=True)
 app.add_typer(providers, name="providers")
+app.add_typer(ingest, name="ingest")
 
 
 @app.command()
@@ -54,6 +57,32 @@ def probe_provider(
                 "health_status": health.status_code,
                 "nfl_event_count": len(events.data),
                 "quota_headers_present": sorted({*health.quota, *events.quota}),
+            },
+            indent=2,
+        )
+    )
+
+
+@ingest.command("schedule")
+def ingest_schedule(
+    season: Annotated[int, typer.Option(min=1920, help="NFL season to ingest")],
+) -> None:
+    settings = get_settings()
+    result = NflverseSchedules(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(season)
+    typer.echo(
+        json.dumps(
+            {
+                "provider": "nflverse",
+                "season": season,
+                "record_count": len(result.records),
+                "neutral_site_count": sum(record.is_neutral_site for record in result.records),
+                "venue_observation_count": len(result.records),
+                "commit_sha": result.artifact.commit_sha,
+                "source_sha256": result.artifact.sha256,
+                "retrieved_at_utc": result.artifact.retrieved_at_utc.isoformat(),
+                "raw_csv_ref": result.artifact.csv_ref.relative_path,
+                "commit_metadata_ref": result.artifact.commit_metadata_ref.relative_path,
+                "schedule_odds_treatment": "excluded_from_direct_quote_models",
             },
             indent=2,
         )

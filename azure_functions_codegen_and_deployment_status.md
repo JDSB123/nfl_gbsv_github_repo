@@ -1,6 +1,6 @@
 # Azure Functions Code Generation and Deployment Status
 
-Updated: 2026-08-14 UTC
+Updated: 2026-08-15 UTC
 
 | Phase | Status | Evidence |
 | --- | --- | --- |
@@ -14,15 +14,16 @@ Updated: 2026-08-14 UTC
 | Odds ingestion/replay | Complete foundation | Current adapter, immutable content-addressed raw store, direct-quote normalization, team-total split, replay and malformed-side tests. |
 | Weather ingestion | Complete foundation | UTC Timeline adapter and raw persistence; live/historical entitlement probe blocked. |
 | Coverage and pricing | Complete foundation | Explicit 15-cell coverage rows, American/decimal conversion and proportional margin-free utility. |
-| Local validation | Passing | 31 tests; 95.58% coverage; Ruff, strict static typing, secret scan, Bicep compile, clean Functions host startup, and live local endpoints pass. |
+| Local validation | Passing | 49 tests; 93.79% coverage; Ruff, strict mypy, secret scan, Bicep compilation, and Function package compilation pass. Existing clean Functions-host startup and local endpoint checks remain verified. |
 | Functions application | Generated; locally validated | Python v2 function app exposes function-authenticated health and exact 15-cell scope endpoints. |
 | Azure infrastructure | Validated | Authoritative Azure validation workflow complete; Bicep compile, policy review, read-only preview, package, RBAC review, and proof pass. |
 | Historical/model/live pipeline | Not started | Requires genuine provider history; no synthetic production outputs will be substituted. |
-| Azure/ADO discovery | Deferred | Authentication audited; discovery starts only after local data/provider gates. |
+| Azure/ADO discovery | Complete | Dedicated resource boundaries, reusable-vs-isolated decisions, target subscription/project/repository, and non-destructive constraints were audited before provisioning. |
 | Deployment | Complete | Dedicated FC1 stack provisioned; corrected application deployed; no shared resource changed or deleted. |
 | Post-deployment verification | Complete | Two functions indexed; authenticated endpoints, 15-cell invariant, telemetry, RBAC, security posture, tags, and containment passed. |
 | Azure DevOps CI | Complete | Pipeline 12 (`nfl-gbsv-ci`) hosted run 1571 passed against commit `8aef270`; all 17 timeline tasks succeeded. Blocking automatic build policy 10 is enabled for the exact `main` branch scope. |
 | VS Code local/AZDO/Azure boundaries | Complete | F5 task chain pins `.venv`, Functions Core Tools 4.11.0, and Azurite 3.36.0; clean host startup, debug port, both endpoints, 15 unique cells, scoped cleanup, Azure DevOps pipeline/policy, azd target, and deployed RG inventory verified. |
+| nflverse schedule foundation | Complete locally | Public commit `3f376514919d24fa00430b0160f44d9cf1134435` produced 272 canonical 2026 games, eight neutral-site observations, exact-byte SHA-256 evidence, strict schema validation, Eastern-to-UTC conversion, and schedule-odds quarantine. No Azure mutation or commercial quota was used. |
 
 ## Failures and recovery
 

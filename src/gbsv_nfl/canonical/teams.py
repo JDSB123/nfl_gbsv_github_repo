@@ -28,9 +28,13 @@ NFL_TEAMS: tuple[NflTeam, ...] = (
     NflTeam("IND", "IND", "Indianapolis Colts", ("Colts",)),
     NflTeam("JAX", "JAX", "Jacksonville Jaguars", ("Jaguars", "JAC")),
     NflTeam("KC", "KC", "Kansas City Chiefs", ("Chiefs", "KAN")),
-    NflTeam("LV", "LV", "Las Vegas Raiders", ("Raiders", "LVR", "Oakland Raiders")),
-    NflTeam("LAC", "LAC", "Los Angeles Chargers", ("Chargers", "San Diego Chargers")),
-    NflTeam("LAR", "LAR", "Los Angeles Rams", ("Rams", "St. Louis Rams")),
+    NflTeam(
+        "LV", "LV", "Las Vegas Raiders", ("Raiders", "LVR", "OAK", "Oakland Raiders")
+    ),
+    NflTeam(
+        "LAC", "LAC", "Los Angeles Chargers", ("Chargers", "SD", "San Diego Chargers")
+    ),
+    NflTeam("LAR", "LAR", "Los Angeles Rams", ("Rams", "LA", "STL", "St. Louis Rams")),
     NflTeam("MIA", "MIA", "Miami Dolphins", ("Dolphins",)),
     NflTeam("MIN", "MIN", "Minnesota Vikings", ("Vikings",)),
     NflTeam("NE", "NE", "New England Patriots", ("Patriots", "NWE")),

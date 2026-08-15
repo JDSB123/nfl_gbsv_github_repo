@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from gbsv_nfl.canonical.events import canonical_game_id
+from gbsv_nfl.canonical.events import canonical_game_id, canonical_scheduled_game_id
 from gbsv_nfl.canonical.teams import NFL_TEAMS, resolve_team
 
 
@@ -13,6 +13,9 @@ def test_exactly_32_current_franchises_are_canonical() -> None:
 
 def test_historical_alias_resolves_to_franchise_identity() -> None:
     assert resolve_team("Oakland Raiders").team_id == "LV"
+    assert resolve_team("OAK").team_id == "LV"
+    assert resolve_team("SD").team_id == "LAC"
+    assert resolve_team("STL").team_id == "LAR"
     assert resolve_team("Washington Football Team").team_id == "WAS"
 
 
@@ -39,3 +42,21 @@ def test_same_team_game_is_rejected() -> None:
         canonical_game_id(
             "Philadelphia Eagles", "PHI", datetime(2026, 9, 11, tzinfo=UTC)
         )
+
+
+def test_scheduled_game_identity_survives_reschedule() -> None:
+    first = canonical_scheduled_game_id(
+        season=2026,
+        season_type="REG",
+        week=4,
+        home_team="PHI",
+        away_team="DAL",
+    )
+    after_kickoff_change = canonical_scheduled_game_id(
+        season=2026,
+        season_type="REG",
+        week=4,
+        home_team="Philadelphia Eagles",
+        away_team="Dallas Cowboys",
+    )
+    assert first == after_kickoff_change

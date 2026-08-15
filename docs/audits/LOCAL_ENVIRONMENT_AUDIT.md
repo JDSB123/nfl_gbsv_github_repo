@@ -3,6 +3,11 @@
 Audit timestamp: 2026-08-14T20:57:18Z  
 Repository: `C:\Users\JB\dev_local_jb\nfl_gbsv_local`
 
+> Historical bootstrap snapshot. Azure deployment and Azure DevOps setup were completed
+> after this audit; current evidence is recorded in the deployment and boundary audits.
+> A formerly considered supplemental-provider variable was removed on 2026-08-15 after
+> that provider was excluded from the source strategy.
+
 ## Host and repository
 
 - OS: Microsoft Windows 11 Business, 64-bit, version 10.0.26200, build 26200.
@@ -54,7 +59,6 @@ No secret values were displayed or written to this report.
 | `XAI_API_KEY` | Configured | Empty |
 | `THE_ODDS_API_KEY` | Not detected | Empty |
 | `VIRTUAL_CROSSING_API_KEY` | Not detected | Empty |
-| `SPORTSDATAIO_API_KEY` | Not detected | Empty |
 | `ACTION_NETWORK_USERNAME` | Not detected | Empty |
 | `AZURE_DEVOPS_ORG_URL` | Not detected in process | Configured to the non-secret bootstrap URL |
 | `AZURE_DEVOPS_PROJECT` | Not detected | Empty |
