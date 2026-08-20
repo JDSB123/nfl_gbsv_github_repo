@@ -3,7 +3,7 @@ name = "gbsv-nfl"
 version = "0.1.0"
 description = "Auditable NFL market research and decision-support platform"
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "azure-functions>=1.24,<2",
     "httpx>=0.28.1,<0.29",
@@ -42,12 +42,12 @@ source = ["gbsv_nfl"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 strict = true
 files = ["src", "tests", "scripts"]

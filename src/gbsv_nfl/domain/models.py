@@ -63,7 +63,7 @@ class CanonicalGame(FrozenModel):
     )(_require_utc)
 
     @model_validator(mode="after")
-    def validate_game(self) -> "CanonicalGame":
+    def validate_game(self) -> CanonicalGame:
         if self.league != "NFL":
             raise ValueError("league must be NFL")
         if self.home_team_id == self.away_team_id:
@@ -122,7 +122,7 @@ class MarketState(FrozenModel):
     provenance: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def unavailable_is_explained(self) -> "MarketState":
+    def unavailable_is_explained(self) -> MarketState:
         if self.availability is AvailabilityStatus.UNAVAILABLE:
             if self.decision is not DecisionStatus.UNAVAILABLE:
                 raise ValueError("unavailable markets must have an UNAVAILABLE decision")

@@ -260,7 +260,7 @@ Use a structure close to:
 
 Python package/module names must be import-safe.
 
-Prefer Python 3.12+ if the local environment and dependencies support it.
+Prefer Python 3.14+ if the local environment and dependencies support it.
 
 Use `pyproject.toml`. Prefer `uv` if available, otherwise use a conventional virtual environment with pip.
 

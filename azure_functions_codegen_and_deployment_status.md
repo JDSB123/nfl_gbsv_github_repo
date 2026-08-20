@@ -13,7 +13,8 @@ Updated: 2026-08-15 UTC
 | Canonical domain/invariant | Complete foundation | Typed UTC records, all 32 NFL franchises, deterministic event IDs, and exactly 15 cells per game. |
 | Odds ingestion/replay | Complete foundation | Current adapter, immutable content-addressed raw store, direct-quote normalization, team-total split, replay and malformed-side tests. |
 | Weather ingestion | Complete foundation | UTC Timeline adapter and raw persistence; live/historical entitlement probe blocked. |
-| Coverage and pricing | Complete foundation | Explicit 15-cell coverage rows, American/decimal conversion and proportional margin-free utility. |
+| Coverage and pricing | Complete local foundation | Explicit 15-cell coverage rows, per-event/provider/bookmaker/UTC-date machine-readable coverage report, American/decimal conversion and proportional margin-free utility. |
+| Silver observation storage | Complete locally | SQLite-backed normalized observation store preserves validated JSON records, raw references, UTC quote date filtering, and deterministic duplicate detection by observation ID. |
 | Local validation | Passing | 49 tests; 93.79% coverage; Ruff, strict mypy, secret scan, Bicep compilation, and Function package compilation pass. Existing clean Functions-host startup and local endpoint checks remain verified. |
 | Functions application | Generated; locally validated | Python v2 function app exposes function-authenticated health and exact 15-cell scope endpoints. |
 | Azure infrastructure | Validated | Authoritative Azure validation workflow complete; Bicep compile, policy review, read-only preview, package, RBAC review, and proof pass. |

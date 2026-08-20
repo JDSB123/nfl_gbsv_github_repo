@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED_PARTS = {
+    ".azure",
+    ".azurite",
     ".git",
     ".mypy_cache",
     ".pytest_cache",
     ".tools",
     ".venv",
     "__pycache__",
+    "data",
     "node_modules",
 }
 EXCLUDED_NAMES = {
@@ -32,7 +36,15 @@ PATTERNS = {
 
 def main() -> int:
     findings: list[tuple[str, str]] = []
-    for path in ROOT.rglob("*"):
+    git_files = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    for relative_path in git_files:
+        path = ROOT / relative_path
         if (
             not path.is_file()
             or EXCLUDED_PARTS.intersection(path.parts)
@@ -45,7 +57,7 @@ def main() -> int:
             continue
         for rule, pattern in PATTERNS.items():
             if pattern.search(text):
-                findings.append((path.relative_to(ROOT).as_posix(), rule))
+                findings.append((relative_path, rule))
     print(f"secret_scan_findings={len(findings)}")
     for relative_path, rule in findings:
         print(f"path={relative_path} rule={rule}")

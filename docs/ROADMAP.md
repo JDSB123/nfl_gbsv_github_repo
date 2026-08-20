@@ -11,6 +11,8 @@ Updated: 2026-08-15 UTC
 - Direct-quote normalization, team-total split, malformed one-sided detection and price utilities.
 - Explicit 15-cell coverage aggregation.
 - Virtual Crossing UTC Timeline adapter with immutable raw persistence.
+- Local silver-layer normalized-observation storage with deterministic duplicate detection.
+- Machine-readable per-event/provider/bookmaker/UTC-date coverage output with all 15 cells.
 - Contract, replay and invariant tests; Ruff, strict mypy, coverage and secret gates.
 - Current official provider research with blockers and source-gap ranking.
 - nflverse schedule ingestion through an immutable commit URL, exact-byte checksum,
@@ -34,13 +36,11 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 ## Next local engineering increments
 
 1. Resolve canonical venue coordinates and venue-local timezones from a separately
-   verified source; nflverse does not supply those fields.
-2. Persist normalized observations in an analytical table with deterministic dedupe keys.
-3. Produce a machine-readable 15-cell coverage report by event/book/date.
-4. Add point-in-time dataset joins and leakage tests.
-5. Add segment-aware baseline models only after genuine historical observations exist.
-6. Add calibration, profitability and walk-forward evaluation with low-sample suppression.
-7. Add live orchestration, line-movement/freshness features and an operator dashboard.
+  verified source; nflverse does not supply those fields.
+2. Add point-in-time dataset joins and leakage tests.
+3. Add segment-aware baseline models only after genuine historical observations exist.
+4. Add calibration, profitability and walk-forward evaluation with low-sample suppression.
+5. Add live orchestration, line-movement/freshness features and an operator dashboard.
 
 ## Cloud and source gates
 

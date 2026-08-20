@@ -1,19 +1,19 @@
 {
-    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.defaultInterpreterPath": "/workspace/.venv/bin/python",
     "python.terminal.useEnvFile": true,
     "flake8.enabled": false,
     "mypy-type-checker.importStrategy": "fromEnvironment",
     "mypy-type-checker.interpreter": [
-        "${workspaceFolder}\\.venv\\Scripts\\python.exe"
+        "/workspace/.venv/bin/python"
     ],
     "mypy-type-checker.args": [
-        "--config-file=${workspaceFolder}\\pyproject.toml"
+        "--config-file=${workspaceFolder}/pyproject.toml"
     ],
     "azureFunctions.projectLanguage": "Python",
     "azureFunctions.projectLanguageModel": 2,
     "azureFunctions.projectRuntime": "~4",
     "azureFunctions.pythonVenv": ".venv",
-    "azureFunctions.funcCliPath": "${workspaceFolder}\\.tools\\functions-core-tools\\node_modules\\.bin\\func.cmd",
+    "azureFunctions.funcCliPath": "func",
     "azureFunctions.deploySubpath": ".",
     "azureFunctions.scmDoBuildDuringDeployment": true,
     "debug.internalConsoleOptions": "neverOpen",

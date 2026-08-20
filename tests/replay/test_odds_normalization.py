@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.evaluation.coverage import coverage_by_cell
+from gbsv_nfl.evaluation.coverage import coverage_by_cell, coverage_by_event_book_date
 from gbsv_nfl.providers.normalization import normalize_event_odds
 
 
@@ -72,6 +72,15 @@ def test_sanitized_direct_quotes_replay_without_derived_team_totals() -> None:
     coverage = coverage_by_cell(observations)
     assert len(coverage) == 15
     assert sum(row.games_with_quote > 0 for row in coverage) == 3
+    by_book = coverage_by_event_book_date(observations)
+    assert len(by_book) == 1
+    assert by_book[0].quoted_cell_count == 3
+    assert len(by_book[0].rows) == 15
+    assert next(
+        row
+        for row in by_book[0].rows
+        if (row.segment, row.market) == (Segment.FIRST_HALF, Market.SPREAD)
+    ).quote_count == 0
 
 
 def test_one_sided_market_is_detected() -> None:

@@ -13,7 +13,7 @@ Exactly:
 
 ## Local setup
 
-1. Use Python 3.12.
+1. Use Python 3.14.
 2. Run `pwsh -NoProfile -File scripts/bootstrap_local.ps1`. This restores the frozen
    Python environment and the exact repository-local Functions Core Tools version.
 3. Copy `.env.example` to ignored `.env` and configure keys locally.
@@ -75,7 +75,7 @@ Bicep under [infra](infra). It targets only:
 - Region: Central US
 - Environment: `nfl-gbsv-v126-dev`
 - Resource group: `nfl_gbsv_v1.26_az_rg`
-- Hosting: Linux Flex Consumption `FC1`, Python 3.12
+- Hosting: Linux Flex Consumption `FC1`, Python 3.14
 
 After Azure authentication, select the existing environment and use the
 validated two-phase workflow:

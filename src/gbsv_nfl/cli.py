@@ -1,21 +1,26 @@
 """Discoverable command-line entry point."""
 
 import json
+from datetime import date
 from typing import Annotated
 
 import typer
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
+from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import get_settings
+from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
 app = typer.Typer(no_args_is_help=True)
 providers = typer.Typer(no_args_is_help=True)
 ingest = typer.Typer(no_args_is_help=True)
+reports = typer.Typer(no_args_is_help=True)
 app.add_typer(providers, name="providers")
 app.add_typer(ingest, name="ingest")
+app.add_typer(reports, name="reports")
 
 
 @app.command()
@@ -83,6 +88,51 @@ def ingest_schedule(
                 "raw_csv_ref": result.artifact.csv_ref.relative_path,
                 "commit_metadata_ref": result.artifact.commit_metadata_ref.relative_path,
                 "schedule_odds_treatment": "excluded_from_direct_quote_models",
+            },
+            indent=2,
+        )
+    )
+
+
+@reports.command("coverage")
+def coverage_report(
+    provider_timestamp_date: Annotated[
+        str, typer.Option("--date", help="UTC provider quote date in YYYY-MM-DD format")
+    ],
+) -> None:
+    """Emit a complete, machine-readable 15-cell report for stored observations."""
+    try:
+        observation_date = date.fromisoformat(provider_timestamp_date)
+    except ValueError as error:
+        raise typer.BadParameter("date must use YYYY-MM-DD") from error
+    settings = get_settings()
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
+        observation_date.isoformat()
+    )
+    result = coverage_by_event_book_date(observations)
+    typer.echo(
+        json.dumps(
+            {
+                "provider_timestamp_date": observation_date.isoformat(),
+                "report_count": len(result),
+                "reports": [
+                    {
+                        "game_id": report.game_id,
+                        "provider": report.provider,
+                        "bookmaker": report.bookmaker,
+                        "provider_timestamp_date": report.provider_timestamp_date.isoformat(),
+                        "quoted_cell_count": report.quoted_cell_count,
+                        "cells": [
+                            {
+                                "segment": row.segment,
+                                "market": row.market,
+                                "quote_count": row.quote_count,
+                            }
+                            for row in report.rows
+                        ],
+                    }
+                    for report in result
+                ],
             },
             indent=2,
         )

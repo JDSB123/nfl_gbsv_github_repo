@@ -8,7 +8,7 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 
 ## Execution phases
 
-1. Bootstrap: audit local tools/authentication, initialize Git, create a Python 3.12 `uv` environment and package skeleton, scan for secrets, and establish lint/type/test gates.
+1. Bootstrap: audit local tools/authentication, initialize Git, create a Python 3.14 `uv` environment and package skeleton, scan for secrets, and establish lint/type/test gates.
 2. Provider evidence: safely probe only configured providers, preserve sanitized response evidence, and verify capability claims against current official documentation and actual responses.
 3. Canonical domain: implement typed UTC-aware game/provider/odds/availability models, canonical NFL identities, and the 15-cell invariant.
 4. Ingestion and storage: implement provider adapters, immutable content-addressed raw persistence, normalization, deduplication, and replay tests.
@@ -19,7 +19,7 @@ NFL only. Every game output contains exactly 15 states: `1Q`, `1H`, and `FG` cro
 
 ## Validation gates
 
-- Python 3.12 environment reproducible from lockfile.
+- Python 3.14 environment reproducible from lockfile.
 - Ruff, mypy, and pytest pass; coverage target at least 80%.
 - No secret values logged or committed.
 - UTC-awareness and point-in-time rules tested.
