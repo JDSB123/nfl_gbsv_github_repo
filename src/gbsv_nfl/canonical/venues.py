@@ -1,8 +1,10 @@
 """Canonical venue identities and source-specific roof observations."""
 
+import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
+from importlib import resources
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -23,6 +25,21 @@ def canonical_venue_id(source_venue_id: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class CanonicalVenue:
+    venue_id: str
+    stadium_name: str
+    latitude: float | None
+    longitude: float | None
+    timezone: str | None
+    pfr_stadium_id: str | None
+    primary_team: str | None
+    roof: RoofType | None
+    surface: str | None
+    source: str
+    retrieved_at_utc: datetime
+    is_unresolved: bool
+
+@dataclass(frozen=True, slots=True)
 class VenueRoofObservation:
     venue_id: str
     source: str
@@ -31,3 +48,61 @@ class VenueRoofObservation:
     roof: RoofType | None
     observed_for_game_id: str
     observed_at_utc: datetime
+
+_VENUES_BY_SOURCE_ID: dict[str, CanonicalVenue] = {}
+
+def _load_venues() -> None:
+    if _VENUES_BY_SOURCE_ID:
+        return
+    text = resources.read_text("gbsv_nfl.canonical", "venues_data.json")
+    data = json.loads(text)
+    
+    # We use a hardcoded retrieve time for the snapshot, or today's date, 
+    # matching what was inserted into RawObjectStore
+    retrieved_at = datetime(2026, 8, 20, tzinfo=UTC)
+    
+    for row in data:
+        source_id = row["source_stadium_id"]
+        roof_val = row["roof"]
+        roof_type = RoofType(roof_val) if roof_val else None
+        
+        venue = CanonicalVenue(
+            venue_id=canonical_venue_id(source_id),
+            stadium_name=row["stadium_name"],
+            latitude=row["latitude"],
+            longitude=row["longitude"],
+            timezone=row["timezone"],
+            pfr_stadium_id=source_id,
+            primary_team=None,
+            roof=roof_type,
+            surface=row["surface"],
+            source="https://github.com/greerreNFL/Stadiums",
+            retrieved_at_utc=retrieved_at,
+            is_unresolved=False,
+        )
+        _VENUES_BY_SOURCE_ID[source_id] = venue
+
+def resolve_venue(source_stadium_id: str) -> CanonicalVenue:
+    _load_venues()
+    if not source_stadium_id.strip():
+        raise ValueError("source stadium ID is required")
+    
+    venue = _VENUES_BY_SOURCE_ID.get(source_stadium_id)
+    if not venue:
+        # Create an explicit unresolved venue for international / neutral sites
+        # that aren't mapped in greerreNFL/Stadiums.
+        return CanonicalVenue(
+            venue_id=canonical_venue_id(source_stadium_id),
+            stadium_name=source_stadium_id,
+            latitude=None,
+            longitude=None,
+            timezone=None,
+            pfr_stadium_id=None,
+            primary_team=None,
+            roof=None,
+            surface=None,
+            source="unresolved",
+            retrieved_at_utc=datetime.now(UTC),
+            is_unresolved=True,
+        )
+    return venue
