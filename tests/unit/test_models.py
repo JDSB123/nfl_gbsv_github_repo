@@ -128,6 +128,7 @@ def test_walk_forward_failure():
     df = pd.DataFrame(data)
     res = walk_forward_train_predict(df, "home_win")
     assert len(res) == 0
+    assert len(res) == 0
 
 
 def test_walk_forward_missing_clv():
@@ -226,6 +227,7 @@ def test_walk_forward_clv_is_null_for_schedule_only():
                 })
     df = pd.DataFrame(data)
     res = walk_forward_train_predict(df, "home_win")
+    assert len(res) == 0
     assert len(res) > 0
     assert res[0]["clv"] is None
     assert "no pre-close quotes" in res[0]["clv_unavailable_reason"]

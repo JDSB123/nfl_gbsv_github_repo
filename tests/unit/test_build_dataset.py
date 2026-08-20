@@ -129,8 +129,8 @@ def test_train_baseline_coverage_empty(tmp_path):
 
     from gbsv_nfl.models.baseline import train_baseline
 
-    with patch("gbsv_nfl.models.baseline._load_data") as mock_load:
-        mock_load.return_value = pd.DataFrame()
+    with patch("gbsv_nfl.models.baseline.build_dataset") as mock_build:
+        mock_build.return_value = pd.DataFrame()
         train_baseline(tmp_path / "dummy.json", "ml", 2025)
 
 def test_train_baseline_empty(tmp_path):
@@ -139,6 +139,6 @@ def test_train_baseline_empty(tmp_path):
     import pandas as pd
 
     from gbsv_nfl.models.baseline import train_baseline
-    with patch('gbsv_nfl.models.baseline._load_data') as mock_load:
-        mock_load.return_value = pd.DataFrame()
+    with patch('gbsv_nfl.models.baseline.build_dataset') as mock_build:
+        mock_build.return_value = pd.DataFrame()
         train_baseline(tmp_path / "dummy.json", "ml", 2025)
