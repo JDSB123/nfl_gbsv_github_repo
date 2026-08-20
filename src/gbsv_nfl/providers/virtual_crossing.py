@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from gbsv_nfl.domain.models import WeatherObservation
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -52,5 +53,33 @@ class VirtualCrossing:
         )
         response.raise_for_status()
         data: Any = response.json()
-        self._raw_store.persist("virtual_crossing", data, datetime.now(UTC))
-        return ProviderResponse(response.status_code, data, {})
+        ref = self._raw_store.persist("virtual_crossing", data, datetime.now(UTC))
+        return ProviderResponse(response.status_code, data, {}, raw_payload_ref=ref.relative_path)
+
+
+
+
+def normalize_weather_response(
+    venue_id: str,
+    response_data: Any,
+    source_ref: str,
+) -> tuple[WeatherObservation, ...]:
+    observations = []
+    for day in response_data.get("days", []):
+        for hour in day.get("hours", []):
+            epoch = hour.get("datetimeEpoch")
+            if epoch is None:
+                continue
+            observed_at_utc = datetime.fromtimestamp(epoch, tz=UTC)
+            observations.append(
+                WeatherObservation(
+                    venue_id=venue_id,
+                    observed_at_utc=observed_at_utc,
+                    temp=hour.get("temp"),
+                    wind=hour.get("windspeed"),
+                    precip=hour.get("precip"),
+                    conditions=hour.get("conditions"),
+                    source_ref=source_ref,
+                )
+            )
+    return tuple(observations)

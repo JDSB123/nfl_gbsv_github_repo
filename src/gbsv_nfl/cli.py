@@ -46,27 +46,64 @@ def probe_provider(
     provider: Annotated[str, typer.Option(help="Provider to probe")] = "the_odds_api",
 ) -> None:
     settings = get_settings()
-    if provider != "the_odds_api":
-        raise typer.BadParameter("only the_odds_api is implemented in this phase")
-    if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
-        typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
-        raise typer.Exit(2)
-    adapter = TheOddsApi(
-        settings.the_odds_api_key.get_secret_value(), RawObjectStore(settings.gbsv_nfl_data_dir)
-    )
-    health = adapter.healthcheck()
-    events = adapter.list_events()
-    typer.echo(
-        json.dumps(
-            {
-                "provider": provider,
-                "health_status": health.status_code,
-                "nfl_event_count": len(events.data),
-                "quota_headers_present": sorted({*health.quota, *events.quota}),
-            },
-            indent=2,
+    if provider == "the_odds_api":
+        if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
+            typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
+            raise typer.Exit(2)
+        adapter = TheOddsApi(
+            settings.the_odds_api_key.get_secret_value(), RawObjectStore(settings.gbsv_nfl_data_dir)
         )
-    )
+        health = adapter.healthcheck()
+        events = adapter.list_events()
+        typer.echo(
+            json.dumps(
+                {
+                    "provider": provider,
+                    "health_status": health.status_code,
+                    "nfl_event_count": len(events.data),
+                    "quota_headers_present": sorted({*health.quota, *events.quota}),
+                },
+                indent=2,
+            )
+        )
+    elif provider == "virtual_crossing":
+        if not settings.virtual_crossing_api_key or not settings.virtual_crossing_api_key.get_secret_value():
+            typer.echo("UNAVAILABLE: VIRTUAL_CROSSING_API_KEY is not configured", err=True)
+            raise typer.Exit(2)
+        from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
+        from gbsv_nfl.canonical.venues import resolve_venue
+        from datetime import UTC, datetime, timedelta
+        
+        adapter_vc = VirtualCrossing(
+            settings.virtual_crossing_api_key.get_secret_value(), RawObjectStore(settings.gbsv_nfl_data_dir)
+        )
+        # Select one outdoor (M&T Bank) and one retractable (Mercedes-Benz)
+        venues_to_probe = ["BAL00", "ATL97"]
+        start = datetime.now(UTC)
+        end = start + timedelta(hours=24)
+        
+        results = []
+        for v in venues_to_probe:
+            venue = resolve_venue(v)
+            if not venue.latitude or not venue.longitude:
+                results.append({"venue": v, "status": "blocked for missing coordinates"})
+                continue
+                
+            resp = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
+            if resp.status_code == 200:
+                obs = normalize_weather_response(venue.venue_id, resp.data, resp.raw_payload_ref or "")
+                results.append({
+                    "venue": v, 
+                    "status": "live-ok", 
+                    "observations": len(obs), 
+                    "sample": {"temp": obs[0].temp, "conditions": obs[0].conditions} if obs else None
+                })
+            else:
+                results.append({"venue": v, "status": f"failed: {resp.status_code}"})
+                
+        typer.echo(json.dumps({"provider": provider, "results": results}, indent=2))
+    else:
+        raise typer.BadParameter("only the_odds_api and virtual_crossing are implemented")
 
 
 @ingest.command("schedule")

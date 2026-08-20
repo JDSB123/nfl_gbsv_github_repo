@@ -22,6 +22,16 @@ class FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class WeatherObservation(FrozenModel):
+    venue_id: str
+    observed_at_utc: datetime
+    temp: float | None
+    wind: float | None
+    precip: float | None
+    conditions: str | None
+    source_ref: str
+
+
 class GameStatus(StrEnum):
     SCHEDULED = "scheduled"
     LIVE = "live"
