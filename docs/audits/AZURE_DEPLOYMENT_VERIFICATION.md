@@ -2,6 +2,34 @@
 
 Verified: 2026-08-14 UTC
 
+## Latest redeployment verification
+
+Verified: 2026-08-20 UTC
+
+- Source commits: `e9d15da` (odds observation coverage reporting) and `703a4f9`
+   (deployment-package exclusion).
+- Target: dedicated `nfl-gbsv-v126-dev` environment in
+   `nfl_gbsv_v1.26_az_rg`; the authenticated subscription and tenant matched the
+   deployment target.
+- `azd provision --preview --no-prompt` completed before the idempotent
+   `azd provision --no-prompt`; no resource deletion was requested or performed.
+- `azd deploy api --no-prompt` completed successfully in 1 minute 20 seconds.
+- The Function App reports `Running`, HTTPS-only, and Python runtime `3.14`.
+- Anonymous `health` and `scope` requests returned HTTP 401. Requests using a
+   transient, non-printed function key returned HTTP 200. The health payload was
+   `ready`; the scope payload reported exactly 15 cells (15 segment entries and
+   15 market entries).
+- Azure lists exactly the `health` and `scope` functions.
+
+Reproducible deployment commands:
+
+```text
+azd env select nfl-gbsv-v126-dev
+azd provision --preview --no-prompt
+azd provision --no-prompt
+azd deploy api --no-prompt
+```
+
 ## Deployment target
 
 - Subscription: Azure Green Bier Capital (`3a1a4a94-45a5-4f7c-8ada-97978221052c`)
