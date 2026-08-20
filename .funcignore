@@ -5,6 +5,7 @@
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+.tools/
 .venv/
 .vscode/
 __pycache__/
