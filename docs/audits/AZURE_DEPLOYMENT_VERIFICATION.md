@@ -30,6 +30,23 @@ azd provision --no-prompt
 azd deploy api --no-prompt
 ```
 
+## Provider secret configuration
+
+Verified: 2026-08-20 UTC
+
+- The dedicated Key Vault contains the two provider secret records; their values
+   were read only from ignored local configuration and never printed or committed.
+- The Function App uses its existing user-assigned managed identity for Key Vault
+   references. Both deployed provider application settings contain Key Vault
+   references rather than secret values.
+- Authenticated `health` returned HTTP 200 and reported The Odds API and Virtual
+   Crossing as `configured`.
+- The authenticated The Odds API health/current-event probe returned HTTP 200,
+   272 NFL events, and quota-header names. It does not assert bookmaker-level
+   15-cell coverage or historical entitlement.
+- Virtual Crossing has not yet received a live capability probe because verified
+   canonical venue coordinates remain an explicit prerequisite.
+
 ## Deployment target
 
 - Subscription: Azure Green Bier Capital (`3a1a4a94-45a5-4f7c-8ada-97978221052c`)
