@@ -1,6 +1,8 @@
+
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -8,8 +10,12 @@ from gbsv_nfl.domain.models import CanonicalGame, GameStatus
 from gbsv_nfl.ingestion.odds_snapshot import (
     _documented_returned_market_keys,
     _match_event_to_schedule,
+    capture_next_odds_snapshot,
 )
+from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
+from gbsv_nfl.providers.the_odds_api import TheOddsApi
+from gbsv_nfl.storage.observations import ObservationStore
 
 
 def _schedule_record() -> NflverseScheduleRecord:
@@ -68,3 +74,66 @@ def test_event_match_rejects_ambiguous_or_distant_kickoff() -> None:
 
     with pytest.raises(ValueError, match="exactly one"):
         _match_event_to_schedule(event, (_schedule_record(),))
+
+
+
+
+def test_odds_snapshot_ingest_is_idempotent(tmp_path) -> None:
+    store = ObservationStore(tmp_path)
+    adapter = MagicMock(spec=TheOddsApi)
+    adapter.list_events.return_value = ProviderResponse(
+        status_code=200, 
+        data=[{
+            "id": "event-1",
+            "home_team": "Seattle Seahawks",
+            "away_team": "New England Patriots",
+            "commence_time": "2026-09-10T00:20:00Z",
+        }], 
+        quota={}
+    )
+    adapter.list_event_markets.return_value = ProviderResponse(
+        status_code=200,
+        data={"bookmakers": [{"markets": [{"key": "h2h"}]}]},
+        quota={}
+    )
+    adapter.fetch_event_odds.return_value = ProviderResponse(
+        status_code=200,
+        data={
+            "id": "event-1",
+            "sport_key": "americanfootball_nfl",
+            "sport_title": "NFL",
+            "commence_time": "2026-09-10T00:20:00Z",
+            "home_team": "Seattle Seahawks",
+            "away_team": "New England Patriots",
+            "bookmakers": [
+                {
+                    "key": "draftkings",
+                    "title": "DraftKings",
+                    "last_update": "2026-09-01T12:00:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "last_update": "2026-09-01T12:00:00Z",
+                            "outcomes": [
+                                {"name": "Seattle Seahawks", "price": 1.91},
+                                {"name": "New England Patriots", "price": 1.91},
+                            ]
+                        }
+                    ]
+                }
+            ]
+        },
+        quota={},
+        raw_payload_ref="raw/provider=test/sha256=test.json.gz"
+    )
+
+    records = (_schedule_record(),)
+    now = datetime(2026, 9, 1, tzinfo=UTC)
+
+    result1 = capture_next_odds_snapshot(adapter, records, store, now_utc=now)
+    assert result1.write_result.inserted_count == 2
+    assert result1.write_result.duplicate_count == 0
+
+    result2 = capture_next_odds_snapshot(adapter, records, store, now_utc=now)
+    assert result2.write_result.inserted_count == 0
+    assert result2.write_result.duplicate_count == 2

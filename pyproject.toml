@@ -35,6 +35,7 @@ packages = ["src/gbsv_nfl"]
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers --cov=gbsv_nfl --cov-report=term-missing --cov-fail-under=80"
 testpaths = ["tests"]
+pythonpath = "."
 
 [tool.coverage.run]
 branch = true

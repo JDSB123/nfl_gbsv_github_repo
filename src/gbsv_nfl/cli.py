@@ -67,40 +67,52 @@ def probe_provider(
             )
         )
     elif provider == "virtual_crossing":
-        if not settings.virtual_crossing_api_key or not settings.virtual_crossing_api_key.get_secret_value():
+        if (
+            not settings.virtual_crossing_api_key
+            or not settings.virtual_crossing_api_key.get_secret_value()
+        ):
             typer.echo("UNAVAILABLE: VIRTUAL_CROSSING_API_KEY is not configured", err=True)
             raise typer.Exit(2)
-        from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
-        from gbsv_nfl.canonical.venues import resolve_venue
         from datetime import UTC, datetime, timedelta
-        
+
+        from gbsv_nfl.canonical.venues import resolve_venue
+        from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
+
         adapter_vc = VirtualCrossing(
-            settings.virtual_crossing_api_key.get_secret_value(), RawObjectStore(settings.gbsv_nfl_data_dir)
+            settings.virtual_crossing_api_key.get_secret_value(),
+            RawObjectStore(settings.gbsv_nfl_data_dir),
         )
         # Select one outdoor (M&T Bank) and one retractable (Mercedes-Benz)
         venues_to_probe = ["BAL00", "ATL97"]
         start = datetime.now(UTC)
         end = start + timedelta(hours=24)
-        
-        results = []
+
+        from typing import Any
+        results: list[dict[str, Any]] = []
         for v in venues_to_probe:
             venue = resolve_venue(v)
             if not venue.latitude or not venue.longitude:
                 results.append({"venue": v, "status": "blocked for missing coordinates"})
                 continue
-                
+
             resp = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
             if resp.status_code == 200:
-                obs = normalize_weather_response(venue.venue_id, resp.data, resp.raw_payload_ref or "")
-                results.append({
-                    "venue": v, 
-                    "status": "live-ok", 
-                    "observations": len(obs), 
-                    "sample": {"temp": obs[0].temp, "conditions": obs[0].conditions} if obs else None
-                })
+                obs = normalize_weather_response(
+                    venue.venue_id, resp.data, resp.raw_payload_ref or ""
+                )
+                results.append(
+                    {
+                        "venue": v,
+                        "status": "live-ok",
+                        "observations": len(obs),
+                        "sample": {"temp": obs[0].temp, "conditions": obs[0].conditions}
+                        if obs
+                        else None,
+                    }
+                )
             else:
                 results.append({"venue": v, "status": f"failed: {resp.status_code}"})
-                
+
         typer.echo(json.dumps({"provider": provider, "results": results}, indent=2))
     else:
         raise typer.BadParameter("only the_odds_api and virtual_crossing are implemented")
@@ -217,3 +229,35 @@ def coverage_report(
 
 if __name__ == "__main__":
     app()
+
+@reports.command("freshness")
+def freshness_report(
+    provider_timestamp_date: Annotated[
+        str | None, typer.Option("--date", help="UTC provider quote date")
+    ] = None,
+) -> None:
+    """Emit a machine-readable freshness report for stored observations."""
+    from datetime import UTC, datetime
+    
+    if not provider_timestamp_date:
+        provider_timestamp_date = datetime.now(UTC).date().isoformat()
+        
+    try:
+        observation_date = date.fromisoformat(provider_timestamp_date)
+    except ValueError as error:
+        raise typer.BadParameter("date must use YYYY-MM-DD") from error
+        
+    settings = get_settings()
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
+        observation_date.isoformat()
+    )
+    
+    from gbsv_nfl.evaluation.coverage import generate_freshness_report
+    # Hardcode provider 'the_odds_api' since that's what we ingest in this phase
+    report = generate_freshness_report(
+        observations, 
+        provider="the_odds_api", 
+        date_str=observation_date.isoformat()
+    )
+    import dataclasses
+    typer.echo(json.dumps(dataclasses.asdict(report), indent=2))

@@ -79,3 +79,40 @@ def coverage_by_event_book_date(
             grouped.items()
         )
     )
+
+@dataclass(frozen=True, slots=True)
+class FreshnessReport:
+    last_observation_utc: str | None
+    observation_count: int
+    games_covered: int
+    quoted_cell_count_distribution: dict[int, int]
+    provider: str
+    date: str
+
+def generate_freshness_report(
+    observations: tuple[OddsObservation, ...], provider: str, date_str: str
+) -> FreshnessReport:
+    if not observations:
+        return FreshnessReport(
+            last_observation_utc=None,
+            observation_count=0,
+            games_covered=0,
+            quoted_cell_count_distribution={},
+            provider=provider,
+            date=date_str,
+        )
+    
+    last_obs_utc = max(obs.provider_timestamp_utc for obs in observations)
+    games = len({obs.game_id for obs in observations})
+    
+    event_books = coverage_by_event_book_date(observations)
+    dist = Counter(eb.quoted_cell_count for eb in event_books)
+    
+    return FreshnessReport(
+        last_observation_utc=last_obs_utc.isoformat(),
+        observation_count=len(observations),
+        games_covered=games,
+        quoted_cell_count_distribution=dict(sorted(dist.items())),
+        provider=provider,
+        date=date_str,
+    )
