@@ -15,7 +15,8 @@ For a given evaluation season (e.g., `predictions_2025.parquet`), the schema is:
 - `side` (string): Predicted side based on `p_calibrated > 0.5` (`home` or `away`).
 - `line_used` (float): The benchmark line evaluated by the model.
 - `close_line` (float): The true closing line used to compute CLV.
-- `clv` (float): Closing Line Value vs `close_line`. Measured in cents for moneyline, points for spread/total.
+- `clv` (float | null): Closing Line Value vs `close_line`. Measured in cents for moneyline, points for spread/total. Returns `null` if insufficient pre-close data exists.
+- `clv_unavailable_reason` (string, optional): Justification provided if `clv` is `null` (e.g., "no pre-close quotes; schedule close only").
 - `fold_id` (string): Fold identifier indicating the walk-forward split (e.g., `2025_W4`).
 
 ## Metrics (`metrics.json`)
@@ -23,7 +24,7 @@ For a given evaluation season (e.g., `metrics_2025.json`), the schema is:
 - `n` (int): Number of evaluated games.
 - `logloss` (float): Logarithmic loss.
 - `brier` (float): Brier score.
-- `clv_mean` (float): Mean CLV across all evaluated games.
-- `clv_median` (float): Median CLV.
+- `clv_mean` (float | null): Mean CLV across all evaluated games. Null if CLV couldn't be computed.
+- `clv_median` (float | null): Median CLV. Null if CLV couldn't be computed.
 - `hit_rate` (float): Accuracy (percentage of outcomes where `p_calibrated > 0.5` matches the actual outcome).
 - `calibration_error` (float): Calibration error metric.

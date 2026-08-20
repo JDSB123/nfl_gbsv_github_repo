@@ -18,4 +18,6 @@
 - `1Q` and `1H` modeling are skipped due to currently sparse quote history, explicitly reported out of scope.
 
 ## CLV Baseline
-Closing numbers for CLV are sourced directly from the pre-kickoff schedule line properties: `home_moneyline`, `away_moneyline`, `spread_line`, and `total_line`. Mean CLV and expected value hit rates are persisted into metrics.
+Closing numbers for CLV are sourced directly from the pre-kickoff schedule line properties: `home_moneyline`, `away_moneyline`, `spread_line`, and `total_line`. 
+Currently, we do not have 2025 opening-vs-close Odds API history. Therefore `clv_mean` is strictly `null` (not 0.0).
+For all cases where only the schedule close exists, `clv: null` is emitted and `clv_unavailable_reason: "no pre-close quotes; schedule close only"` is set.

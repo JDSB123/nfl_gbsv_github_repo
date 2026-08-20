@@ -198,3 +198,34 @@ def test_walk_forward_missing_clv2():
         walk_forward_train_predict(df, "home_cover")
     with pytest.raises(ValueError):
         walk_forward_train_predict(df, "over")
+
+def test_walk_forward_clv_is_null_for_schedule_only():
+    import pandas as pd
+
+    from gbsv_nfl.models.baseline import walk_forward_train_predict
+    data = []
+    for s in [2025]:
+        for w in [1, 2, 3, 4]:
+            for i in range(15):
+                data.append({
+                    "game_id": f"game_{s}_{w}_{i}",
+                    "season": s,
+                    "week": w,
+                    "home_score": 24,
+                    "away_score": 17,
+                    "home_moneyline": -110,
+                    "away_moneyline": 110,
+                    "spread_line": -3.0,
+                    "total_line": 45.5,
+                    "home_win": 1 if i % 2 == 0 else 0,
+                    "home_cover": 1 if i % 2 == 0 else 0,
+                    "over": 1 if i % 2 == 0 else 0,
+                    "rest_diff": 0,
+                    "div_game": False,
+                    "short_week": False,
+                })
+    df = pd.DataFrame(data)
+    res = walk_forward_train_predict(df, "home_win")
+    assert len(res) > 0
+    assert res[0]["clv"] is None
+    assert "no pre-close quotes" in res[0]["clv_unavailable_reason"]

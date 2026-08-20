@@ -156,23 +156,24 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                         raise ValueError("CLV cannot be computed: missing home_moneyline")
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
-                    # Cents difference: line_used - close_line (since they are equal, 0.0)
-                    pred_dict["clv"] = 0.0
+                    pred_dict["clv"] = None
+                    pred_dict["clv_unavailable_reason"] = "no pre-close quotes; schedule close only"
                 elif target == "home_cover":
                     close_line = float(row["spread_line"]) if pd.notna(row["spread_line"]) else None
                     if close_line is None:
                         raise ValueError("CLV cannot be computed: missing spread_line")
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
-                    # Points difference: line_used - close_line (since equal, 0.0)
-                    pred_dict["clv"] = 0.0
+                    pred_dict["clv"] = None
+                    pred_dict["clv_unavailable_reason"] = "no pre-close quotes; schedule close only"
                 elif target == "over":
                     close_line = float(row["total_line"]) if pd.notna(row["total_line"]) else None
                     if close_line is None:
                         raise ValueError("CLV cannot be computed: missing total_line")
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
-                    pred_dict["clv"] = 0.0
+                    pred_dict["clv"] = None
+                    pred_dict["clv_unavailable_reason"] = "no pre-close quotes; schedule close only"
                 all_predictions.append(pred_dict)
         except ValueError as e:
             if "CLV cannot be computed" in str(e):
@@ -219,15 +220,15 @@ def evaluate_baseline(data_dir: Path, target: str, season: int) -> dict[str, Any
         brier = skmetrics.brier_score_loss(y_true, y_prob)
         ll = skmetrics.log_loss(y_true, y_prob)
 
-        clv_mean = preds_df["clv"].mean()
-        clv_median = preds_df["clv"].median()
+        clv_mean = preds_df["clv"].mean() if not preds_df["clv"].isnull().all() else None
+        clv_median = preds_df["clv"].median() if not preds_df["clv"].isnull().all() else None
 
         metrics = {
             "n": len(predictions),
             "logloss": float(ll),
             "brier": float(brier),
-            "clv_mean": float(clv_mean),
-            "clv_median": float(clv_median),
+            "clv_mean": float(clv_mean) if clv_mean is not None else None,
+            "clv_median": float(clv_median) if clv_median is not None else None,
             "hit_rate": float(hit_rate),
             "calibration_error": 0.0,  # Placeholder
         }
