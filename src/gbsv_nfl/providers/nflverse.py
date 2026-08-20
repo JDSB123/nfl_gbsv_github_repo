@@ -106,6 +106,10 @@ class NflverseScheduleRecord:
     source_gametime: str
     source_timezone: str
     is_neutral_site: bool
+    home_rest: int
+    away_rest: int
+    div_game: bool
+    surface: str
     source_row_sha256: str
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...]
@@ -295,6 +299,10 @@ def _normalize_row(
         source_gametime=source_gametime,
         source_timezone=SOURCE_TIMEZONE,
         is_neutral_site=location == "Neutral",
+        home_rest=_parse_int(row, "home_rest"),
+        away_rest=_parse_int(row, "away_rest"),
+        div_game=_parse_int(row, "div_game") == 1,
+        surface=_required(row, "surface"),
         source_row_sha256=hashlib.sha256(serialized_row).hexdigest(),
         raw_payload_ref=artifact.csv_ref.relative_path,
         source_quality_flags=(

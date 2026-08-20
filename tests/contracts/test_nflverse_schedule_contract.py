@@ -49,6 +49,10 @@ def _row(**overrides: str) -> dict[str, str]:
         "roof": "outdoors",
         "stadium_id": "PHI00",
         "stadium": "Lincoln Financial Field",
+        "home_rest": "7",
+        "away_rest": "7",
+        "div_game": "1",
+        "surface": "grass",
         "away_moneyline": "125",
         "home_moneyline": "-145",
     }
