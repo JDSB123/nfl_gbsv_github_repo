@@ -80,6 +80,8 @@ def build_game_feature_row(
     team_stats: Sequence[TeamGameStats],
 ) -> GameFeatureRow:
     kickoff = record.game.scheduled_start_utc
+    if record.game.week is None:
+        raise ValueError("week must be populated to build features")
 
     # Strictly prior observations
     valid_odds = [
@@ -90,7 +92,7 @@ def build_game_feature_row(
 
     consensus_home_ml, consensus_away_ml = _get_consensus_ml(
         valid_odds,
-        record.game.home_team_id,  
+        record.game.home_team_id,
         record.game.away_team_id,
     )
 

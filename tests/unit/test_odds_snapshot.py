@@ -1,4 +1,3 @@
-
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
@@ -76,25 +75,23 @@ def test_event_match_rejects_ambiguous_or_distant_kickoff() -> None:
         _match_event_to_schedule(event, (_schedule_record(),))
 
 
-
-
 def test_odds_snapshot_ingest_is_idempotent(tmp_path) -> None:
     store = ObservationStore(tmp_path)
     adapter = MagicMock(spec=TheOddsApi)
     adapter.list_events.return_value = ProviderResponse(
-        status_code=200, 
-        data=[{
-            "id": "event-1",
-            "home_team": "Seattle Seahawks",
-            "away_team": "New England Patriots",
-            "commence_time": "2026-09-10T00:20:00Z",
-        }], 
-        quota={}
+        status_code=200,
+        data=[
+            {
+                "id": "event-1",
+                "home_team": "Seattle Seahawks",
+                "away_team": "New England Patriots",
+                "commence_time": "2026-09-10T00:20:00Z",
+            }
+        ],
+        quota={},
     )
     adapter.list_event_markets.return_value = ProviderResponse(
-        status_code=200,
-        data={"bookmakers": [{"markets": [{"key": "h2h"}]}]},
-        quota={}
+        status_code=200, data={"bookmakers": [{"markets": [{"key": "h2h"}]}]}, quota={}
     )
     adapter.fetch_event_odds.return_value = ProviderResponse(
         status_code=200,
@@ -117,14 +114,14 @@ def test_odds_snapshot_ingest_is_idempotent(tmp_path) -> None:
                             "outcomes": [
                                 {"name": "Seattle Seahawks", "price": 1.91},
                                 {"name": "New England Patriots", "price": 1.91},
-                            ]
+                            ],
                         }
-                    ]
+                    ],
                 }
-            ]
+            ],
         },
         quota={},
-        raw_payload_ref="raw/provider=test/sha256=test.json.gz"
+        raw_payload_ref="raw/provider=test/sha256=test.json.gz",
     )
 
     records = (_schedule_record(),)

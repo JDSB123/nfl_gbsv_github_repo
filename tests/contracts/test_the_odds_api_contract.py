@@ -35,12 +35,12 @@ def test_event_and_market_requests_use_documented_paths(tmp_path: Path) -> None:
     events_route = respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events").mock(
         return_value=httpx.Response(200, json=[])
     )
-    markets_route = respx.get(
-        f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/event-1/markets"
-    ).mock(return_value=httpx.Response(200, json={"bookmakers": []}))
-    odds_route = respx.get(
-        f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/event-1/odds"
-    ).mock(return_value=httpx.Response(200, json={"bookmakers": []}))
+    markets_route = respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/event-1/markets").mock(
+        return_value=httpx.Response(200, json={"bookmakers": []})
+    )
+    odds_route = respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/event-1/odds").mock(
+        return_value=httpx.Response(200, json={"bookmakers": []})
+    )
     adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
 
     assert adapter.list_events().data == []

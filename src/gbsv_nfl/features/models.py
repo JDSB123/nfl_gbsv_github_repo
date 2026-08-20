@@ -39,6 +39,7 @@ class GameFeatureRow:
     temp: float | None
     wind: float | None
 
+
 @dataclass(frozen=True, slots=True)
 class TeamGameStats:
     game_id: str

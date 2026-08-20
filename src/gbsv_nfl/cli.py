@@ -1,4 +1,3 @@
-
 """Discoverable command-line entry point."""
 
 import json
@@ -265,8 +264,6 @@ def freshness_report(
     import dataclasses
 
     typer.echo(json.dumps(dataclasses.asdict(report), indent=2))
-
-
 
 
 app.add_typer(models_app, name="models")

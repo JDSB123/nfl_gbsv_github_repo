@@ -110,6 +110,12 @@ class NflverseScheduleRecord:
     away_rest: int
     div_game: bool
     surface: str
+    home_score: int | None
+    away_score: int | None
+    home_moneyline: int | None
+    away_moneyline: int | None
+    spread_line: float | None
+    total_line: float | None
     source_row_sha256: str
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...]
@@ -154,9 +160,7 @@ class NflverseSchedules:
         csv_response = self._client.get(immutable_url)
         csv_response.raise_for_status()
         csv_payload = csv_response.content
-        csv_ref = self._raw_store.persist_bytes(
-            PROVIDER, csv_payload, retrieved_at, suffix=".csv"
-        )
+        csv_ref = self._raw_store.persist_bytes(PROVIDER, csv_payload, retrieved_at, suffix=".csv")
         columns = _read_columns(csv_payload)
         artifact = NflverseArtifact(
             commit_sha=commit_sha,
@@ -185,9 +189,7 @@ def normalize_schedule_csv(
     columns = tuple(reader.fieldnames or ())
     _validate_schema(columns)
     records = tuple(
-        _normalize_row(row, artifact)
-        for row in reader
-        if _parse_int(row, "season") == season
+        _normalize_row(row, artifact) for row in reader if _parse_int(row, "season") == season
     )
     if not records:
         raise ValueError(f"nflverse schedule contains no records for season {season}")
@@ -302,7 +304,13 @@ def _normalize_row(
         home_rest=_parse_int(row, "home_rest"),
         away_rest=_parse_int(row, "away_rest"),
         div_game=_parse_int(row, "div_game") == 1,
-        surface=_required(row, "surface"),
+        surface=(row.get("surface") or "").strip() or "Unknown",
+        home_score=_parse_int_optional(row, "home_score"),
+        away_score=_parse_int_optional(row, "away_score"),
+        home_moneyline=_parse_int_optional(row, "home_moneyline"),
+        away_moneyline=_parse_int_optional(row, "away_moneyline"),
+        spread_line=_parse_float_optional(row, "spread_line"),
+        total_line=_parse_float_optional(row, "total_line"),
         source_row_sha256=hashlib.sha256(serialized_row).hexdigest(),
         raw_payload_ref=artifact.csv_ref.relative_path,
         source_quality_flags=(
@@ -338,6 +346,16 @@ def _required(row: dict[str, str | None], field: str) -> str:
     if not value:
         raise ValueError(f"nflverse schedule field {field!r} is required")
     return value
+
+
+def _parse_int_optional(row: dict[str, str | None], key: str) -> int | None:
+    val = (row.get(key) or "").strip()
+    return int(val) if val else None
+
+
+def _parse_float_optional(row: dict[str, str | None], key: str) -> float | None:
+    val = (row.get(key) or "").strip()
+    return float(val) if val else None
 
 
 def _parse_int(row: dict[str, str | None], field: str) -> int:

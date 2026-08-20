@@ -68,9 +68,9 @@ class CanonicalGame(FrozenModel):
     created_at_utc: UtcDatetime
     updated_at_utc: UtcDatetime
 
-    _scheduled_is_utc = field_validator(
-        "scheduled_start_utc", "created_at_utc", "updated_at_utc"
-    )(_require_utc)
+    _scheduled_is_utc = field_validator("scheduled_start_utc", "created_at_utc", "updated_at_utc")(
+        _require_utc
+    )
 
     @model_validator(mode="after")
     def validate_game(self) -> CanonicalGame:
@@ -91,9 +91,7 @@ class ProviderEventMapping(FrozenModel):
     confidence: float = Field(ge=0, le=1)
     audit_notes: str | None = None
 
-    _timestamps_are_utc = field_validator("first_seen_at_utc", "last_seen_at_utc")(
-        _require_utc
-    )
+    _timestamps_are_utc = field_validator("first_seen_at_utc", "last_seen_at_utc")(_require_utc)
 
 
 class OddsObservation(FrozenModel):
@@ -115,9 +113,7 @@ class OddsObservation(FrozenModel):
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...] = ()
 
-    _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(
-        _require_utc
-    )
+    _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(_require_utc)
 
 
 class MarketState(FrozenModel):

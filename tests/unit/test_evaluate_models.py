@@ -50,3 +50,14 @@ def test_evaluate_baseline_empty(mock_build, tmp_path):
     metrics = evaluate_baseline(tmp_path / "dummy.json", "spread", 2025)
     assert metrics["n"] == 0
     assert metrics["logloss"] is None
+
+
+@patch("gbsv_nfl.models.baseline.build_dataset")
+def test_evaluate_baseline_target_coverage(mock_build, tmp_path):
+    import pandas as pd
+
+    mock_build.return_value = pd.DataFrame()
+    metrics1 = evaluate_baseline(tmp_path / "dummy.json", "spread", 2025)
+    metrics2 = evaluate_baseline(tmp_path / "dummy.json", "total", 2025)
+    assert metrics1["n"] == 0
+    assert metrics2["n"] == 0

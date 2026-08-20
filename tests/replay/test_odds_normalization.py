@@ -76,11 +76,14 @@ def test_sanitized_direct_quotes_replay_without_derived_team_totals() -> None:
     assert len(by_book) == 1
     assert by_book[0].quoted_cell_count == 3
     assert len(by_book[0].rows) == 15
-    assert next(
-        row
-        for row in by_book[0].rows
-        if (row.segment, row.market) == (Segment.FIRST_HALF, Market.SPREAD)
-    ).quote_count == 0
+    assert (
+        next(
+            row
+            for row in by_book[0].rows
+            if (row.segment, row.market) == (Segment.FIRST_HALF, Market.SPREAD)
+        ).quote_count
+        == 0
+    )
 
 
 def test_one_sided_market_is_detected() -> None:

@@ -63,9 +63,7 @@ def coverage_by_event_book_date(
             provider=provider,
             bookmaker=bookmaker,
             provider_timestamp_date=provider_timestamp_date,
-            quoted_cell_count=sum(
-                count > 0 for count in counts.values()
-            ),
+            quoted_cell_count=sum(count > 0 for count in counts.values()),
             rows=tuple(
                 EventBookCoverageRow(
                     segment=cell.segment,
@@ -80,6 +78,7 @@ def coverage_by_event_book_date(
         )
     )
 
+
 @dataclass(frozen=True, slots=True)
 class FreshnessReport:
     last_observation_utc: str | None
@@ -88,6 +87,7 @@ class FreshnessReport:
     quoted_cell_count_distribution: dict[int, int]
     provider: str
     date: str
+
 
 def generate_freshness_report(
     observations: tuple[OddsObservation, ...], provider: str, date_str: str
@@ -101,13 +101,13 @@ def generate_freshness_report(
             provider=provider,
             date=date_str,
         )
-    
+
     last_obs_utc = max(obs.provider_timestamp_utc for obs in observations)
     games = len({obs.game_id for obs in observations})
-    
+
     event_books = coverage_by_event_book_date(observations)
     dist = Counter(eb.quoted_cell_count for eb in event_books)
-    
+
     return FreshnessReport(
         last_observation_utc=last_obs_utc.isoformat(),
         observation_count=len(observations),

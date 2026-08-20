@@ -24,9 +24,7 @@ def test_weather_adapter_requires_key_and_ordered_aware_times(tmp_path: Path) ->
 def test_weather_request_uses_timeline_utc_and_persists_raw(tmp_path: Path) -> None:
     start = datetime(2026, 9, 11, tzinfo=UTC)
     end = datetime(2026, 9, 11, 3, tzinfo=UTC)
-    request_url = (
-        f"{BASE_URL}/39.9,-75.2/{int(start.timestamp())}/{int(end.timestamp())}"
-    )
+    request_url = f"{BASE_URL}/39.9,-75.2/{int(start.timestamp())}/{int(end.timestamp())}"
     route = respx.get(request_url).mock(
         return_value=httpx.Response(200, json={"timezone": "UTC", "days": []})
     )

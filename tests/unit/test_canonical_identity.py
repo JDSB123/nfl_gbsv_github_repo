@@ -39,9 +39,7 @@ def test_naive_kickoff_is_rejected() -> None:
 
 def test_same_team_game_is_rejected() -> None:
     with pytest.raises(ValueError, match="must differ"):
-        canonical_game_id(
-            "Philadelphia Eagles", "PHI", datetime(2026, 9, 11, tzinfo=UTC)
-        )
+        canonical_game_id("Philadelphia Eagles", "PHI", datetime(2026, 9, 11, tzinfo=UTC))
 
 
 def test_scheduled_game_identity_survives_reschedule() -> None:

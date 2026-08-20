@@ -73,3 +73,42 @@ def test_coverage_report_outputs_all_cells_for_stored_quote() -> None:
     assert report["report_count"] == 1
     assert report["reports"][0]["quoted_cell_count"] == 1
     assert len(report["reports"][0]["cells"]) == 15
+
+
+runner = CliRunner()
+
+
+def test_models_evaluate_dummy():
+    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
+    assert result.exit_code == 0
+
+
+def test_models_evaluate_missing():
+    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "invalid"])
+    assert result.exit_code != 0
+
+
+def test_models_train():
+    result = runner.invoke(app, ["models", "train", "--target", "ml", "--through-season", "2025"])
+    assert result.exit_code == 0
+
+
+def test_models_train_invalid():
+    result = runner.invoke(
+        app, ["models", "train", "--target", "invalid", "--through-season", "2025"]
+    )
+    assert result.exit_code != 0
+
+
+def test_models_1q_out_of_scope():
+    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "1q"])
+    assert result.exit_code == 0
+    assert "out of scope" in result.stdout
+
+def test_models_evaluate_valid():
+    from typer.testing import CliRunner
+
+    from gbsv_nfl.cli import app
+    runner = CliRunner()
+    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
+    assert result.exit_code == 0

@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd  # type: ignore
+import sklearn.metrics as skmetrics  # type: ignore
 from sklearn.calibration import CalibratedClassifierCV  # type: ignore
 from sklearn.linear_model import LogisticRegression  # type: ignore
-import sklearn.metrics as skmetrics  # type: ignore
 
 from gbsv_nfl.features.builder import build_game_feature_row
 from gbsv_nfl.providers.nflverse import NflverseSchedules

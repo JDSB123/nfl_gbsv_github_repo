@@ -1,11 +1,12 @@
-import pytest
-from datetime import datetime, UTC, timedelta
+from datetime import UTC, datetime, timedelta
+
+from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation, WeatherObservation
 from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa
 from gbsv_nfl.features.models import TeamGameStats
-from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation, WeatherObservation
-from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, ProviderEventMapping
-from gbsv_nfl.canonical.venues import VenueRoofObservation, RoofType
+
 
 def test_compute_rolling_epa_strictly_prior_weeks():
     stats = [
@@ -14,75 +15,133 @@ def test_compute_rolling_epa_strictly_prior_weeks():
         TeamGameStats("game-3", 2026, 3, "SEA", -0.5, 0.4),
         TeamGameStats("game-4", 2026, 4, "SEA", 1.0, 1.0),
     ]
-    
+
     # Week 1 should have None (no prior games)
     assert compute_rolling_epa("SEA", 2026, 1, stats, 3, "off") is None
-    
+
     # Week 4 looking back 3 games should average weeks 1, 2, 3
     # off: (0.5 + 0.1 - 0.5) / 3 = 0.0333...
     res = compute_rolling_epa("SEA", 2026, 4, stats, 3, "off")
     assert res is not None
     assert round(res, 4) == 0.0333
-    
+
     # Week 4 looking back 5 games should be None (only 3 games exist)
     assert compute_rolling_epa("SEA", 2026, 4, stats, 5, "off") is None
-    
-    # The week itself is not included. 
+
+    # The week itself is not included.
     # If we request week 3, it should only use weeks 1 and 2.
     # Looking back 3 games should be None (only 2 exist)
     assert compute_rolling_epa("SEA", 2026, 3, stats, 3, "off") is None
 
+
 def test_feature_row_ignores_post_kickoff_data():
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
     game = CanonicalGame(
-        game_id="game-1", season=2026, season_type="REG", week=1,
-        scheduled_start_utc=kickoff, home_team_id="SEA", away_team_id="NE",
-        status=GameStatus.SCHEDULED, created_at_utc=kickoff, updated_at_utc=kickoff
+        game_id="game-1",
+        season=2026,
+        season_type="REG",
+        week=1,
+        scheduled_start_utc=kickoff,
+        home_team_id="SEA",
+        away_team_id="NE",
+        status=GameStatus.SCHEDULED,
+        created_at_utc=kickoff,
+        updated_at_utc=kickoff,
     )
     record = NflverseScheduleRecord(
         game=game,
-        provider_mapping=ProviderEventMapping(provider="test", provider_event_id="test-1", game_id="game-1", first_seen_at_utc=kickoff, last_seen_at_utc=kickoff, method="test", confidence=1.0),
-        venue_observation=VenueRoofObservation("venue-1", "test", "test", "test", RoofType.OUTDOORS, "game-1", kickoff),
-        source_gameday="2026-09-10", source_gametime="20:20", source_timezone="America/New_York",
-        is_neutral_site=False, home_rest=7, away_rest=7, div_game=False, surface="Turf",
-        source_row_sha256="", raw_payload_ref="", source_quality_flags=()
+        provider_mapping=ProviderEventMapping(
+            provider="test",
+            provider_event_id="test-1",
+            game_id="game-1",
+            first_seen_at_utc=kickoff,
+            last_seen_at_utc=kickoff,
+            method="test",
+            confidence=1.0,
+        ),
+        venue_observation=VenueRoofObservation(
+            "venue-1", "test", "test", "test", RoofType.OUTDOORS, "game-1", kickoff
+        ),
+        source_gameday="2026-09-10",
+        source_gametime="20:20",
+        source_timezone="America/New_York",
+        is_neutral_site=False,
+        home_rest=7,
+        away_rest=7,
+        div_game=False,
+        surface="Turf",
+        source_row_sha256="",
+        raw_payload_ref="",
+        source_quality_flags=(),
     )
-    
+
     odds = [
         OddsObservation(
-            observation_id="pre-kickoff", game_id="game-1", provider="the_odds_api",
-            provider_event_id="test-1", bookmaker="draftkings", segment=Segment.FULL_GAME,
-            market=Market.SPREAD, side="Seattle Seahawks", line=-3.0, american_price=-110,
-            decimal_price=1.9, implied_probability_raw=0.52, provider_timestamp_utc=kickoff - timedelta(hours=1),
-            ingested_at_utc=kickoff, is_live=False, raw_payload_ref=""
+            observation_id="pre-kickoff",
+            game_id="game-1",
+            provider="the_odds_api",
+            provider_event_id="test-1",
+            bookmaker="draftkings",
+            segment=Segment.FULL_GAME,
+            market=Market.SPREAD,
+            side="Seattle Seahawks",
+            line=-3.0,
+            american_price=-110,
+            decimal_price=1.9,
+            implied_probability_raw=0.52,
+            provider_timestamp_utc=kickoff - timedelta(hours=1),
+            ingested_at_utc=kickoff,
+            is_live=False,
+            raw_payload_ref="",
         ),
         OddsObservation(
-            observation_id="post-kickoff", game_id="game-1", provider="the_odds_api",
-            provider_event_id="test-1", bookmaker="draftkings", segment=Segment.FULL_GAME,
-            market=Market.SPREAD, side="Seattle Seahawks", line=-7.0, american_price=-110,
-            decimal_price=1.9, implied_probability_raw=0.52, provider_timestamp_utc=kickoff + timedelta(hours=1),
-            ingested_at_utc=kickoff, is_live=True, raw_payload_ref=""
-        )
+            observation_id="post-kickoff",
+            game_id="game-1",
+            provider="the_odds_api",
+            provider_event_id="test-1",
+            bookmaker="draftkings",
+            segment=Segment.FULL_GAME,
+            market=Market.SPREAD,
+            side="Seattle Seahawks",
+            line=-7.0,
+            american_price=-110,
+            decimal_price=1.9,
+            implied_probability_raw=0.52,
+            provider_timestamp_utc=kickoff + timedelta(hours=1),
+            ingested_at_utc=kickoff,
+            is_live=True,
+            raw_payload_ref="",
+        ),
     ]
-    
+
     weather = [
         WeatherObservation(
-            venue_id="venue-1", observed_at_utc=kickoff - timedelta(hours=2),
-            temp=75.0, wind=5.0, precip=0.0, conditions="Clear", source_ref=""
+            venue_id="venue-1",
+            observed_at_utc=kickoff - timedelta(hours=2),
+            temp=75.0,
+            wind=5.0,
+            precip=0.0,
+            conditions="Clear",
+            source_ref="",
         ),
         WeatherObservation(
-            venue_id="venue-1", observed_at_utc=kickoff + timedelta(hours=2),
-            temp=85.0, wind=15.0, precip=0.0, conditions="Clear", source_ref=""
-        )
+            venue_id="venue-1",
+            observed_at_utc=kickoff + timedelta(hours=2),
+            temp=85.0,
+            wind=15.0,
+            precip=0.0,
+            conditions="Clear",
+            source_ref="",
+        ),
     ]
-    
+
     row = build_game_feature_row(record, odds, weather, [])
-    
+
     # Assert consensus spread is -3.0 (pre-kickoff), not -7.0 (post-kickoff)
     assert row.consensus_spread == -3.0
-    
+
     # Assert temp is 75.0 (pre-kickoff), not 85.0 (post-kickoff)
     assert row.temp == 75.0
-    
+
     # And wind is 5.0, not 15.0
     assert row.wind == 5.0

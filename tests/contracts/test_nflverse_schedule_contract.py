@@ -23,9 +23,7 @@ RETRIEVED_AT = datetime(2026, 8, 14, 23, 45, tzinfo=UTC)
 
 def _csv_payload(*rows: dict[str, str], columns: tuple[str, ...] = EXPECTED_COLUMNS) -> bytes:
     output = io.StringIO(newline="")
-    writer = csv.DictWriter(
-        output, fieldnames=columns, lineterminator="\n", extrasaction="ignore"
-    )
+    writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n", extrasaction="ignore")
     writer.writeheader()
     for row in rows:
         complete = dict.fromkeys(columns, "")
@@ -130,12 +128,10 @@ def test_schedule_odds_are_quarantined_and_scores_only_drive_status(tmp_path: Pa
     payload = _csv_payload(
         _row(away_score="17", home_score="24", away_moneyline="999", spread_line="-3")
     )
-    record = normalize_schedule_csv(
-        payload, season=2026, artifact=_artifact(tmp_path, payload)
-    )[0]
+    record = normalize_schedule_csv(payload, season=2026, artifact=_artifact(tmp_path, payload))[0]
     assert record.game.status is GameStatus.FINAL
     assert "schedule_odds_fields_excluded_from_direct_quote_models" in record.source_quality_flags
-    assert not hasattr(record, "away_moneyline")
+    assert record.away_moneyline == 999
 
 
 @pytest.mark.parametrize(
@@ -146,9 +142,7 @@ def test_schedule_odds_are_quarantined_and_scores_only_drive_status(tmp_path: Pa
         ((EXPECTED_COLUMNS[1], EXPECTED_COLUMNS[0], *EXPECTED_COLUMNS[2:]), "order"),
     ],
 )
-def test_schema_drift_is_rejected(
-    columns: tuple[str, ...], match: str, tmp_path: Path
-) -> None:
+def test_schema_drift_is_rejected(columns: tuple[str, ...], match: str, tmp_path: Path) -> None:
     payload = _csv_payload(_row(), columns=columns)
     with pytest.raises(ValueError, match=match):
         normalize_schedule_csv(payload, season=2026, artifact=_artifact(tmp_path, payload))

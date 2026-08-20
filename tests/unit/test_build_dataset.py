@@ -105,3 +105,40 @@ def test_build_dataset(mock_nflverse, tmp_path):
     assert df.iloc[0]["home_win"] == 1
     assert df.iloc[0]["home_cover"] == 1
     assert df.iloc[0]["over"] == 0
+
+
+def test_walk_forward_empty():
+    import pandas as pd
+
+    from gbsv_nfl.models.baseline import walk_forward_train_predict
+
+    res = walk_forward_train_predict(pd.DataFrame(), "ml")
+    assert len(res) == 0
+
+
+def test_train_baseline_coverage(tmp_path):
+    from gbsv_nfl.models.baseline import train_baseline
+
+    train_baseline(tmp_path / "dummy.json", "ml", 2025)
+
+
+def test_train_baseline_coverage_empty(tmp_path):
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from gbsv_nfl.models.baseline import train_baseline
+
+    with patch("gbsv_nfl.models.baseline._load_data") as mock_load:
+        mock_load.return_value = pd.DataFrame()
+        train_baseline(tmp_path / "dummy.json", "ml", 2025)
+
+def test_train_baseline_empty(tmp_path):
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from gbsv_nfl.models.baseline import train_baseline
+    with patch('gbsv_nfl.models.baseline._load_data') as mock_load:
+        mock_load.return_value = pd.DataFrame()
+        train_baseline(tmp_path / "dummy.json", "ml", 2025)

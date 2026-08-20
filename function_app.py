@@ -40,9 +40,7 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
             "configured" if _is_configured(settings.the_odds_api_key) else "not_configured"
         ),
         "virtual_crossing": (
-            "configured"
-            if _is_configured(settings.virtual_crossing_api_key)
-            else "not_configured"
+            "configured" if _is_configured(settings.virtual_crossing_api_key) else "not_configured"
         ),
     }
     logger.info("Health request completed; expected_cells=%d", EXPECTED_CELLS_PER_GAME)
@@ -62,7 +60,6 @@ def scope(req: func.HttpRequest) -> func.HttpResponse:
     """Return all and only the immutable 15 segment-market cells."""
     del req
     cells = [
-        {"segment": cell.segment.value, "market": cell.market.value}
-        for cell in EXPECTED_CELLS
+        {"segment": cell.segment.value, "market": cell.market.value} for cell in EXPECTED_CELLS
     ]
     return _json_response({"league": "NFL", "count": len(cells), "cells": cells})

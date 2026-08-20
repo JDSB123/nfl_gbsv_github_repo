@@ -9,9 +9,7 @@ from gbsv_nfl.domain.models import WeatherObservation
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore
 
-BASE_URL = (
-    "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline"
-)
+BASE_URL = "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline"
 
 
 class VirtualCrossing:
@@ -55,8 +53,6 @@ class VirtualCrossing:
         data: Any = response.json()
         ref = self._raw_store.persist("virtual_crossing", data, datetime.now(UTC))
         return ProviderResponse(response.status_code, data, {}, raw_payload_ref=ref.relative_path)
-
-
 
 
 def normalize_weather_response(

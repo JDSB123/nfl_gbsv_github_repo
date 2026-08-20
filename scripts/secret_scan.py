@@ -53,7 +53,7 @@ def main() -> int:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+        except UnicodeDecodeError, OSError:
             continue
         for rule, pattern in PATTERNS.items():
             if pattern.search(text):
