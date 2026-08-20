@@ -1,3 +1,4 @@
+
 """Discoverable command-line entry point."""
 
 import json
@@ -6,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from gbsv_nfl.cli_models import models_app
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
@@ -88,6 +90,7 @@ def probe_provider(
         end = start + timedelta(hours=24)
 
         from typing import Any
+
         results: list[dict[str, Any]] = []
         for v in venues_to_probe:
             venue = resolve_venue(v)
@@ -230,6 +233,7 @@ def coverage_report(
 if __name__ == "__main__":
     app()
 
+
 @reports.command("freshness")
 def freshness_report(
     provider_timestamp_date: Annotated[
@@ -238,26 +242,31 @@ def freshness_report(
 ) -> None:
     """Emit a machine-readable freshness report for stored observations."""
     from datetime import UTC, datetime
-    
+
     if not provider_timestamp_date:
         provider_timestamp_date = datetime.now(UTC).date().isoformat()
-        
+
     try:
         observation_date = date.fromisoformat(provider_timestamp_date)
     except ValueError as error:
         raise typer.BadParameter("date must use YYYY-MM-DD") from error
-        
+
     settings = get_settings()
     observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
         observation_date.isoformat()
     )
-    
+
     from gbsv_nfl.evaluation.coverage import generate_freshness_report
+
     # Hardcode provider 'the_odds_api' since that's what we ingest in this phase
     report = generate_freshness_report(
-        observations, 
-        provider="the_odds_api", 
-        date_str=observation_date.isoformat()
+        observations, provider="the_odds_api", date_str=observation_date.isoformat()
     )
     import dataclasses
+
     typer.echo(json.dumps(dataclasses.asdict(report), indent=2))
+
+
+
+
+app.add_typer(models_app, name="models")
