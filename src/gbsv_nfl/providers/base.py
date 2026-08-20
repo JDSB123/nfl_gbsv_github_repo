@@ -9,6 +9,7 @@ class ProviderResponse:
     status_code: int
     data: Any
     quota: dict[str, str]
+    raw_payload_ref: str | None = None
 
 
 class ProviderAdapter(Protocol):

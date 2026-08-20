@@ -45,7 +45,10 @@ class TheOddsApi:
         ingested_at = datetime.now(UTC)
         reference = self._raw_store.persist("the_odds_api", data, ingested_at)
         quota = {name: response.headers[name] for name in QUOTA_HEADERS if name in response.headers}
-        return ProviderResponse(response.status_code, data, quota), reference
+        return (
+            ProviderResponse(response.status_code, data, quota, reference.relative_path),
+            reference,
+        )
 
     def healthcheck(self) -> ProviderResponse:
         response, _ = self._get("sports", all="true")

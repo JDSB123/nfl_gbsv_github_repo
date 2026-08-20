@@ -8,6 +8,7 @@ import typer
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
+from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import get_settings
@@ -88,6 +89,44 @@ def ingest_schedule(
                 "raw_csv_ref": result.artifact.csv_ref.relative_path,
                 "commit_metadata_ref": result.artifact.commit_metadata_ref.relative_path,
                 "schedule_odds_treatment": "excluded_from_direct_quote_models",
+            },
+            indent=2,
+        )
+    )
+
+
+@ingest.command("odds-snapshot")
+def ingest_odds_snapshot(
+    season: Annotated[
+        int, typer.Option(min=1920, help="NFL season for canonical schedule matching")
+    ],
+) -> None:
+    """Capture one next upcoming, directly quoted Odds API event snapshot."""
+    settings = get_settings()
+    if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
+        typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
+        raise typer.Exit(2)
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+    schedule = NflverseSchedules(raw_store).fetch(season)
+    adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
+    result = capture_next_odds_snapshot(
+        adapter,
+        schedule.records,
+        ObservationStore(settings.gbsv_nfl_data_dir),
+    )
+    typer.echo(
+        json.dumps(
+            {
+                "game_id": result.game_id,
+                "provider_event_id": result.provider_event_id,
+                "requested_market_keys": result.requested_market_keys,
+                "observed_count": result.observed_count,
+                "inserted_count": result.write_result.inserted_count,
+                "duplicate_count": result.write_result.duplicate_count,
+                "provider_quote_dates": [
+                    value.isoformat() for value in result.provider_quote_dates
+                ],
+                "quota_headers_present": result.quota_header_names,
             },
             indent=2,
         )
