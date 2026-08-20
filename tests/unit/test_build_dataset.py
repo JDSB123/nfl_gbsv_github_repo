@@ -101,7 +101,7 @@ def test_build_dataset(mock_nflverse, tmp_path):
 
     df = build_dataset(tmp_path, 2026)
 
-    assert len(df) == 1
+    assert len(df) == 4
     assert df.iloc[0]["home_win"] == 1
     assert df.iloc[0]["home_cover"] == 1
     assert df.iloc[0]["over"] == 0

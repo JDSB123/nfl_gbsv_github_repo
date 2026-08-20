@@ -30,8 +30,7 @@ def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
         try:
             ingestion = nflverse.fetch(season)
             for record in ingestion.records:
-                if record.home_score is None or record.away_score is None:
-                    continue
+
                 # For features, we just use empty observations for now unless they exist
                 # In this phase, we rely on the builder working perfectly with empty lists
                 # for missing observations, generating None for odds/weather.
@@ -41,18 +40,19 @@ def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
                 features = build_game_feature_row(record, [], [], [])
 
                 # Label formulation
-                home_win = int(record.home_score > record.away_score)
-
-                # Cover
-                if record.spread_line is not None:
-                    home_cover = int(record.home_score + record.spread_line > record.away_score)
+                if record.home_score is not None and record.away_score is not None:
+                    home_win = int(record.home_score > record.away_score)
+                    if record.spread_line is not None:
+                        home_cover = int(record.home_score + record.spread_line > record.away_score)
+                    else:
+                        home_cover = None
+                    if record.total_line is not None:
+                        over = int(record.home_score + record.away_score > record.total_line)
+                    else:
+                        over = None
                 else:
+                    home_win = None
                     home_cover = None
-
-                # Over
-                if record.total_line is not None:
-                    over = int(record.home_score + record.away_score > record.total_line)
-                else:
                     over = None
 
                 row_dict = {
@@ -87,7 +87,7 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
 
     # Features: just some simple ones that are always present
     feature_cols = ["rest_diff", "div_game", "short_week"]
-    df = df.dropna(subset=[target, *feature_cols]).copy()
+    df = df.dropna(subset=feature_cols).copy()
 
     if df.empty:
         return []
@@ -104,7 +104,7 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
         s, w = window["season"], window["week"]
 
         # Train on strictly prior games
-        train_mask = (df["season"] < s) | ((df["season"] == s) & (df["week"] < w))
+        train_mask = ((df["season"] < s) | ((df["season"] == s) & (df["week"] < w))) & df[target].notna()
         test_mask = (df["season"] == s) & (df["week"] == w)
 
         train_df = df[train_mask]
@@ -153,7 +153,7 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                         float(row["home_moneyline"]) if pd.notna(row["home_moneyline"]) else None
                     )
                     if close_line is None:
-                        raise ValueError("CLV cannot be computed: missing home_moneyline")
+                        pred_dict["clv_unavailable_reason"] = "missing home_moneyline"
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
                     pred_dict["clv"] = None
@@ -161,7 +161,7 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                 elif target == "home_cover":
                     close_line = float(row["spread_line"]) if pd.notna(row["spread_line"]) else None
                     if close_line is None:
-                        raise ValueError("CLV cannot be computed: missing spread_line")
+                        pred_dict["clv_unavailable_reason"] = "missing spread_line"
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
                     pred_dict["clv"] = None
@@ -169,7 +169,7 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                 elif target == "over":
                     close_line = float(row["total_line"]) if pd.notna(row["total_line"]) else None
                     if close_line is None:
-                        raise ValueError("CLV cannot be computed: missing total_line")
+                        pred_dict["clv_unavailable_reason"] = "missing total_line"
                     pred_dict["close_line"] = close_line
                     pred_dict["line_used"] = close_line
                     pred_dict["clv"] = None
