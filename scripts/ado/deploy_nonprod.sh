@@ -68,6 +68,8 @@ if [[ "${AZD_PREVIEW:-true}" == "true" ]]; then
   azd provision --preview --no-prompt
 fi
 
-azd provision --no-prompt
+if [[ "${AZD_SKIP_PROVISION:-false}" != "true" ]]; then
+  azd provision --no-prompt
+fi
 azd deploy api --no-prompt
 azd show
