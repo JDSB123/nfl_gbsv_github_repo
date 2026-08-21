@@ -70,7 +70,7 @@ stages:
                       export AZD_ENV_NAME="$(azdEnvironmentName)"
                       export AZURE_LOCATION="$(azureLocation)"
                       export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
-                      export AZD_PREVIEW="true"
+                      export AZD_PREVIEW="false"
                       scripts/ado/deploy_nonprod.sh
 
   - stage: verify_dev
