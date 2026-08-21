@@ -11,7 +11,7 @@ pr:
 variables:
   pythonVersion: "3.14"
   uvVersion: "0.11.24"
-  azureServiceConnection: "nfl-gbsv-dev-service-connection"
+  azureServiceConnection: "gbsv-dashboard-wif"
   azdEnvironmentName: "nfl-gbsv-v126-dev"
   azureLocation: "centralus"
   azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
