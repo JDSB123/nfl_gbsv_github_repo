@@ -1,6 +1,6 @@
 # GBSV NFL Roadmap
 
-Updated: 2026-08-15 UTC
+Updated: 2026-08-21 UTC
 
 ## Delivered locally
 
@@ -24,10 +24,11 @@ Updated: 2026-08-15 UTC
 
 ## Authenticated access and remaining license gates
 
-- The Odds API zero-credit health/current-event probe passed with HTTP 200 and 272 preserved NFL event records.
-- Live bookmaker-by-bookmaker 15-cell capture still requires a quota-consuming event-market and event-odds probe.
+- The Odds API authenticated health/current-event probe passed with HTTP 200 and 272 preserved NFL event records.
+- A quota-consuming live event-markets/event-odds capture is now verified and persisted for quote date `2026-08-21`.
+- Latest live bookmaker/game coverage remains partial (`full_15_count=0`, `max_quoted_cells=13`) and is still a readiness blocker.
 - Historical odds subscription verification and backfill remain unproven.
-- Virtual Crossing is configured locally; current weather and historical-forecast entitlement remain unproven until probed.
+- Virtual Crossing live capability probe succeeded for two resolved venues; historical-forecast entitlement remains unproven.
 - xAI/Grok is configured locally but is not a canonical sports-data or odds source and has no production adapter.
 - Action Network account credentials are not API authorization and will not be used for scraping or undocumented endpoints.
 

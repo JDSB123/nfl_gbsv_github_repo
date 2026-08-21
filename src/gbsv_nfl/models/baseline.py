@@ -30,7 +30,6 @@ def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
         try:
             ingestion = nflverse.fetch(season)
             for record in ingestion.records:
-
                 # For features, we just use empty observations for now unless they exist
                 # In this phase, we rely on the builder working perfectly with empty lists
                 # for missing observations, generating None for odds/weather.
@@ -104,7 +103,9 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
         s, w = window["season"], window["week"]
 
         # Train on strictly prior games
-        train_mask = ((df["season"] < s) | ((df["season"] == s) & (df["week"] < w))) & df[target].notna()
+        train_mask = ((df["season"] < s) | ((df["season"] == s) & (df["week"] < w))) & df[
+            target
+        ].notna()
         test_mask = (df["season"] == s) & (df["week"] == w)
 
         train_df = df[train_mask]

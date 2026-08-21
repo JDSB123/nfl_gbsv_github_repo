@@ -1,0 +1,10 @@
+{
+  "provider": "the_odds_api",
+  "health_status": 200,
+  "nfl_event_count": 272,
+  "quota_headers_present": [
+    "x-requests-last",
+    "x-requests-remaining",
+    "x-requests-used"
+  ]
+}

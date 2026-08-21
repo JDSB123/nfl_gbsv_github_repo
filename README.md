@@ -93,9 +93,11 @@ key directly into a local shell variable with Azure CLI and send it in the
 - Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/health`
 - Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/scope`
 
-Provider keys are intentionally absent. Health therefore reports both providers
-as `not_configured`; actual bookmaker availability remains unknown rather than
-fabricated. See [docs/audits/AZURE_DEPLOYMENT_VERIFICATION.md](docs/audits/AZURE_DEPLOYMENT_VERIFICATION.md)
+Provider settings are configured in Azure via Key Vault references (no secret
+values in source control). Authenticated health reports both providers as
+`configured`; bookmaker-level availability and full 15-cell completeness must
+still be proven from captured responses and coverage artifacts. See
+[docs/audits/AZURE_DEPLOYMENT_VERIFICATION.md](docs/audits/AZURE_DEPLOYMENT_VERIFICATION.md)
 for deployed inventory and verification evidence.
 
 The project currently enforces exactly 15 segment-market states per game,

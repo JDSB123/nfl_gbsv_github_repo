@@ -1,0 +1,762 @@
+{
+  "provider_timestamp_date": "2026-08-21",
+  "report_count": 9,
+  "reports": [
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "betmgm",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "betonlineag",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "betrivers",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "betus",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "bovada",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 2,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "draftkings",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 13,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 2
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 2
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 2
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "lowvig",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "mybookieag",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    },
+    {
+      "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+      "provider": "the_odds_api",
+      "bookmaker": "williamhill_us",
+      "provider_timestamp_date": "2026-08-21",
+      "quoted_cell_count": 3,
+      "cells": [
+        {
+          "segment": "1Q",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1Q",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "spread",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "moneyline",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "1H",
+          "market": "home_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "spread",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "total",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "moneyline",
+          "quote_count": 2
+        },
+        {
+          "segment": "FG",
+          "market": "away_team_total",
+          "quote_count": 0
+        },
+        {
+          "segment": "FG",
+          "market": "home_team_total",
+          "quote_count": 0
+        }
+      ]
+    }
+  ]
+}

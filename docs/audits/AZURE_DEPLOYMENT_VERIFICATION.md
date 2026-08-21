@@ -44,8 +44,10 @@ Verified: 2026-08-20 UTC
 - The authenticated The Odds API health/current-event probe returned HTTP 200,
    272 NFL events, and quota-header names. It does not assert bookmaker-level
    15-cell coverage or historical entitlement.
-- Virtual Crossing has not yet received a live capability probe because verified
-   canonical venue coordinates remain an explicit prerequisite.
+- Virtual Crossing local live capability probe now succeeded for two resolved
+   venues (`BAL00`, `ATL97`) with 48 hourly observations each; evidence is
+   preserved under `docs/audits/readiness/2026-08-21/provider_probe_virtual_crossing.json`.
+   Historical-forecast entitlement is still unproven.
 
 ## Deployment target
 
@@ -82,13 +84,14 @@ by subscription policy. Every resource has `costCenter=gbsv`,
 ## Runtime and endpoint verification
 
 - Hosting plan: `FC1` / `FlexConsumption`; Linux Function App.
-- Runtime: Python 3.12 through `functionAppConfig.runtime`.
+- Runtime: Python 3.14 through `functionAppConfig.runtime`.
 - Deployment package: dedicated blob container with user-assigned identity authentication.
 - Indexed functions: exactly `health` and `scope`.
 - Anonymous `health` and `scope` requests: HTTP 401.
 - Key-authenticated `health`: HTTP 200 and `status=ready`.
 - Key-authenticated `scope`: HTTP 200, NFL only, exactly 15 unique cells.
-- Provider state: The Odds API and Virtual Crossing both explicitly `not_configured`.
+- Provider state: The Odds API and Virtual Crossing are both `configured` through
+   Key Vault-referenced application settings.
 - Function keys were held only in a transient shell variable and were not printed or persisted.
 
 ## Security and role verification

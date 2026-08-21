@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
@@ -75,7 +76,7 @@ def test_event_match_rejects_ambiguous_or_distant_kickoff() -> None:
         _match_event_to_schedule(event, (_schedule_record(),))
 
 
-def test_odds_snapshot_ingest_is_idempotent(tmp_path) -> None:
+def test_odds_snapshot_ingest_is_idempotent(tmp_path: Path) -> None:
     store = ObservationStore(tmp_path)
     adapter = MagicMock(spec=TheOddsApi)
     adapter.list_events.return_value = ProviderResponse(

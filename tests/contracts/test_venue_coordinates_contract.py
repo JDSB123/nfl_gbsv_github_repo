@@ -1,5 +1,6 @@
 import csv
 import io
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -10,21 +11,25 @@ from gbsv_nfl.canonical.venues import (
 )
 
 
-def get_nflverse_schedule_rows():
-    client = httpx.Client(follow_redirects=True)
-    resp = client.get("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv")
+def get_nflverse_schedule_rows() -> list[dict[str, str]]:
+    with httpx.Client(follow_redirects=True) as client:
+        resp = client.get(
+            "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
+        )
     resp.raise_for_status()
     text = resp.content.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
-    return list(reader)
+    return [cast(dict[str, str], row) for row in reader]
 
 
 @pytest.fixture(scope="module")
-def schedule_rows():
+def schedule_rows() -> list[dict[str, str]]:
     return get_nflverse_schedule_rows()
 
 
-def test_active_venues_have_valid_coordinates_and_timezone(schedule_rows):
+def test_active_venues_have_valid_coordinates_and_timezone(
+    schedule_rows: list[dict[str, str]],
+) -> None:
     # Test years current + next
     target_seasons = {"2025", "2026"}
 
@@ -60,7 +65,7 @@ def test_active_venues_have_valid_coordinates_and_timezone(schedule_rows):
             pytest.fail(f"Invalid timezone {venue.timezone} for {venue.stadium_name}: {e}")
 
 
-def test_shared_stadiums_resolve():
+def test_shared_stadiums_resolve() -> None:
     # MetLife (Giants / Jets)
     metlife = resolve_venue("NYC01")
     assert metlife.stadium_name == "MetLife Stadium"

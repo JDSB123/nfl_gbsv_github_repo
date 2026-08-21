@@ -1,16 +1,17 @@
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from gbsv_nfl.models.baseline import build_dataset
+import pandas as pd  # type: ignore[import-untyped]
+
+from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
+from gbsv_nfl.domain.models import CanonicalGame, GameStatus, ProviderEventMapping
+from gbsv_nfl.models.baseline import build_dataset, train_baseline, walk_forward_train_predict
+from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
 @patch("gbsv_nfl.models.baseline.NflverseSchedules")
-def test_build_dataset(mock_nflverse, tmp_path):
-    from datetime import UTC, datetime
-
-    from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
-    from gbsv_nfl.domain.models import CanonicalGame, GameStatus
-    from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, ProviderEventMapping
-
+def test_build_dataset(mock_nflverse: MagicMock, tmp_path: Path) -> None:
     mock_ingestion = MagicMock()
 
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
@@ -59,7 +60,6 @@ def test_build_dataset(mock_nflverse, tmp_path):
         source_quality_flags=(),
     )
 
-    # Missing score record
     record2 = NflverseScheduleRecord(
         game=game,
         provider_mapping=ProviderEventMapping(
@@ -94,10 +94,7 @@ def test_build_dataset(mock_nflverse, tmp_path):
     )
 
     mock_ingestion.records = [record, record2]
-
-    # mock_nflverse.return_value is the instance
-    instance = mock_nflverse.return_value
-    instance.fetch.return_value = mock_ingestion
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
 
     df = build_dataset(tmp_path, 2026)
 
@@ -107,38 +104,22 @@ def test_build_dataset(mock_nflverse, tmp_path):
     assert df.iloc[0]["over"] == 0
 
 
-def test_walk_forward_empty():
-    import pandas as pd
-
-    from gbsv_nfl.models.baseline import walk_forward_train_predict
-
+def test_walk_forward_empty() -> None:
     res = walk_forward_train_predict(pd.DataFrame(), "ml")
     assert len(res) == 0
 
 
-def test_train_baseline_coverage(tmp_path):
-    from gbsv_nfl.models.baseline import train_baseline
-
+def test_train_baseline_coverage(tmp_path: Path) -> None:
     train_baseline(tmp_path / "dummy.json", "ml", 2025)
 
 
-def test_train_baseline_coverage_empty(tmp_path):
-    from unittest.mock import patch
-
-    import pandas as pd
-
-    from gbsv_nfl.models.baseline import train_baseline
-
+def test_train_baseline_coverage_empty(tmp_path: Path) -> None:
     with patch("gbsv_nfl.models.baseline.build_dataset") as mock_build:
         mock_build.return_value = pd.DataFrame()
         train_baseline(tmp_path / "dummy.json", "ml", 2025)
 
-def test_train_baseline_empty(tmp_path):
-    from unittest.mock import patch
 
-    import pandas as pd
-
-    from gbsv_nfl.models.baseline import train_baseline
-    with patch('gbsv_nfl.models.baseline.build_dataset') as mock_build:
+def test_train_baseline_empty(tmp_path: Path) -> None:
+    with patch("gbsv_nfl.models.baseline.build_dataset") as mock_build:
         mock_build.return_value = pd.DataFrame()
         train_baseline(tmp_path / "dummy.json", "ml", 2025)

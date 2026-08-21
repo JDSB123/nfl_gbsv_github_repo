@@ -1,0 +1,23 @@
+{
+  "provider": "virtual_crossing",
+  "results": [
+    {
+      "venue": "BAL00",
+      "status": "live-ok",
+      "observations": 48,
+      "sample": {
+        "temp": 71.9,
+        "conditions": "Partially cloudy"
+      }
+    },
+    {
+      "venue": "ATL97",
+      "status": "live-ok",
+      "observations": 48,
+      "sample": {
+        "temp": 91.4,
+        "conditions": "Partially cloudy"
+      }
+    }
+  ]
+}

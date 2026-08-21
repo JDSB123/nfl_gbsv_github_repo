@@ -1,6 +1,6 @@
 # Azure Functions Code Generation and Deployment Status
 
-Updated: 2026-08-15 UTC
+Updated: 2026-08-21 UTC
 
 | Phase | Status | Evidence |
 | --- | --- | --- |
@@ -9,16 +9,17 @@ Updated: 2026-08-15 UTC
 | Git/environment skeleton | Complete | Git initialized on `main`; workspace Python 3.12 `.venv`; `uv.lock`; `.env` and `.venv` ignored. |
 | Secret scan | Complete | Repository-local non-value-printing scan: zero findings. |
 | Provider documentation | Complete for initial sources | Current official provider evidence and source gaps recorded under `docs/provider_research`. |
-| Live provider probes | Partial authenticated evidence | The Odds API zero-credit health/current-event probe returned HTTP 200 with 272 preserved NFL event records and quota-header names. Bookmaker 15-cell coverage and historical entitlement remain `UNKNOWN`. Virtual Crossing is configured but not yet probed. |
+| Live provider probes | Partial authenticated evidence | The Odds API authenticated health/current-event probe returned HTTP 200 with 272 preserved NFL event records and quota-header names, and a live event-markets/event-odds snapshot inserted 72 observations for quote date `2026-08-21`. Bookmaker-level 15-cell completeness is still partial (`full_15_count=0`, `max_quoted_cells=13`), and historical entitlement remains `UNKNOWN`. Virtual Crossing live probe returned `live-ok` for two resolved venues. |
 | Canonical domain/invariant | Complete foundation | Typed UTC records, all 32 NFL franchises, deterministic event IDs, and exactly 15 cells per game. |
 | Odds ingestion/replay | Complete foundation | Current adapter, immutable content-addressed raw store, direct-quote normalization, team-total split, replay and malformed-side tests. |
-| Weather ingestion | Complete foundation | UTC Timeline adapter and raw persistence; live/historical entitlement probe blocked. |
+| Weather ingestion | Complete foundation + live current-weather evidence | UTC Timeline adapter and raw persistence; live capability probe succeeded for two resolved venues, while historical-forecast entitlement remains unproven. |
 | Coverage and pricing | Complete local foundation | Explicit 15-cell coverage rows, per-event/provider/bookmaker/UTC-date machine-readable coverage report, American/decimal conversion and proportional margin-free utility. |
 | Silver observation storage | Complete locally | SQLite-backed normalized observation store preserves validated JSON records, raw references, UTC quote date filtering, and deterministic duplicate detection by observation ID. |
-| Local validation | Passing | 49 tests; 93.79% coverage; Ruff, strict mypy, secret scan, Bicep compilation, and Function package compilation pass. Existing clean Functions-host startup and local endpoint checks remain verified. |
+| Local validation | Passing | 84 tests; 84.37% coverage; Ruff, strict mypy, pytest, and secret scan pass locally on 2026-08-21. Existing clean Functions-host startup and local endpoint checks remain verified. |
 | Functions application | Generated; locally validated | Python v2 function app exposes function-authenticated health and exact 15-cell scope endpoints. |
 | Azure infrastructure | Validated | Authoritative Azure validation workflow complete; Bicep compile, policy review, read-only preview, package, RBAC review, and proof pass. |
-| Historical/model/live pipeline | Not started | Requires genuine provider history; no synthetic production outputs will be substituted. |
+| Historical/model/live pipeline | Partial local dry-run evidence | Local `weekly-dry-run` executed and produced pipeline artifacts (`predictions.json`, `features.json`) for `2026-08-21`, but historical provider entitlement/backfill evidence and production-grade model readiness remain incomplete. |
+| Readiness verdict | `NO_GO` | Consolidated evidence published in `docs/audits/readiness/2026-08-21/MODEL_READINESS_VERDICT_2026-08-21.md` and `docs/audits/readiness/2026-08-21/readiness_verdict.json`. |
 | Azure/ADO discovery | Complete | Dedicated resource boundaries, reusable-vs-isolated decisions, target subscription/project/repository, and non-destructive constraints were audited before provisioning. |
 | Deployment | Complete | Dedicated FC1 stack provisioned; corrected application deployed; no shared resource changed or deleted. |
 | Post-deployment verification | Complete | Two functions indexed; authenticated endpoints, 15-cell invariant, telemetry, RBAC, security posture, tags, and containment passed. |

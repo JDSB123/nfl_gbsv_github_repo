@@ -2,13 +2,19 @@ from datetime import UTC, datetime, timedelta
 
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation, WeatherObservation
+from gbsv_nfl.domain.models import (
+    CanonicalGame,
+    GameStatus,
+    OddsObservation,
+    ProviderEventMapping,
+    WeatherObservation,
+)
 from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa
 from gbsv_nfl.features.models import TeamGameStats
-from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, ProviderEventMapping
+from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
-def test_compute_rolling_epa_strictly_prior_weeks():
+def test_compute_rolling_epa_strictly_prior_weeks() -> None:
     stats = [
         TeamGameStats("game-1", 2026, 1, "SEA", 0.5, -0.2),
         TeamGameStats("game-2", 2026, 2, "SEA", 0.1, -0.1),
@@ -34,7 +40,7 @@ def test_compute_rolling_epa_strictly_prior_weeks():
     assert compute_rolling_epa("SEA", 2026, 3, stats, 3, "off") is None
 
 
-def test_feature_row_ignores_post_kickoff_data():
+def test_feature_row_ignores_post_kickoff_data() -> None:
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
     game = CanonicalGame(
         game_id="game-1",

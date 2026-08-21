@@ -270,23 +270,24 @@ def freshness_report(
 
 app.add_typer(models_app, name="models")
 
+
 @pipeline.command("weekly-dry-run")
-def weekly_dry_run(
-    season: Annotated[int, typer.Option(help="Season to dry-run")]
-) -> None:
+def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")]) -> None:
     """Run the local weekly pipeline for dry-run testing."""
     import json
+    from contextlib import suppress
     from datetime import UTC, datetime, timedelta
-    from gbsv_nfl.settings import get_settings
-    from gbsv_nfl.storage.raw import RawObjectStore
-    from gbsv_nfl.storage.observations import ObservationStore
+
+    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.domain.models import GameStatus
+    from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
+    from gbsv_nfl.models.baseline import build_dataset, walk_forward_train_predict
     from gbsv_nfl.providers.nflverse import NflverseSchedules
     from gbsv_nfl.providers.the_odds_api import TheOddsApi
-    from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
-    from gbsv_nfl.canonical.venues import resolve_venue
     from gbsv_nfl.providers.virtual_crossing import VirtualCrossing
-    from gbsv_nfl.domain.models import GameStatus
-    from gbsv_nfl.models.baseline import build_dataset, walk_forward_train_predict
+    from gbsv_nfl.settings import get_settings
+    from gbsv_nfl.storage.observations import ObservationStore
+    from gbsv_nfl.storage.raw import RawObjectStore
 
     settings = get_settings()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
@@ -302,7 +303,9 @@ def weekly_dry_run(
 
     # 3) weather: max 3 resolved venues; skip unresolved; persist raw; on API error continue
     if settings.virtual_crossing_api_key and settings.virtual_crossing_api_key.get_secret_value():
-        adapter_vc = VirtualCrossing(settings.virtual_crossing_api_key.get_secret_value(), raw_store)
+        adapter_vc = VirtualCrossing(
+            settings.virtual_crossing_api_key.get_secret_value(), raw_store
+        )
         weather_count = 0
         for record in schedule.records:
             if record.game.status != GameStatus.SCHEDULED:
@@ -314,10 +317,8 @@ def weekly_dry_run(
 
             start = record.game.scheduled_start_utc - timedelta(hours=1)
             end = record.game.scheduled_start_utc + timedelta(hours=4)
-            try:
+            with suppress(Exception):
                 adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
-            except Exception:
-                pass
 
             weather_count += 1
             if weather_count >= 3:
@@ -337,10 +338,10 @@ def weekly_dry_run(
     today_str = datetime.now(UTC).strftime("%Y-%m-%d")
     out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
     out_dir.mkdir(parents=True, exist_ok=True)
-    
+
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2)
-    
+
     # Also write features
     df.to_json(out_dir / "features.json", orient="records", indent=2)
 
