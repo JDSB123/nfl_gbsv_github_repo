@@ -53,6 +53,8 @@ stages:
 
                 - task: AzureCLI@2
                   displayName: azd provision and deploy
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
                   inputs:
                     azureSubscription: $(azureServiceConnection)
                     scriptType: bash
