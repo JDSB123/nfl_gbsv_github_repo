@@ -234,11 +234,15 @@ def evaluate_baseline(data_dir: Path, target: str, season: int) -> dict[str, Any
             "calibration_error": 0.0,  # Placeholder
         }
 
-        import pyarrow as pa  # type: ignore
-        import pyarrow.parquet as pq  # type: ignore
+        try:
+            import pyarrow as pa  # type: ignore
+            import pyarrow.parquet as pq  # type: ignore
 
-        table = pa.Table.from_pandas(preds_df)
-        pq.write_table(table, output_dir / f"predictions_{season}.parquet")
+            table = pa.Table.from_pandas(preds_df)
+            pq.write_table(table, output_dir / f"predictions_{season}.parquet")
+        except ModuleNotFoundError:
+            logger.warning("pyarrow unavailable; writing CSV predictions artifact instead")
+            preds_df.to_csv(output_dir / f"predictions_{season}.csv", index=False)
 
     with open(output_dir / f"metrics_{season}.json", "w") as f:
         json.dump(metrics, f, indent=2)

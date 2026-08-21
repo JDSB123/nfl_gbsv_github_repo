@@ -35,7 +35,11 @@ def test_evaluate_baseline_generates_metrics(mock_build: MagicMock, tmp_path: Pa
     mock_build.return_value = pd.DataFrame(data)
     metrics = evaluate_baseline(tmp_path / "dummy.json", "ml", 2025)
 
-    assert (tmp_path / "silver" / "models" / "ml" / "predictions_2025.parquet").exists()
+    output_dir = tmp_path / "silver" / "models" / "ml"
+    assert (
+        (output_dir / "predictions_2025.parquet").exists()
+        or (output_dir / "predictions_2025.csv").exists()
+    )
     assert metrics["n"] > 0
     assert metrics["logloss"] is not None
     assert metrics["brier"] is not None
