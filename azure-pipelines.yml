@@ -15,7 +15,6 @@ variables:
   azdEnvironmentName: "nfl-gbsv-v126-dev"
   azureLocation: "centralus"
   azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
-  azureFunctionName: ""
   runDeploy: "true"
 
 stages:
@@ -100,7 +99,6 @@ stages:
                 set -euo pipefail
                 chmod +x scripts/ado/verify_postdeploy.sh
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
-                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                 scripts/ado/verify_postdeploy.sh
 
   - stage: rollback_gate
