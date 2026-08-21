@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -z "${AZURE_RESOURCE_GROUP:-}" ]]; then
+  echo "AZURE_RESOURCE_GROUP must be set." >&2
+  exit 1
+fi
+
+resolve_function_app_name() {
+  if [[ -n "${AZURE_FUNCTION_NAME:-}" ]]; then
+    echo "$AZURE_FUNCTION_NAME"
+    return 0
+  fi
+
+  mapfile -t discovered_apps < <(az functionapp list -g "$AZURE_RESOURCE_GROUP" --query "[].name" -o tsv)
+
+  if [[ "${#discovered_apps[@]}" -eq 1 ]]; then
+    echo "${discovered_apps[0]}"
+    return 0
+  fi
+
+  if [[ "${#discovered_apps[@]}" -eq 0 ]]; then
+    echo "No Function App found in resource group $AZURE_RESOURCE_GROUP." >&2
+    return 1
+  fi
+
+  echo "Multiple Function Apps found in resource group $AZURE_RESOURCE_GROUP." >&2
+  echo "Set AZURE_FUNCTION_NAME to select one explicitly." >&2
+  return 1
+}
+
+function_app_name="$(resolve_function_app_name)"
+
+default_host_name="$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "defaultHostName" -o tsv)"
+if [[ -z "$default_host_name" ]]; then
+  echo "Unable to resolve default hostname for Function App $function_app_name." >&2
+  exit 1
+fi
+
+function_key="$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "functionKeys.default" -o tsv)"
+if [[ -z "$function_key" ]]; then
+  function_key="$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "masterKey" -o tsv)"
+fi
+
+if [[ -z "$function_key" ]]; then
+  echo "Could not resolve a function or host key for $function_app_name." >&2
+  exit 1
+fi
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+health_url="https://${default_host_name}/api/health"
+scope_url="https://${default_host_name}/api/scope"
+
+health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
+if [[ "$health_status" != "200" ]]; then
+  echo "Health endpoint returned HTTP $health_status." >&2
+  cat "$tmp_dir/health.json" >&2
+  exit 1
+fi
+
+scope_status="$(curl -sS -o "$tmp_dir/scope.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$scope_url")"
+if [[ "$scope_status" != "200" ]]; then
+  echo "Scope endpoint returned HTTP $scope_status." >&2
+  cat "$tmp_dir/scope.json" >&2
+  exit 1
+fi
+
+python - "$tmp_dir/health.json" "$tmp_dir/scope.json" <<'PY'
+import json
+import sys
+
+health_path, scope_path = sys.argv[1], sys.argv[2]
+with open(health_path, "r", encoding="utf-8") as handle:
+    health = json.load(handle)
+with open(scope_path, "r", encoding="utf-8") as handle:
+    scope = json.load(handle)
+
+if health.get("status") != "ready":
+    raise SystemExit("health payload did not report status=ready")
+
+cells = scope.get("cells")
+if scope.get("count") != 15:
+    raise SystemExit("scope payload did not report count=15")
+if not isinstance(cells, list) or len(cells) != 15:
+    raise SystemExit("scope payload did not contain 15 cells")
+
+unique_cells = {(entry.get("segment"), entry.get("market")) for entry in cells}
+if len(unique_cells) != 15:
+    raise SystemExit("scope payload cells are not 15 unique segment-market pairs")
+
+print(
+    {
+        "function_status": health.get("status"),
+        "scope_count": scope.get("count"),
+        "unique_cells": len(unique_cells),
+    }
+)
+PY

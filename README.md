@@ -43,10 +43,26 @@ by this source and remain an explicit enrichment gap. See the
 - `uv run python -m pytest`
 - `uv run python scripts/secret_scan.py`
 
-The Azure DevOps CI definition in [.pipelines/ci.yml](.pipelines/ci.yml) repeats these
-gates from the frozen lockfile, compiles the Bicep templates, validates the Azure
-Functions package, and publishes test, coverage, infrastructure, and package artifacts.
-Pull requests targeting `main` must satisfy its required build-validation policy.
+The root Azure DevOps pipeline in [azure-pipelines.yml](azure-pipelines.yml) now
+provides both CI and non-production CD stages. CI reuses
+[.pipelines/templates/ci-steps.yml](.pipelines/templates/ci-steps.yml), while
+[.pipelines/ci.yml](.pipelines/ci.yml) remains available for CI-only branch-policy
+validation.
+
+The pipeline runs locked quality gates, compiles Bicep, validates and archives the
+Functions package, and publishes test/coverage/infra artifacts. On `main`, the
+deployment stage runs the reviewed `azd` path through
+[scripts/ado/deploy_nonprod.sh](scripts/ado/deploy_nonprod.sh), with deployment
+guarded by:
+
+- an Azure service connection in variable `azureServiceConnection`;
+- environment approvals/checks on Azure DevOps environment `nfl-gbsv-dev`;
+- branch condition `refs/heads/main` and variable gate `runDeploy=true`.
+
+After deployment, the pipeline runs authenticated endpoint verification through
+[scripts/ado/verify_postdeploy.sh](scripts/ado/verify_postdeploy.sh). If deployment
+or verification fails, `Rollback Gate` is raised as a manual approval stage before
+any rollback action.
 
 ## VS Code workflow and boundaries
 
@@ -56,8 +72,9 @@ Pull requests targeting `main` must satisfy its required build-validation policy
   installed preview Functions Core Tools. The ignored `.azurite` directory provides
   repository-local development storage and is started before the Functions host. The
   post-debug task stops only processes whose ancestry is scoped to this repository.
-- **Azure DevOps:** use pull requests into protected `main`. The YAML pipeline remains
-  the authoritative clean-agent validation and package build path.
+- **Azure DevOps:** use pull requests into protected `main`. `azure-pipelines.yml`
+  is the authoritative CI/CD entrypoint; `.pipelines/ci.yml` is a CI-only
+  companion for strict validation workflows.
 - **Azure:** use only the reviewed `azd`/Bicep commands below, with the selected
   `nfl-gbsv-v126-dev` environment targeting `nfl_gbsv_v1.26_az_rg`. Do not use the
   Azure Functions extension's direct Publish command for infrastructure changes.

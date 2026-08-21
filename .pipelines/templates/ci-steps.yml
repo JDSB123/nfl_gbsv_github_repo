@@ -1,0 +1,89 @@
+parameters:
+  - name: pythonVersion
+    type: string
+    default: "3.14"
+  - name: uvVersion
+    type: string
+    default: "0.11.24"
+  - name: artifactStagingDirectory
+    type: string
+    default: "$(Build.ArtifactStagingDirectory)"
+
+steps:
+  - checkout: self
+    clean: true
+    fetchDepth: 1
+    persistCredentials: false
+
+  - task: UsePythonVersion@0
+    displayName: Use Python ${{ parameters.pythonVersion }}
+    inputs:
+      versionSpec: ${{ parameters.pythonVersion }}
+      architecture: x64
+
+  - bash: python -m pip install --disable-pip-version-check "uv==${{ parameters.uvVersion }}"
+    displayName: Install pinned uv
+
+  - bash: uv sync --frozen --all-groups
+    displayName: Restore locked dependencies
+
+  - bash: uv run ruff check .
+    displayName: Run Ruff
+
+  - bash: uv run mypy
+    displayName: Run strict mypy
+
+  - bash: |
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/test-results"
+      uv run python -m pytest \
+        --junitxml="${{ parameters.artifactStagingDirectory }}/test-results/junit.xml" \
+        --cov-report=xml:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml"
+    displayName: Run tests and enforce coverage
+
+  - task: PublishTestResults@2
+    displayName: Publish test results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: ${{ parameters.artifactStagingDirectory }}/test-results/junit.xml
+      failTaskOnFailedTests: true
+
+  - task: PublishCodeCoverageResults@2
+    displayName: Publish coverage results
+    condition: succeededOrFailed()
+    inputs:
+      summaryFileLocation: ${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml
+
+  - bash: uv run python scripts/secret_scan.py
+    displayName: Scan repository for secrets
+
+  - bash: |
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/infra"
+      az bicep build \
+        --file infra/main.bicep \
+        --outfile "${{ parameters.artifactStagingDirectory }}/infra/main.json"
+    displayName: Compile Bicep
+
+  - bash: |
+      python -m compileall -q function_app.py src
+      package_dir="${{ parameters.artifactStagingDirectory }}/function-package"
+      mkdir -p "$package_dir"
+      cp function_app.py host.json requirements.txt "$package_dir/"
+      cp -R src "$package_dir/src"
+    displayName: Validate and stage Function package
+
+  - task: ArchiveFiles@2
+    displayName: Archive Function package
+    inputs:
+      rootFolderOrFile: ${{ parameters.artifactStagingDirectory }}/function-package
+      includeRootFolder: false
+      archiveType: zip
+      archiveFile: ${{ parameters.artifactStagingDirectory }}/gbsv-nfl-function.zip
+      replaceExistingArchive: true
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish validation artifacts
+    inputs:
+      targetPath: ${{ parameters.artifactStagingDirectory }}
+      artifact: validation
+      publishLocation: pipeline
