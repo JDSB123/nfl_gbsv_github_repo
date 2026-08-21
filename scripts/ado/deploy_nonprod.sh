@@ -28,23 +28,27 @@ fi
 
 echo "Using azd version: $(azd version | tr '\n' ' ')"
 
-if ! azd auth login --check-status >/dev/null 2>&1; then
-  if [[ -n "${servicePrincipalId:-}" && -n "${tenantId:-}" && -n "${idToken:-}" ]]; then
-    azd auth login \
-      --client-id "$servicePrincipalId" \
-      --tenant-id "$tenantId" \
-      --federated-credential-provider azure-pipelines \
-      --no-prompt
-  elif [[ -n "${servicePrincipalId:-}" && -n "${tenantId:-}" && -n "${servicePrincipalKey:-}" ]]; then
-    azd auth login \
-      --client-id "$servicePrincipalId" \
-      --tenant-id "$tenantId" \
-      --client-secret "$servicePrincipalKey" \
-      --no-prompt
-  else
-    echo "Unable to authenticate azd non-interactively from pipeline context." >&2
-    exit 1
+# In CI, authenticate azd explicitly from the AzureCLI task context.
+if [[ -n "${servicePrincipalId:-}" && -n "${tenantId:-}" ]]; then
+  if ! azd auth login \
+    --client-id "$servicePrincipalId" \
+    --tenant-id "$tenantId" \
+    --federated-credential-provider azure-pipelines \
+    --no-prompt; then
+    if [[ -n "${servicePrincipalKey:-}" ]]; then
+      azd auth login \
+        --client-id "$servicePrincipalId" \
+        --tenant-id "$tenantId" \
+        --client-secret "$servicePrincipalKey" \
+        --no-prompt
+    else
+      echo "Unable to authenticate azd with Azure Pipelines federated credentials." >&2
+      exit 1
+    fi
   fi
+elif ! azd auth login --check-status >/dev/null 2>&1; then
+  echo "azd has no active authentication context." >&2
+  exit 1
 fi
 
 if ! azd env select "$AZD_ENV_NAME" >/dev/null 2>&1; then
