@@ -161,6 +161,24 @@ def test_side_aware_clv_flips_when_model_picks_away() -> None:
     assert cover_home["clv"] == 4.0
 
 
+def test_blend_weight_is_zero_when_context_is_noise() -> None:
+    from gbsv_nfl.models.baseline import select_blend_weight
+
+    actuals = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    market = [0.9, 0.8, 0.7, 0.2, 0.1, 0.3, 0.8, 0.2, 0.75, 0.25, 0.85, 0.15]
+    context = [0.5] * 12
+    assert select_blend_weight(actuals, context, market) == 0.0
+
+
+def test_blend_weight_is_one_when_context_is_perfect() -> None:
+    from gbsv_nfl.models.baseline import select_blend_weight
+
+    actuals = [1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    context = [0.99, 0.99, 0.01, 0.01, 0.99, 0.01, 0.99, 0.01, 0.99, 0.01]
+    market = [0.5] * 10
+    assert select_blend_weight(actuals, context, market) == 1.0
+
+
 
 def test_unlabeled_future_games_keep_actual_null() -> None:
     frame = _build_frame()

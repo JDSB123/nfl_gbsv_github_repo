@@ -43,6 +43,10 @@ EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is oppo
 - `away_def_epa_roll_3` (float, optional): Away defense EPA/play over the prior 3 games.
 - `away_def_epa_roll_5` (float, optional): Away defense EPA/play over the prior 5 games.
 - `away_def_epa_roll_8` (float, optional): Away defense EPA/play over the prior 8 games.
+- `home_cpoe_roll_5` / `away_cpoe_roll_5` (float, optional): Prior-5-game passing CPOE. Missing CPOE games skipped, never filled with 0.
+- `epa_net_diff_5` (float, optional): `(home_off_5 - home_def_5) - (away_off_5 - away_def_5)`. Null if either side is null.
+- `cpoe_diff_5` (float, optional): home minus away CPOE roll 5.
+- `margin_diff_5` (float, optional): home minus away prior-5 scoring margin.
 
 ### Weather Features
 - `temp` (float, optional): Observed temperature, strictly pre-kickoff.

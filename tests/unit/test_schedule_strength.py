@@ -1,6 +1,7 @@
 import pandas as pd  # type: ignore[import-untyped]
 
 from gbsv_nfl.features.schedule_strength import (
+    attach_context_diffs,
     attach_prior_margins,
     expected_calibration_error,
 )
@@ -78,3 +79,24 @@ def test_expected_calibration_error_perfectly_calibrated() -> None:
 
 def test_expected_calibration_error_empty() -> None:
     assert expected_calibration_error(pd.Series(dtype=float), pd.Series(dtype=float)) is None
+
+
+def test_context_diffs_are_home_minus_away_and_keep_nulls() -> None:
+    frame = pd.DataFrame(
+        {
+            "home_off_epa_roll_5": [0.4, None],
+            "home_def_epa_roll_5": [0.1, 0.1],
+            "away_off_epa_roll_5": [0.2, 0.2],
+            "away_def_epa_roll_5": [0.0, 0.0],
+            "home_cpoe_roll_5": [2.0, 2.0],
+            "away_cpoe_roll_5": [1.0, None],
+            "home_margin_roll_5": [3.0, 3.0],
+            "away_margin_roll_5": [1.0, 1.0],
+        }
+    )
+    out = attach_context_diffs(frame)
+    assert round(float(out.loc[0, "epa_net_diff_5"]), 10) == 0.1
+    assert pd.isna(out.loc[1, "epa_net_diff_5"])
+    assert out.loc[0, "cpoe_diff_5"] == 1.0
+    assert pd.isna(out.loc[1, "cpoe_diff_5"])
+    assert out.loc[0, "margin_diff_5"] == 2.0

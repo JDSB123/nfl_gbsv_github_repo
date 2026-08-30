@@ -9,7 +9,12 @@ from gbsv_nfl.domain.models import (
     ProviderEventMapping,
     WeatherObservation,
 )
-from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa, quote_open_close
+from gbsv_nfl.features.builder import (
+    build_game_feature_row,
+    compute_rolling_cpoe,
+    compute_rolling_epa,
+    quote_open_close,
+)
 from gbsv_nfl.features.models import TeamGameStats
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
@@ -50,6 +55,20 @@ def test_rolling_epa_may_use_prior_season_not_current_week() -> None:
     result = compute_rolling_epa("SEA", 2026, 1, stats, 3, "off")
     assert result is not None
     assert round(result, 4) == 0.2
+
+
+def test_rolling_cpoe_skips_missing_and_current_week() -> None:
+    stats = [
+        TeamGameStats("g-a", 2025, 1, "SEA", 0.1, 0.1, passing_cpoe=1.0),
+        TeamGameStats("g-b", 2025, 2, "SEA", 0.1, 0.1, passing_cpoe=None),
+        TeamGameStats("g-c", 2025, 3, "SEA", 0.1, 0.1, passing_cpoe=3.0),
+        TeamGameStats("g-d", 2025, 4, "SEA", 0.1, 0.1, passing_cpoe=5.0),
+        TeamGameStats("g-e", 2025, 5, "SEA", 0.1, 0.1, passing_cpoe=9.0),
+        TeamGameStats("g-now", 2025, 6, "SEA", 0.1, 0.1, passing_cpoe=99.0),
+    ]
+    result = compute_rolling_cpoe("SEA", 2025, 6, stats, 3)
+    assert result == 17.0 / 3
+    assert compute_rolling_cpoe("SEA", 2025, 3, stats, 3) is None
 
 
 def test_feature_row_ignores_post_kickoff_data() -> None:

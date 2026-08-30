@@ -86,6 +86,7 @@ def normalize_team_week_csv(csv_payload: bytes, *, season: int) -> tuple[TeamGam
                 "team_id": team.team_id,
                 "opponent_id": opponent.team_id,
                 "off_epa": off_epa,
+                "passing_cpoe": _optional_float(row, "passing_cpoe"),
             }
         )
     records = []
@@ -101,6 +102,7 @@ def normalize_team_week_csv(csv_payload: bytes, *, season: int) -> tuple[TeamGam
                 team_id=cast(str, item["team_id"]),
                 off_epa=cast(float, item["off_epa"]),
                 def_epa=allowed,
+                passing_cpoe=cast(float | None, item["passing_cpoe"]),
             )
         )
     return tuple(records)
@@ -127,3 +129,10 @@ def _sum_optional_floats(row: dict[str, str | None], *fields: str) -> float | No
         total += float(raw)
         found = True
     return total if found else None
+
+
+def _optional_float(row: dict[str, str | None], field: str) -> float | None:
+    raw = (row.get(field) or "").strip()
+    if not raw:
+        return None
+    return float(raw)

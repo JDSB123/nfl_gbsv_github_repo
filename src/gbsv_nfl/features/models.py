@@ -35,6 +35,8 @@ class GameFeatureRow:
     away_def_epa_roll_3: float | None
     away_def_epa_roll_5: float | None
     away_def_epa_roll_8: float | None
+    home_cpoe_roll_5: float | None
+    away_cpoe_roll_5: float | None
 
     temp: float | None
     wind: float | None
@@ -48,3 +50,4 @@ class TeamGameStats:
     team_id: str
     off_epa: float
     def_epa: float
+    passing_cpoe: float | None = None

@@ -34,6 +34,30 @@ def compute_rolling_epa(
     return sum(values) / len(values)
 
 
+def compute_rolling_cpoe(
+    team_id: str,
+    target_season: int,
+    target_week: int,
+    stats: Sequence[TeamGameStats],
+    window: int,
+) -> float | None:
+    """Prior-game CPOE only. Missing values are skipped, never imputed."""
+    prior_games = [
+        s
+        for s in stats
+        if s.team_id == team_id
+        and (s.season < target_season or (s.season == target_season and s.week < target_week))
+        and s.passing_cpoe is not None
+    ]
+    prior_games.sort(key=lambda s: (s.season, s.week), reverse=True)
+    recent = prior_games[:window]
+    if len(recent) < window:
+        return None
+    return sum(float(item.passing_cpoe) for item in recent if item.passing_cpoe is not None) / len(
+        recent
+    )
+
+
 def _team_from_side(side: str) -> NflTeam | None:
     candidates = [part for part in side.split(":") if part]
     for candidate in (side, *candidates):
@@ -263,6 +287,12 @@ def build_game_feature_row(
         ),
         away_def_epa_roll_8=compute_rolling_epa(
             record.game.away_team_id, record.game.season, record.game.week, team_stats, 8, "def"
+        ),
+        home_cpoe_roll_5=compute_rolling_cpoe(
+            record.game.home_team_id, record.game.season, record.game.week, team_stats, 5
+        ),
+        away_cpoe_roll_5=compute_rolling_cpoe(
+            record.game.away_team_id, record.game.season, record.game.week, team_stats, 5
         ),
         temp=temp,
         wind=wind,

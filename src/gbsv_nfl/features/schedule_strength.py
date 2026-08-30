@@ -5,17 +5,7 @@ from __future__ import annotations
 import pandas as pd  # type: ignore[import-untyped]
 
 MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
-MARGIN_WINDOW = 5
-_TEAM_GAME_COLUMNS = {
-    "season",
-    "week",
-    "home_score",
-    "away_score",
-    "home_team_id",
-    "away_team_id",
-}
-
-MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
+DIFF_FEATURE_COLS = ("epa_net_diff_5", "cpoe_diff_5", "margin_diff_5")
 MARGIN_WINDOW = 5
 _TEAM_GAME_COLUMNS = {
     "season",
@@ -129,3 +119,25 @@ def expected_calibration_error(
     for _, group in labeled.groupby("bin", observed=True):
         ece += (len(group) / total) * abs(float(group["y"].mean()) - float(group["p"].mean()))
     return float(ece)
+
+
+def attach_context_diffs(frame: pd.DataFrame) -> pd.DataFrame:
+    """Home minus away differentials. Null if either side is null. Never fill 0."""
+    if frame.empty:
+        return frame
+    out = frame.copy()
+    off_def = (
+        "home_off_epa_roll_5",
+        "home_def_epa_roll_5",
+        "away_off_epa_roll_5",
+        "away_def_epa_roll_5",
+    )
+    if all(column in out.columns for column in off_def):
+        home_net = out["home_off_epa_roll_5"] - out["home_def_epa_roll_5"]
+        away_net = out["away_off_epa_roll_5"] - out["away_def_epa_roll_5"]
+        out["epa_net_diff_5"] = home_net - away_net
+    if "home_cpoe_roll_5" in out.columns and "away_cpoe_roll_5" in out.columns:
+        out["cpoe_diff_5"] = out["home_cpoe_roll_5"] - out["away_cpoe_roll_5"]
+    if "home_margin_roll_5" in out.columns and "away_margin_roll_5" in out.columns:
+        out["margin_diff_5"] = out["home_margin_roll_5"] - out["away_margin_roll_5"]
+    return out

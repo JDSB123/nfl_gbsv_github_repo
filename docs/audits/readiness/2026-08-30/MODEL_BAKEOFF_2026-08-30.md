@@ -1,35 +1,30 @@
 # 2025 FG bake-off — do we beat the market?
 
-Evaluated 2026-08-30 after `us,eu` historical ingest (Pinnacle present) and nflverse team-week EPA.
+Walk-forward week-ahead, seasons 2022–2025, eval window 2025. Context features: rest / div / short week, prior-5 margin diff, net EPA diff (off−def, window 5), CPOE diff (window 5). Consensus prefers Pinnacle. Blend weight `w` is chosen on **prior weeks only** (grid 0.0–1.0 by 0.1) to mix `p = (1-w)*p_market + w*p_context`.
 
-Walk-forward week-ahead, seasons 2022–2025, evaluation window 2025. Logistic is scaled (`StandardScaler`) + isotonic. Consensus prefers Pinnacle, then lowvig, then square. Features for combined use the **latest** pre-kickoff print only.
+## Moneyline
 
-## Moneyline (primary)
-
-| Family | n | logloss | hit | ECE | notes |
+| Family | n | logloss ↓ | hit | ECE | notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **market_implied** (no-vig preferred-book home p) | 265 | **0.636** | 0.611 | 0.063 | Not a fitted model. This is the thing to beat. |
-| context (rest + margin + EPA) | 1139 | 0.685 | 0.616 | **0.021** | Worse than market. Better calibrated. |
-| combined (context + quotes) | 249 | 1.086 | 0.627 | 0.108 | Worse than market. Overfit / poorly calibrated. |
+| **blend** | 265 | **0.623** | 0.642 | **0.036** | mean `w` = 0.60. Beats market on logloss. |
+| market_implied (Pinnacle/sharp no-vig) | 265 | 0.636 | 0.611 | 0.063 | The close-time thing to beat. |
+| context (no quotes) | 1139 | 0.655 | 0.618 | 0.028 | Improved vs 0.685 before net EPA/CPOE. Still worse than market alone. |
+| combined (quotes as features) | 249 | 1.206 | 0.655 | 0.119 | Still dead. Do not fit the line. |
 
-**Verdict:** we are **not** optimizing edge. The closing-ish Pinnacle/sharp consensus is a better moneyline forecast than the fitted model. Combined is not allowed to be the production family until its logloss is **below** market_implied on this same split.
+**Close-time verdict:** context has residual information. A walk-forward blend beats Pinnacle-implied logloss (0.623 vs 0.636). Combined logistic-on-quotes does not.
 
-## Side-aware CLV (bet the model's side at open vs preferred-book close)
+## Side-aware CLV (open → close, context side only)
 
-`clv` = market move in the **model's side**. ML units are probability points (`100*(p_close-p_open)` for home). Only **context** is a valid betting CLV: it does not see quotes. Combined / market_implied pick a side with the close print in the feature, so their CLV is contaminated.
+Blend copies **context** CLV (no close in the bet side). That is the valid betting number.
 
 | Family | two-print n | clv_mean | beat_close_rate |
 | --- | ---: | ---: | ---: |
-| context (valid) | 92 | +0.49 pp | **0.457** |
-| combined (contaminated) | 78 | +0.68 pp | 0.487 |
-| market_implied (contaminated) | 92 | +0.85 pp | 0.467 |
+| context / blend (valid) | 92 | +0.49 pp | **0.489** |
+| market_implied (contaminated side) | 92 | +0.85 pp | 0.467 |
 
-Context is a coin flip against Pinnacle close (under 50% beat rate). Mean slightly positive from a right tail, not a process. **Do not stake.**
-
-Spread two-print CLV is 0.0 (same line both prints on the sampled books). Totals: context clv_mean −0.12, beat_close 0.145.
+**Open-time verdict:** still a coin flip against Pinnacle close. **Do not stake.** Close-time logloss ≠ CLV.
 
 ## Data
 
-- 36,202 silver observations, 266 games, **1,170 Pinnacle quotes**
-- Historical regions `us,eu`; live default `us,eu`
-- Circa still absent (not in The Odds API)
+- 36,202 silver observations, 1,170 Pinnacle quotes
+- Circa not on The Odds API

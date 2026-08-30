@@ -14,7 +14,9 @@ from sklearn.preprocessing import StandardScaler  # type: ignore
 
 from gbsv_nfl.features.builder import build_game_feature_row, quote_open_close
 from gbsv_nfl.features.schedule_strength import (
+    DIFF_FEATURE_COLS,
     MARGIN_FEATURE_COLS,
+    attach_context_diffs,
     attach_prior_margins,
     expected_calibration_error,
 )
@@ -37,9 +39,11 @@ STUB_QUALITY = "walk_forward_logistic_stub"
 CONTEXT_QUALITY = "walk_forward_logistic_fg_context"
 BASELINE_QUALITY = "walk_forward_logistic_fg_baseline"
 MARKET_IMPLIED_QUALITY = "market_implied_no_vig"
+BLEND_QUALITY = "walk_forward_context_market_blend"
 DEFAULT_MIN_SEASON = 2022
 QUOTE_ROW_THRESHOLD = 40
 MARGIN_ROW_THRESHOLD = 40
+BLEND_WEIGHTS = tuple(i / 10 for i in range(11))
 
 
 def build_dataset(
@@ -116,7 +120,7 @@ def build_dataset(
         except Exception as error:
             logger.warning("Could not load season %s: %s", season, error)
 
-    return attach_prior_margins(pd.DataFrame(rows))
+    return attach_context_diffs(attach_prior_margins(pd.DataFrame(rows)))
 
 
 def _count_complete_rows(frame: pd.DataFrame, columns: list[str]) -> int:
@@ -131,8 +135,14 @@ def _feature_plan(frame: pd.DataFrame, family: str) -> tuple[list[str], str]:
         context_cols = CONTEXT_FEATURE_COLS + list(MARGIN_FEATURE_COLS)
     if _count_complete_rows(frame, EPA_FEATURE_COLS) >= MARGIN_ROW_THRESHOLD:
         context_cols = context_cols + EPA_FEATURE_COLS
+    for column in DIFF_FEATURE_COLS:
+        if (
+            column not in context_cols
+            and _count_complete_rows(frame, [column]) >= MARGIN_ROW_THRESHOLD
+        ):
+            context_cols.append(column)
     quote_ok = _count_complete_rows(frame, QUOTE_FEATURE_COLS) >= QUOTE_ROW_THRESHOLD
-    enriched_cols = (*MARGIN_FEATURE_COLS, *EPA_FEATURE_COLS)
+    enriched_cols = (*MARGIN_FEATURE_COLS, *EPA_FEATURE_COLS, *DIFF_FEATURE_COLS)
     context_enriched = any(column in context_cols for column in enriched_cols)
 
     if family == "context":
@@ -155,6 +165,8 @@ def walk_forward_train_predict(
         return []
     if family == "market_implied":
         return market_implied_predict(df, target)
+    if family == "blend":
+        return blend_context_and_market(df, target)
 
     feature_cols, quality = _feature_plan(df, family)
     working = df.dropna(subset=feature_cols).copy()
@@ -212,6 +224,8 @@ def walk_forward_train_predict(
                     "p_calibrated": float(p_calibrated[index]),
                     "side": "home" if p_calibrated[index] > 0.5 else "away",
                     "fold_id": f"{season}_W{week}",
+                    "season": int(season),
+                    "week": int(week),
                     "actual": row[target],
                     "model_quality": quality,
                     "model_family": (
@@ -255,6 +269,8 @@ def market_implied_predict(df: pd.DataFrame, target: str) -> list[dict[str, Any]
                 "p_calibrated": probability,
                 "side": "home" if probability > 0.5 else "away",
                 "fold_id": f"{int(row['season'])}_W{int(row['week'])}",
+                "season": int(row["season"]),
+                "week": int(row["week"]),
                 "actual": row[target],
                 "model_quality": MARKET_IMPLIED_QUALITY,
                 "model_family": "market_implied",
@@ -262,6 +278,107 @@ def market_implied_predict(df: pd.DataFrame, target: str) -> list[dict[str, Any]
                 **_clv_fields(target, row, side="home" if probability > 0.5 else "away"),
             }
         )
+    return predictions
+
+
+def _clip_probability(value: float) -> float:
+    return min(1 - 1e-6, max(1e-6, value))
+
+
+def select_blend_weight(
+    actuals: list[float], context_p: list[float], market_p: list[float]
+) -> float:
+    """Train-only grid search. w=1 is all context, w=0 is all market."""
+    if len(actuals) < 10:
+        return 0.0
+    y = pd.Series(actuals)
+    best_weight = 0.0
+    best_loss = float("inf")
+    for weight in BLEND_WEIGHTS:
+        blended = [
+            _clip_probability((1 - weight) * market + weight * context)
+            for context, market in zip(context_p, market_p, strict=True)
+        ]
+        loss = float(skmetrics.log_loss(y, blended, labels=[0, 1]))
+        if loss < best_loss:
+            best_loss = loss
+            best_weight = weight
+    return best_weight
+
+
+def blend_context_and_market(df: pd.DataFrame, target: str) -> list[dict[str, Any]]:
+    """Walk-forward convex blend of context p and market p. Weight from prior weeks only."""
+    if target != "home_win":
+        return []
+    context_preds = {
+        row["game_id"]: row for row in walk_forward_train_predict(df, target, family="context")
+    }
+    market_preds = {row["game_id"]: row for row in market_implied_predict(df, target)}
+    keyed: list[dict[str, Any]] = []
+    for game_id, context in context_preds.items():
+        market = market_preds.get(game_id)
+        if market is None:
+            continue
+        keyed.append(
+            {
+                "game_id": game_id,
+                "season": int(context["season"]),
+                "week": int(context["week"]),
+                "p_context": float(context["p_calibrated"]),
+                "p_market": float(market["p_calibrated"]),
+                "actual": context["actual"],
+                "context": context,
+            }
+        )
+    if not keyed:
+        return []
+    keyed.sort(key=lambda item: (item["season"], item["week"], item["game_id"]))
+    predictions: list[dict[str, Any]] = []
+    windows = sorted({(item["season"], item["week"]) for item in keyed})
+    for season, week in windows:
+        train = [
+            item
+            for item in keyed
+            if (item["season"] < season or (item["season"] == season and item["week"] < week))
+            and item["actual"] is not None
+            and not (isinstance(item["actual"], float) and pd.isna(item["actual"]))
+        ]
+        test = [item for item in keyed if item["season"] == season and item["week"] == week]
+        if not test:
+            continue
+        weight = select_blend_weight(
+            [float(item["actual"]) for item in train],
+            [item["p_context"] for item in train],
+            [item["p_market"] for item in train],
+        )
+        for item in test:
+            probability = _clip_probability(
+                (1 - weight) * item["p_market"] + weight * item["p_context"]
+            )
+            context = item["context"]
+            predictions.append(
+                {
+                    "game_id": item["game_id"],
+                    "target": target,
+                    "p_raw": probability,
+                    "p_calibrated": probability,
+                    "side": "home" if probability > 0.5 else "away",
+                    "fold_id": f"{season}_W{week}",
+                    "season": season,
+                    "week": week,
+                    "actual": item["actual"],
+                    "model_quality": BLEND_QUALITY,
+                    "model_family": "blend",
+                    "features_used": ["p_context", "consensus_home_ml", f"blend_w={weight:.1f}"],
+                    "blend_weight": weight,
+                    "close_line": context.get("close_line"),
+                    "line_used": context.get("line_used"),
+                    "clv": context.get("clv"),
+                    "clv_market": context.get("clv_market"),
+                    "clv_unavailable_reason": context.get("clv_unavailable_reason"),
+                    "quote_close_book": context.get("quote_close_book"),
+                }
+            )
     return predictions
 
 
@@ -410,6 +527,12 @@ def evaluate_baseline(
         family_metrics["market_implied"] = _metrics_from_predictions(
             market_implied_predict(frame, target_col)
         )
+        blend_preds = blend_context_and_market(frame, target_col)
+        family_metrics["blend"] = _metrics_from_predictions(blend_preds)
+        if blend_preds:
+            family_metrics["blend"]["mean_blend_weight"] = float(
+                pd.Series([row["blend_weight"] for row in blend_preds]).mean()
+            )
     metrics["families"] = family_metrics
 
     if predictions:
