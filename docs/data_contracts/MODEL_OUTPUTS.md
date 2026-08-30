@@ -15,8 +15,10 @@ For a given evaluation season (e.g., `predictions_2025.parquet`), the schema is:
 - `side` (string): Predicted side based on `p_calibrated > 0.5` (`home` or `away`).
 - `line_used` (float): The benchmark line evaluated by the model.
 - `close_line` (float): The true closing line used to compute CLV.
-- `clv` (float | null): Closing Line Value vs `close_line`. Measured in cents for moneyline, points for spread/total. Returns `null` if insufficient pre-close data exists.
+- `clv` (float | null): Side-aware CLV vs the preferred-book close. Moneyline: probability points (`100*(p_close-p_open)` if betting home, sign-flipped if away). Spread: `open-close` for a home bet. Total: `close-open` for over. `null` without two distinct pre-kickoff prints.
+- `clv_market` (float | null): Home/over-direction market move, not signed by model side.
 - `clv_unavailable_reason` (string, optional): Justification provided if `clv` is `null` (e.g., "no pre-close quotes; schedule close only").
+- `quote_close_book` (string, optional): Book used for open/close (Pinnacle when present).
 - `model_quality` (string): `walk_forward_logistic_fg_baseline` when quote features are used; `walk_forward_logistic_fg_context` when rest+prior-margin features are used without quotes; `walk_forward_logistic_stub` when only rest/div/short_week remain; `market_implied_no_vig` for the unfitted no-vig moneyline forecast.
 - `model_family` (string): `context`, `combined`, or `market_implied`.
 - `fold_id` (string): Fold identifier indicating the walk-forward split (e.g., `2025_W4`).
@@ -26,8 +28,10 @@ For a given evaluation season (e.g., `metrics_2025.json`), the schema is:
 - `n` (int): Number of evaluated games.
 - `logloss` (float): Logarithmic loss.
 - `brier` (float): Brier score.
-- `clv_mean` (float | null): Mean CLV across all evaluated games. Null if CLV couldn't be computed.
-- `clv_median` (float | null): Median CLV. Null if CLV couldn't be computed.
+- `clv_mean` (float | null): Mean side-aware CLV across two-print games. Null if CLV couldn't be computed.
+- `clv_median` (float | null): Median side-aware CLV. Null if CLV couldn't be computed.
+- `clv_n` (int): Number of labeled rows with two-print CLV.
+- `beat_close_rate` (float | null): Fraction of two-print rows with `clv > 0`.
 - `hit_rate` (float): Accuracy (percentage of outcomes where `p_calibrated > 0.5` matches the actual outcome).
 - `calibration_error` (float | null): Expected calibration error across 10 equal-width probability bins. Null when n=0.
 - `model_quality` (string): Same marker as predictions.

@@ -14,15 +14,19 @@ Walk-forward week-ahead, seasons 2022–2025, evaluation window 2025. Logistic i
 
 **Verdict:** we are **not** optimizing edge. The closing-ish Pinnacle/sharp consensus is a better moneyline forecast than the fitted model. Combined is not allowed to be the production family until its logloss is **below** market_implied on this same split.
 
-## Spread / total
+## Side-aware CLV (bet the model's side at open vs preferred-book close)
 
-Context logloss beats combined on both (spread 0.626 vs 0.929; total 0.704 vs 0.750). Combined hit rates on the quoted subset are not evidence of edge.
+`clv` = market move in the **model's side**. ML units are probability points (`100*(p_close-p_open)` for home). Only **context** is a valid betting CLV: it does not see quotes. Combined / market_implied pick a side with the close print in the feature, so their CLV is contaminated.
 
-## CLV
+| Family | two-print n | clv_mean | beat_close_rate |
+| --- | ---: | ---: | ---: |
+| context (valid) | 92 | +0.49 pp | **0.457** |
+| combined (contaminated) | 78 | +0.68 pp | 0.487 |
+| market_implied (contaminated) | 92 | +0.85 pp | 0.467 |
 
-Two prints now exist (Thursday open + Sunday as-of, `us,eu`). ML `clv` is `100 * (p_close - p_open)` on the preferred book (market movement, not model PnL). Mean ~0.85 probability points. Spread CLV mean 0.0 (same line both prints on the sampled books).
+Context is a coin flip against Pinnacle close (under 50% beat rate). Mean slightly positive from a right tail, not a process. **Do not stake.**
 
-True betting CLV (bet at open vs Pinnacle close, by model side) is the next measurement, not a staking go.
+Spread two-print CLV is 0.0 (same line both prints on the sampled books). Totals: context clv_mean −0.12, beat_close 0.145.
 
 ## Data
 

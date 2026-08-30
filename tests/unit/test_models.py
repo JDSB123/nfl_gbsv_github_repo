@@ -118,9 +118,48 @@ def test_two_print_clv_is_close_minus_open_on_preferred_book() -> None:
     frame["quote_close_home_ml"] = 0.55
     predictions = walk_forward_train_predict(frame, "home_win")
     assert predictions
-    assert predictions[0]["clv"] == 5.0
+    move = 5.0
+    expected = move if predictions[0]["side"] == "home" else -move
+    assert predictions[0]["clv_market"] == move
+    assert predictions[0]["clv"] == expected
     assert predictions[0]["clv_unavailable_reason"] is None
     assert predictions[0]["quote_close_book"] == "pinnacle"
+
+
+def test_side_aware_clv_flips_when_model_picks_away() -> None:
+    from gbsv_nfl.models.baseline import _clv_fields
+
+    row = pd.Series(
+        {
+            "quote_open_ts": "2025-09-04T17:00:00+00:00",
+            "quote_close_ts": "2025-09-07T17:00:00+00:00",
+            "quote_close_book": "pinnacle",
+            "quote_open_home_ml": 0.50,
+            "quote_close_home_ml": 0.55,
+            "home_moneyline": -110,
+        }
+    )
+    home = _clv_fields("home_win", row, side="home")
+    away = _clv_fields("home_win", row, side="away")
+    assert home["clv"] == 5.0
+    assert away["clv"] == -5.0
+    assert home["clv_market"] == away["clv_market"] == 5.0
+    cover_home = _clv_fields(
+        "home_cover",
+        pd.Series(
+            {
+                "quote_open_ts": "2025-09-04T17:00:00+00:00",
+                "quote_close_ts": "2025-09-07T17:00:00+00:00",
+                "quote_close_book": "pinnacle",
+                "quote_open_spread": -3.0,
+                "quote_close_spread": -7.0,
+                "spread_line": -7.0,
+            }
+        ),
+        side="home",
+    )
+    assert cover_home["clv"] == 4.0
+
 
 
 def test_unlabeled_future_games_keep_actual_null() -> None:

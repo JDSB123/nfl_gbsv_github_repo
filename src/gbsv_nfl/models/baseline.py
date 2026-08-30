@@ -221,7 +221,7 @@ def walk_forward_train_predict(
                     ),
                     "features_used": feature_cols,
                 }
-                pred_dict.update(_clv_fields(target, row))
+                pred_dict.update(_clv_fields(target, row, side=pred_dict["side"]))
                 all_predictions.append(pred_dict)
         except ValueError as error:
             if "CLV cannot be computed" in str(error):
@@ -259,73 +259,81 @@ def market_implied_predict(df: pd.DataFrame, target: str) -> list[dict[str, Any]
                 "model_quality": MARKET_IMPLIED_QUALITY,
                 "model_family": "market_implied",
                 "features_used": ["consensus_home_ml"],
-                **_clv_fields(target, row),
+                **_clv_fields(target, row, side="home" if probability > 0.5 else "away"),
             }
         )
     return predictions
 
 
-def _clv_fields(target: str, row: pd.Series) -> dict[str, Any]:
+def _clv_fields(target: str, row: pd.Series, *, side: str) -> dict[str, Any]:
     open_ts = row.get("quote_open_ts")
     close_ts = row.get("quote_close_ts")
-    two_prints = (
-        pd.notna(open_ts)
-        and pd.notna(close_ts)
-        and str(open_ts) != str(close_ts)
-    )
+    two_prints = pd.notna(open_ts) and pd.notna(close_ts) and str(open_ts) != str(close_ts)
     close_book = row.get("quote_close_book") if pd.notna(row.get("quote_close_book")) else None
     if target == "home_win":
         open_value = row.get("quote_open_home_ml")
         close_value = row.get("quote_close_home_ml")
         schedule_close = row.get("home_moneyline")
         missing = "missing pinnacle/preferred home moneyline pair"
-        scale = 100.0
     elif target == "home_cover":
         open_value = row.get("quote_open_spread")
         close_value = row.get("quote_close_spread")
         schedule_close = row.get("spread_line")
         missing = "missing preferred-book spread pair"
-        scale = 1.0
     elif target == "over":
         open_value = row.get("quote_open_total")
         close_value = row.get("quote_close_total")
         schedule_close = row.get("total_line")
         missing = "missing preferred-book total pair"
-        scale = 1.0
     else:
         open_value = None
         close_value = None
         schedule_close = None
         missing = "unsupported target"
-        scale = 1.0
     close_line = (
         float(close_value)
         if pd.notna(close_value)
         else (float(schedule_close) if pd.notna(schedule_close) else None)
     )
+    empty = {
+        "close_line": close_line,
+        "line_used": close_line,
+        "clv": None,
+        "clv_market": None,
+        "clv_unavailable_reason": missing,
+        "quote_close_book": close_book,
+    }
     if two_prints and pd.notna(open_value) and pd.notna(close_value):
+        home_move = _home_direction_move(target, float(open_value), float(close_value))
+        signed = home_move if side == "home" else -home_move
         return {
             "close_line": close_line,
             "line_used": float(open_value),
-            "clv": round(scale * (float(close_value) - float(open_value)), 6),
+            "clv": round(signed, 6),
+            "clv_market": round(home_move, 6),
             "clv_unavailable_reason": None,
             "quote_close_book": close_book,
         }
     if two_prints:
-        reason = missing
+        empty["clv_unavailable_reason"] = missing
     elif close_book:
-        reason = "single as-of quote only; no later pre-kickoff close quote"
+        empty["clv_unavailable_reason"] = (
+            "single as-of quote only; no later pre-kickoff close quote"
+        )
     elif pd.notna(schedule_close):
-        reason = "no pre-close quotes; schedule close only"
-    else:
-        reason = missing
-    return {
-        "close_line": close_line,
-        "line_used": close_line,
-        "clv": None,
-        "clv_unavailable_reason": reason,
-        "quote_close_book": close_book,
-    }
+        empty["clv_unavailable_reason"] = "no pre-close quotes; schedule close only"
+    return empty
+
+
+def _home_direction_move(target: str, open_value: float, close_value: float) -> float:
+    """Positive means the market moved toward home / over between open and close."""
+    if target == "home_win":
+        return 100.0 * (close_value - open_value)
+    if target == "home_cover":
+        return open_value - close_value
+    if target == "over":
+        return close_value - open_value
+    return close_value - open_value
 
 
 def _empty_metrics(quality: str) -> dict[str, float | int | str | None]:
@@ -335,6 +343,8 @@ def _empty_metrics(quality: str) -> dict[str, float | int | str | None]:
         "brier": None,
         "clv_mean": None,
         "clv_median": None,
+        "clv_n": 0,
+        "beat_close_rate": None,
         "hit_rate": None,
         "calibration_error": None,
         "model_quality": quality,
@@ -355,14 +365,18 @@ def _metrics_from_predictions(
         return metrics
     y_true = labeled["actual"].astype(float)
     y_prob = labeled["p_calibrated"].astype(float)
-    clv_mean = labeled["clv"].mean() if not labeled["clv"].isnull().all() else None
-    clv_median = labeled["clv"].median() if not labeled["clv"].isnull().all() else None
+    clv_rows = labeled["clv"].dropna() if "clv" in labeled.columns else pd.Series(dtype=float)
+    clv_mean = float(clv_rows.mean()) if not clv_rows.empty else None
+    clv_median = float(clv_rows.median()) if not clv_rows.empty else None
+    beat_close = float((clv_rows > 0).mean()) if not clv_rows.empty else None
     return {
         "n": len(labeled),
         "logloss": float(skmetrics.log_loss(y_true, y_prob, labels=[0, 1])),
         "brier": float(skmetrics.brier_score_loss(y_true, y_prob)),
-        "clv_mean": float(clv_mean) if clv_mean is not None else None,
-        "clv_median": float(clv_median) if clv_median is not None else None,
+        "clv_mean": clv_mean,
+        "clv_median": clv_median,
+        "clv_n": len(clv_rows),
+        "beat_close_rate": beat_close,
         "hit_rate": float(skmetrics.accuracy_score(y_true, y_prob > 0.5)),
         "calibration_error": expected_calibration_error(y_true, y_prob),
         "model_quality": quality,

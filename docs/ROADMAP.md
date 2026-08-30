@@ -54,8 +54,8 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. Do **not** stake. 2025 bake-off: market_implied logloss **0.636** beats combined **1.086**. Context 0.685.
-2. Measure side-aware CLV: bet the context/combined side at open vs Pinnacle close.
+1. Do **not** stake. Context side-aware CLV beat-close rate **0.457** (n=92). Market still wins logloss.
+2. If a new context feature is added, it must beat market_implied logloss **and** push valid CLV beat-close above 0.50 on this split.
 3. Historical additional-markets probe (period/team totals) only if the event-odds historical route is entitled.
 4. Book-complete 15-cell series before any staking policy.
 5. Canonical venue coordinates/timezones from a separately verified source; nflverse does not supply those fields.
