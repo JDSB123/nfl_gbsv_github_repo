@@ -5,6 +5,12 @@ from typing import Any
 
 import httpx
 
+from gbsv_nfl.canonical.bookmakers import (
+    HISTORICAL_REGIONS,
+    LIVE_REGIONS,
+    book_class,
+    resolve_bookmaker,
+)
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore, RawPayloadRef
 
@@ -121,7 +127,7 @@ class TheOddsApi:
         response, _ = self._get(f"sports/{NFL_SPORT_KEY}/events", dateFormat="iso")
         return response
 
-    def list_event_markets(self, event_id: str, *, region: str = "us") -> ProviderResponse:
+    def list_event_markets(self, event_id: str, *, region: str = LIVE_REGIONS) -> ProviderResponse:
         if not event_id:
             raise ValueError("event_id is required")
         response, _ = self._get(
@@ -132,7 +138,7 @@ class TheOddsApi:
         return response
 
     def fetch_event_odds(
-        self, event_id: str, market_keys: tuple[str, ...], *, region: str = "us"
+        self, event_id: str, market_keys: tuple[str, ...], *, region: str = LIVE_REGIONS
     ) -> ProviderResponse:
         allowed = {key for keys in DOCUMENTED_MARKET_KEYS.values() for key in keys}
         if not market_keys or not set(market_keys) <= allowed:
@@ -145,6 +151,64 @@ class TheOddsApi:
             dateFormat="iso",
         )
         return response
+
+    def probe_live_books(self, *, markets: tuple[str, ...] = ("h2h",)) -> dict[str, Any]:
+        """One upcoming event, h2h on LIVE_REGIONS. Evidence of which books actually returned."""
+        events = self.list_events()
+        if not isinstance(events.data, list) or not events.data:
+            raise ValueError("no NFL events available for book probe")
+        now = datetime.now(UTC)
+        upcoming = []
+        for event in events.data:
+            if not isinstance(event, dict):
+                continue
+            commence = event.get("commence_time")
+            if not isinstance(commence, str):
+                continue
+            kickoff = datetime.fromisoformat(commence.replace("Z", "+00:00")).astimezone(UTC)
+            if kickoff >= now:
+                upcoming.append((kickoff, event))
+        if not upcoming:
+            raise ValueError("no upcoming NFL event for book probe")
+        _, event = min(upcoming, key=lambda item: item[0])
+        event_id = str(event["id"])
+        odds = self.fetch_event_odds(event_id, markets, region=LIVE_REGIONS)
+        payload = odds.data if isinstance(odds.data, dict) else {}
+        bookmakers = payload.get("bookmakers") if isinstance(payload, dict) else []
+        keys = []
+        if isinstance(bookmakers, list):
+            keys = [
+                str(book["key"])
+                for book in bookmakers
+                if isinstance(book, dict) and isinstance(book.get("key"), str)
+            ]
+        books = [
+            {
+                "key": key,
+                "class": book_class(key).value,
+                "region": resolve_bookmaker(key).region,
+                "name": resolve_bookmaker(key).name,
+            }
+            for key in keys
+        ]
+        classes = {item["class"] for item in books}
+        return {
+            "provider": "the_odds_api",
+            "probe": "live_books",
+            "event_id": event_id,
+            "home_team": event.get("home_team"),
+            "away_team": event.get("away_team"),
+            "commence_time": event.get("commence_time"),
+            "regions": LIVE_REGIONS,
+            "markets": list(markets),
+            "book_count": len(books),
+            "bookmakers": books,
+            "pinnacle_present": "pinnacle" in keys,
+            "sharp_present": "sharp" in classes,
+            "reduced_juice_present": "reduced_juice" in classes,
+            "quota_headers_present": sorted(odds.quota),
+            "status_code": odds.status_code,
+        }
 
     def probe_historical_entitlement(self, as_of_utc: datetime) -> dict[str, Any]:
         """One historical-events request; persist 200 bodies only; never print the key."""
@@ -193,7 +257,7 @@ class TheOddsApi:
         self,
         as_of_utc: datetime,
         *,
-        region: str = "us",
+        region: str = HISTORICAL_REGIONS,
         markets: tuple[str, ...] = FEATURED_MARKET_KEYS,
     ) -> ProviderResponse:
         allowed = {key for keys in DOCUMENTED_MARKET_KEYS.values() for key in keys}

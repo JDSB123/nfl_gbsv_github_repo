@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from gbsv_nfl.canonical.bookmakers import resolve_bookmaker
+from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, UtcDatetime
 from gbsv_nfl.pricing.odds import decimal_to_american, implied_probability
@@ -33,6 +35,20 @@ def _observation_id(parts: tuple[str, ...]) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
+def _team_total_market(description: str, home_team: str, away_team: str) -> Market | None:
+    try:
+        described = resolve_team(description)
+        home = resolve_team(home_team)
+        away = resolve_team(away_team)
+    except ValueError:
+        return None
+    if described.team_id == away.team_id:
+        return Market.AWAY_TEAM_TOTAL
+    if described.team_id == home.team_id:
+        return Market.HOME_TEAM_TOTAL
+    return None
+
+
 def normalize_event_odds(
     payload: dict[str, Any],
     *,
@@ -47,6 +63,7 @@ def normalize_event_odds(
     observations: list[OddsObservation] = []
     for bookmaker in payload.get("bookmakers", []):
         book_key = str(bookmaker["key"])
+        canonical_book = resolve_bookmaker(book_key)
         for market_payload in bookmaker.get("markets", []):
             market_key = str(market_payload["key"])
             if market_key not in MARKET_KEY_MAP:
@@ -61,15 +78,15 @@ def normalize_event_odds(
                 description = str(outcome.get("description", ""))
                 canonical_market = default_market
                 if market_key.startswith("team_totals"):
-                    if description == away_team:
-                        canonical_market = Market.AWAY_TEAM_TOTAL
-                    elif description == home_team:
-                        canonical_market = Market.HOME_TEAM_TOTAL
-                    else:
+                    mapped = _team_total_market(description, home_team, away_team)
+                    if mapped is None:
                         continue
+                    canonical_market = mapped
                 decimal_price = float(outcome["price"])
                 group = description or "market"
-                flags = () if groups[group] >= 2 else ("MALFORMED_ONE_SIDED_MARKET",)
+                flags = [] if groups[group] >= 2 else ["MALFORMED_ONE_SIDED_MARKET"]
+                if canonical_book.book_class.value == "unknown":
+                    flags.append("UNKNOWN_BOOKMAKER")
                 side = f"{description}:{outcome['name']}" if description else str(outcome["name"])
                 observation_id = _observation_id(
                     (
@@ -88,7 +105,7 @@ def normalize_event_odds(
                         game_id=game_id,
                         provider="the_odds_api",
                         provider_event_id=provider_event_id,
-                        bookmaker=book_key,
+                        bookmaker=canonical_book.key,
                         segment=segment,
                         market=canonical_market,
                         side=side,
@@ -100,7 +117,7 @@ def normalize_event_odds(
                         ingested_at_utc=ingested_at_utc,
                         is_live=False,
                         raw_payload_ref=raw_payload_ref,
-                        source_quality_flags=flags,
+                        source_quality_flags=tuple(flags),
                     )
                 )
     return tuple(observations)

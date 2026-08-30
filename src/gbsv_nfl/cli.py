@@ -54,6 +54,9 @@ def probe_provider(
     as_of: Annotated[
         str | None, typer.Option(help="UTC timestamp YYYY-MM-DDTHH:MM:SSZ for historical")
     ] = None,
+    books: Annotated[
+        bool, typer.Option(help="Probe live us,eu bookmakers on one upcoming event")
+    ] = False,
 ) -> None:
     settings = get_settings()
     if provider == "the_odds_api":
@@ -70,6 +73,10 @@ def probe_provider(
                 else datetime(2025, 12, 7, 17, 0, tzinfo=UTC)
             )
             payload = adapter.probe_historical_entitlement(snapshot)
+            typer.echo(json.dumps(payload, indent=2))
+            return
+        if books:
+            payload = adapter.probe_live_books()
             typer.echo(json.dumps(payload, indent=2))
             return
         health = adapter.healthcheck()
@@ -203,6 +210,7 @@ def ingest_odds_historical(
     season: Annotated[int, typer.Option(min=1920, help="Season used for canonical matching")],
     as_of: Annotated[str, typer.Option(help="UTC snapshot time YYYY-MM-DDTHH:MM:SSZ")],
     max_snapshots: Annotated[int, typer.Option(min=1, max=5, help="Safety cap")] = 1,
+    regions: Annotated[str, typer.Option(help="Odds API regions, e.g. us or us,eu")] = "us,eu",
 ) -> None:
     """Ingest one historical featured-markets snapshot if the subscription allows it."""
     del max_snapshots
@@ -224,6 +232,7 @@ def ingest_odds_historical(
         schedule.records,
         ObservationStore(settings.gbsv_nfl_data_dir),
         as_of_utc,
+        region=regions,
     )
     typer.echo(
         json.dumps(
@@ -231,6 +240,7 @@ def ingest_odds_historical(
                 "as_of_utc": result.as_of_utc.isoformat(),
                 "snapshot_timestamp": result.snapshot_timestamp,
                 "requested_markets": list(result.requested_markets),
+                "regions": result.regions,
                 "event_count": result.event_count,
                 "matched_count": result.matched_count,
                 "unmatched_count": result.unmatched_count,

@@ -1,6 +1,7 @@
 import statistics
 from collections.abc import Sequence
 
+from gbsv_nfl.canonical.bookmakers import preferred_book_keys
 from gbsv_nfl.canonical.teams import NflTeam, resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
@@ -21,9 +22,10 @@ def compute_rolling_epa(
     prior_games = [
         s
         for s in stats
-        if s.team_id == team_id and s.season == target_season and s.week < target_week
+        if s.team_id == team_id
+        and (s.season < target_season or (s.season == target_season and s.week < target_week))
     ]
-    prior_games.sort(key=lambda s: s.week, reverse=True)
+    prior_games.sort(key=lambda s: (s.season, s.week), reverse=True)
     recent = prior_games[:window]
     if len(recent) < window:
         return None
@@ -42,35 +44,50 @@ def _team_from_side(side: str) -> NflTeam | None:
     return None
 
 
-def _get_consensus_ml(
+def _latest_ml_prices(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
-) -> tuple[float | None, float | None]:
-    home_prices: dict[str, float] = {}
-    away_prices: dict[str, float] = {}
+) -> tuple[dict[str, float], dict[str, float]]:
+    home_latest: dict[str, tuple[object, float]] = {}
+    away_latest: dict[str, tuple[object, float]] = {}
     for obs in observations:
         if obs.segment != Segment.FULL_GAME or obs.market != Market.MONEYLINE:
             continue
         team = _team_from_side(obs.side)
         if team is None:
             continue
+        stamp = (obs.provider_timestamp_utc, obs.decimal_price)
         if team.team_id == home_team_id:
-            home_prices[obs.bookmaker] = obs.decimal_price
+            current = home_latest.get(obs.bookmaker)
+            if current is None or obs.provider_timestamp_utc >= current[0]:
+                home_latest[obs.bookmaker] = stamp
         elif team.team_id == away_team_id:
-            away_prices[obs.bookmaker] = obs.decimal_price
+            current = away_latest.get(obs.bookmaker)
+            if current is None or obs.provider_timestamp_utc >= current[0]:
+                away_latest[obs.bookmaker] = stamp
+    return (
+        {book: price for book, (_, price) in home_latest.items()},
+        {book: price for book, (_, price) in away_latest.items()},
+    )
 
+
+def _get_consensus_ml(
+    observations: Sequence[OddsObservation],
+    home_team_id: str,
+    away_team_id: str,
+) -> tuple[float | None, float | None]:
+    home_prices, away_prices = _latest_ml_prices(observations, home_team_id, away_team_id)
     valid_books = set(home_prices.keys()) & set(away_prices.keys())
     if not valid_books:
         return None, None
-
+    selected = preferred_book_keys(valid_books)
     home_probs = []
     away_probs = []
-    for book in valid_books:
+    for book in selected:
         h_prob, a_prob = proportional_no_vig((home_prices[book], away_prices[book]))
         home_probs.append(h_prob)
         away_probs.append(a_prob)
-
     return statistics.median(home_probs), statistics.median(away_probs)
 
 
@@ -78,14 +95,84 @@ def _get_consensus_line(
     observations: Sequence[OddsObservation],
     market: Market,
 ) -> float | None:
-    lines = []
+    latest: dict[str, tuple[object, float]] = {}
     for obs in observations:
-        if obs.segment == Segment.FULL_GAME and obs.market == market and obs.line is not None:
-            lines.append(obs.line)
-
-    if not lines:
+        if obs.segment != Segment.FULL_GAME or obs.market != market or obs.line is None:
+            continue
+        current = latest.get(obs.bookmaker)
+        if current is None or obs.provider_timestamp_utc >= current[0]:
+            latest[obs.bookmaker] = (obs.provider_timestamp_utc, obs.line)
+    if not latest:
         return None
-    return statistics.median(lines)
+    selected = preferred_book_keys(set(latest))
+    return statistics.median([latest[book][1] for book in selected])
+
+
+def quote_open_close(
+    observations: Sequence[OddsObservation],
+    home_team_id: str,
+    away_team_id: str,
+) -> dict[str, object]:
+    """Earliest vs latest quotes on the preferred book. Two timestamps required for CLV."""
+    empty: dict[str, object] = {
+        "quote_close_book": None,
+        "quote_open_ts": None,
+        "quote_close_ts": None,
+        "quote_open_home_ml": None,
+        "quote_close_home_ml": None,
+        "quote_open_spread": None,
+        "quote_close_spread": None,
+        "quote_open_total": None,
+        "quote_close_total": None,
+    }
+    books = {obs.bookmaker for obs in observations}
+    if not books:
+        return empty
+    book = preferred_book_keys(books)[0]
+    book_obs = [obs for obs in observations if obs.bookmaker == book]
+    stamps = sorted({obs.provider_timestamp_utc for obs in book_obs})
+    empty["quote_close_book"] = book
+    empty["quote_open_ts"] = stamps[0].isoformat()
+    empty["quote_close_ts"] = stamps[-1].isoformat()
+
+    def at(stamp: object, market: Market) -> list[OddsObservation]:
+        return [
+            obs
+            for obs in book_obs
+            if obs.provider_timestamp_utc == stamp
+            and obs.segment == Segment.FULL_GAME
+            and obs.market == market
+        ]
+
+    def ml_home(stamp: object) -> float | None:
+        home_price = None
+        away_price = None
+        for obs in at(stamp, Market.MONEYLINE):
+            team = _team_from_side(obs.side)
+            if team is None:
+                continue
+            if team.team_id == home_team_id:
+                home_price = obs.decimal_price
+            elif team.team_id == away_team_id:
+                away_price = obs.decimal_price
+        if home_price is None or away_price is None:
+            return None
+        home_p, _away_p = proportional_no_vig((home_price, away_price))
+        return home_p
+
+    def line_at(stamp: object, market: Market) -> float | None:
+        lines = [obs.line for obs in at(stamp, market) if obs.line is not None]
+        if not lines:
+            return None
+        return statistics.median(lines)
+
+    empty["quote_open_home_ml"] = ml_home(stamps[0])
+    empty["quote_close_home_ml"] = ml_home(stamps[-1])
+    empty["quote_open_spread"] = line_at(stamps[0], Market.SPREAD)
+    empty["quote_close_spread"] = line_at(stamps[-1], Market.SPREAD)
+    empty["quote_open_total"] = line_at(stamps[0], Market.TOTAL)
+    empty["quote_close_total"] = line_at(stamps[-1], Market.TOTAL)
+    return empty
 
 
 def build_game_feature_row(

@@ -1,0 +1,80 @@
+import pandas as pd  # type: ignore[import-untyped]
+
+from gbsv_nfl.features.schedule_strength import (
+    attach_prior_margins,
+    expected_calibration_error,
+)
+
+
+def _four_week_frame() -> pd.DataFrame:
+    # SEA: W1 +7, W2 +3, W3 -2, W4 +40 (current must not leak into the roll)
+    return pd.DataFrame(
+        [
+            {
+                "game_id": "g1",
+                "season": 2025,
+                "week": 1,
+                "home_team_id": "SEA",
+                "away_team_id": "NE",
+                "home_score": 24,
+                "away_score": 17,
+            },
+            {
+                "game_id": "g2",
+                "season": 2025,
+                "week": 2,
+                "home_team_id": "SEA",
+                "away_team_id": "ARI",
+                "home_score": 20,
+                "away_score": 17,
+            },
+            {
+                "game_id": "g3",
+                "season": 2025,
+                "week": 3,
+                "home_team_id": "LAR",
+                "away_team_id": "SEA",
+                "home_score": 27,
+                "away_score": 25,
+            },
+            {
+                "game_id": "g4",
+                "season": 2025,
+                "week": 4,
+                "home_team_id": "SEA",
+                "away_team_id": "SF",
+                "home_score": 50,
+                "away_score": 10,
+            },
+        ]
+    )
+
+
+def test_rolling_margin_requires_full_window_and_excludes_current_week() -> None:
+    frame = attach_prior_margins(_four_week_frame(), window=3)
+    week4 = frame.loc[frame["week"] == 4].iloc[0]
+    assert week4["home_margin_roll_5"] == (7 + 3 + -2) / 3
+    assert pd.isna(frame.loc[frame["week"] == 1, "home_margin_roll_5"].iloc[0])
+    assert pd.isna(frame.loc[frame["week"] == 2, "home_margin_roll_5"].iloc[0])
+
+
+def test_rolling_margin_does_not_impute_zero_when_short() -> None:
+    history = attach_prior_margins(_four_week_frame(), window=5)
+    week4 = history.loc[history["week"] == 4].iloc[0]
+    assert pd.isna(week4["home_margin_roll_5"])
+
+
+def test_attach_prior_margins_is_noop_without_team_ids() -> None:
+    frame = pd.DataFrame({"season": [2025], "week": [1], "home_score": [24], "away_score": [17]})
+    out = attach_prior_margins(frame)
+    assert "home_margin_roll_5" not in out.columns
+
+
+def test_expected_calibration_error_perfectly_calibrated() -> None:
+    y_true = pd.Series([0, 0, 1, 1])
+    y_prob = pd.Series([0.0, 0.0, 1.0, 1.0])
+    assert expected_calibration_error(y_true, y_prob, n_bins=2) == 0.0
+
+
+def test_expected_calibration_error_empty() -> None:
+    assert expected_calibration_error(pd.Series(dtype=float), pd.Series(dtype=float)) is None

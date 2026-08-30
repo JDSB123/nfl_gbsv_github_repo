@@ -68,7 +68,9 @@ def test_sanitized_direct_quotes_replay_without_derived_team_totals() -> None:
         (Segment.FIRST_QUARTER, Market.AWAY_TEAM_TOTAL),
         (Segment.FIRST_QUARTER, Market.HOME_TEAM_TOTAL),
     }
-    assert all(not observation.source_quality_flags for observation in observations)
+    assert all(
+        observation.source_quality_flags == ("UNKNOWN_BOOKMAKER",) for observation in observations
+    )
     coverage = coverage_by_cell(observations)
     assert len(coverage) == 15
     assert sum(row.games_with_quote > 0 for row in coverage) == 3
@@ -110,4 +112,65 @@ def test_one_sided_market_is_detected() -> None:
         raw_payload_ref="test-only",
         ingested_at_utc=datetime(2026, 8, 14, 20, 1, tzinfo=UTC),
     )
-    assert observations[0].source_quality_flags == ("MALFORMED_ONE_SIDED_MARKET",)
+    assert observations[0].source_quality_flags == (
+        "MALFORMED_ONE_SIDED_MARKET",
+        "UNKNOWN_BOOKMAKER",
+    )
+
+
+def test_team_totals_split_uses_canonical_team_identity() -> None:
+    payload = {
+        "id": "event-1",
+        "home_team": "Philadelphia Eagles",
+        "away_team": "Dallas Cowboys",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "team_totals",
+                        "last_update": "2026-08-14T20:00:00Z",
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "description": "DAL",
+                                "price": 1.9,
+                                "point": 21.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "DAL",
+                                "price": 1.91,
+                                "point": 21.5,
+                            },
+                            {
+                                "name": "Over",
+                                "description": "PHI",
+                                "price": 1.87,
+                                "point": 24.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "PHI",
+                                "price": 1.95,
+                                "point": 24.5,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    observations = normalize_event_odds(
+        payload,
+        game_id="game-1",
+        raw_payload_ref="raw/test.json.gz#sha256=test-only",
+        ingested_at_utc=datetime(2026, 8, 14, 20, 1, tzinfo=UTC),
+    )
+    cells = {(observation.segment, observation.market) for observation in observations}
+    assert cells == {
+        (Segment.FULL_GAME, Market.AWAY_TEAM_TOTAL),
+        (Segment.FULL_GAME, Market.HOME_TEAM_TOTAL),
+    }
+    assert all(not observation.source_quality_flags for observation in observations)
+    assert all(observation.bookmaker == "pinnacle" for observation in observations)

@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pandas as pd  # type: ignore[import-untyped]
+
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME, Market, Segment
 from gbsv_nfl.domain.models import (
@@ -11,6 +13,7 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.features.builder import build_game_feature_row
+from gbsv_nfl.features.schedule_strength import attach_prior_margins
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
@@ -212,3 +215,41 @@ def test_cells_ignore_post_kickoff_and_always_emit_15() -> None:
     )
     assert spread.availability.value == "UNAVAILABLE"
     assert spread.reason
+
+
+def test_prior_margin_excludes_current_and_future_weeks() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "game_id": "w1",
+                "season": 2025,
+                "week": 1,
+                "home_team_id": "SEA",
+                "away_team_id": "NE",
+                "home_score": 24,
+                "away_score": 17,
+            },
+            {
+                "game_id": "w2",
+                "season": 2025,
+                "week": 2,
+                "home_team_id": "SEA",
+                "away_team_id": "ARI",
+                "home_score": 30,
+                "away_score": 10,
+            },
+            {
+                "game_id": "w3",
+                "season": 2025,
+                "week": 3,
+                "home_team_id": "SEA",
+                "away_team_id": "SF",
+                "home_score": 3,
+                "away_score": 40,
+            },
+        ]
+    )
+    out = attach_prior_margins(frame, window=2)
+    week3 = out.loc[out["week"] == 3].iloc[0]
+    # Prior SEA margins: +7 then +20. The week-3 blowout (-37) must not enter.
+    assert week3["home_margin_roll_5"] == (7 + 20) / 2

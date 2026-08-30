@@ -63,3 +63,38 @@ def test_capabilities_distinguish_documentation_from_actual_availability(tmp_pat
     capabilities = TheOddsApi("test-only-key", RawObjectStore(tmp_path)).capabilities()
     assert capabilities["sport_key"] == NFL_SPORT_KEY
     assert capabilities["actual_availability"].startswith("requires live")
+
+
+@respx.mock
+def test_live_book_probe_requests_us_and_eu_and_classifies_pinnacle(tmp_path: Path) -> None:
+    respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "evt-1",
+                    "home_team": "Seattle Seahawks",
+                    "away_team": "New England Patriots",
+                    "commence_time": "2026-09-10T00:20:00Z",
+                }
+            ],
+        )
+    )
+    odds_route = respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/evt-1/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "evt-1",
+                "bookmakers": [
+                    {"key": "pinnacle", "markets": [{"key": "h2h", "outcomes": []}]},
+                    {"key": "draftkings", "markets": [{"key": "h2h", "outcomes": []}]},
+                ],
+            },
+        )
+    )
+    payload = TheOddsApi("test-only-key", RawObjectStore(tmp_path)).probe_live_books()
+    assert odds_route.called
+    assert odds_route.calls.last.request.url.params["regions"] == "us,eu"
+    assert payload["pinnacle_present"] is True
+    assert payload["sharp_present"] is True
+    assert payload["book_count"] == 2

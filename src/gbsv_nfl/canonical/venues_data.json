@@ -298,7 +298,7 @@
   },
   {
     "source_stadium_id": "LON02",
-    "stadium_name": "Tottenham Stadium",
+    "stadium_name": "Tottenham Hotspur Stadium",
     "latitude": 51.6042151,
     "longitude": -0.0662246,
     "timezone": "Europe/London",
@@ -307,12 +307,12 @@
   },
   {
     "source_stadium_id": "MEX00",
-    "stadium_name": "Azteca Stadium",
+    "stadium_name": "Estadio Banorte",
     "latitude": 19.3029718,
     "longitude": -99.150481,
     "timezone": "America/Mexico_City",
     "roof": "outdoors",
-    "surface": "Turf"
+    "surface": "Grass"
   },
   {
     "source_stadium_id": "MIA00",

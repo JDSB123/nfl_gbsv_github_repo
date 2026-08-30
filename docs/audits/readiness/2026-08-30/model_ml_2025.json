@@ -1,10 +1,46 @@
 {
-  "n": 108,
-  "logloss": 1.107912100258034,
-  "brier": 0.29145083113129333,
-  "clv_mean": null,
-  "clv_median": null,
-  "hit_rate": 0.46296296296296297,
-  "calibration_error": null,
-  "model_quality": "walk_forward_logistic_fg_baseline"
+  "n": 249,
+  "logloss": 1.086055064455374,
+  "brier": 0.24033436603395314,
+  "clv_mean": 0.8492919358974361,
+  "clv_median": 0.03285,
+  "hit_rate": 0.6265060240963856,
+  "calibration_error": 0.10819402555280665,
+  "model_quality": "walk_forward_logistic_fg_baseline",
+  "model_family": "combined",
+  "families": {
+    "context": {
+      "n": 1139,
+      "logloss": 0.6852463039568147,
+      "brier": 0.23203699733740735,
+      "clv_mean": 0.8700760108695652,
+      "clv_median": 0.151173,
+      "hit_rate": 0.6163301141352063,
+      "calibration_error": 0.02141802091337544,
+      "model_quality": "walk_forward_logistic_fg_context",
+      "model_family": "context"
+    },
+    "combined": {
+      "n": 249,
+      "logloss": 1.086055064455374,
+      "brier": 0.24033436603395314,
+      "clv_mean": 0.8492919358974361,
+      "clv_median": 0.03285,
+      "hit_rate": 0.6265060240963856,
+      "calibration_error": 0.10819402555280665,
+      "model_quality": "walk_forward_logistic_fg_baseline",
+      "model_family": "combined"
+    },
+    "market_implied": {
+      "n": 265,
+      "logloss": 0.6356722869092286,
+      "brier": 0.22379765666665274,
+      "clv_mean": 0.8700760108695654,
+      "clv_median": 0.151173,
+      "hit_rate": 0.6113207547169811,
+      "calibration_error": 0.0633268857408299,
+      "model_quality": "market_implied_no_vig",
+      "model_family": "market_implied"
+    }
+  }
 }

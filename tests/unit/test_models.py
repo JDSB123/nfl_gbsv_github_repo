@@ -46,8 +46,15 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
-    # Placeholder for explicit label-availability assertions.
-    assert True
+    frame = _build_frame()
+    frame.loc[frame["week"] == 4, "home_win"] = None
+    predictions = walk_forward_train_predict(frame, "home_win")
+    week4 = [prediction for prediction in predictions if prediction["fold_id"] == "2025_W4"]
+    earlier = [prediction for prediction in predictions if prediction["fold_id"] != "2025_W4"]
+    assert week4
+    assert earlier
+    assert all(pd.isna(prediction["actual"]) for prediction in week4)
+    assert all(prediction["actual"] in (0, 1) for prediction in earlier)
 
 
 def test_walk_forward_empty_handling() -> None:
@@ -100,3 +107,59 @@ def test_walk_forward_clv_is_null_for_schedule_only() -> None:
     assert len(res) > 0
     assert res[0]["clv"] is None
     assert "no pre-close quotes" in res[0]["clv_unavailable_reason"]
+
+
+def test_two_print_clv_is_close_minus_open_on_preferred_book() -> None:
+    frame = _build_frame()
+    frame["quote_open_ts"] = "2025-09-04T17:00:00+00:00"
+    frame["quote_close_ts"] = "2025-09-07T17:00:00+00:00"
+    frame["quote_close_book"] = "pinnacle"
+    frame["quote_open_home_ml"] = 0.50
+    frame["quote_close_home_ml"] = 0.55
+    predictions = walk_forward_train_predict(frame, "home_win")
+    assert predictions
+    assert predictions[0]["clv"] == 5.0
+    assert predictions[0]["clv_unavailable_reason"] is None
+    assert predictions[0]["quote_close_book"] == "pinnacle"
+
+
+def test_unlabeled_future_games_keep_actual_null() -> None:
+    frame = _build_frame()
+    frame.loc[frame["week"] == 4, "home_win"] = None
+    predictions = walk_forward_train_predict(frame, "home_win")
+    week4 = [prediction for prediction in predictions if prediction["fold_id"] == "2025_W4"]
+    earlier = [prediction for prediction in predictions if prediction["fold_id"] != "2025_W4"]
+    assert week4
+    assert earlier
+    assert all(pd.isna(prediction["actual"]) for prediction in week4)
+    assert all(prediction["actual"] in (0, 1) for prediction in earlier)
+
+
+def test_walk_forward_context_family_does_not_use_quotes() -> None:
+    from gbsv_nfl.features.schedule_strength import attach_prior_margins
+
+    frame = _build_frame()
+    frame["home_team_id"] = "SEA"
+    frame["away_team_id"] = "NE"
+    frame["home_score"] = 24
+    frame["away_score"] = 17
+    framed = attach_prior_margins(frame)
+    predictions = walk_forward_train_predict(framed, "home_win", family="context")
+    assert predictions
+    used = predictions[0]["features_used"]
+    assert "rest_diff" in used
+    assert "consensus_home_ml" not in used
+
+
+def test_market_implied_is_moneyline_only() -> None:
+    from gbsv_nfl.models.baseline import market_implied_predict
+
+    frame = _build_frame()
+    frame["consensus_home_ml"] = 0.62
+    frame["has_direct_quotes"] = True
+    ml = market_implied_predict(frame, "home_win")
+    spread = market_implied_predict(frame, "home_cover")
+    assert ml
+    assert ml[0]["p_calibrated"] == 0.62
+    assert ml[0]["model_quality"] == "market_implied_no_vig"
+    assert spread == []

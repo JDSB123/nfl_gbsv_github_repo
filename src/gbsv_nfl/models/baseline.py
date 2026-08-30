@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import logging
 from collections import defaultdict
@@ -8,9 +9,17 @@ import pandas as pd  # type: ignore
 import sklearn.metrics as skmetrics  # type: ignore
 from sklearn.calibration import CalibratedClassifierCV  # type: ignore
 from sklearn.linear_model import LogisticRegression  # type: ignore
+from sklearn.pipeline import Pipeline  # type: ignore
+from sklearn.preprocessing import StandardScaler  # type: ignore
 
-from gbsv_nfl.features.builder import build_game_feature_row
+from gbsv_nfl.features.builder import build_game_feature_row, quote_open_close
+from gbsv_nfl.features.schedule_strength import (
+    MARGIN_FEATURE_COLS,
+    attach_prior_margins,
+    expected_calibration_error,
+)
 from gbsv_nfl.providers.nflverse import NflverseSchedules
+from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -18,11 +27,24 @@ logger = logging.getLogger(__name__)
 
 CONTEXT_FEATURE_COLS = ["rest_diff", "div_game", "short_week"]
 QUOTE_FEATURE_COLS = ["consensus_home_ml", "consensus_spread", "consensus_total"]
+EPA_FEATURE_COLS = [
+    "home_off_epa_roll_3",
+    "away_off_epa_roll_3",
+    "home_def_epa_roll_3",
+    "away_def_epa_roll_3",
+]
 STUB_QUALITY = "walk_forward_logistic_stub"
+CONTEXT_QUALITY = "walk_forward_logistic_fg_context"
 BASELINE_QUALITY = "walk_forward_logistic_fg_baseline"
+MARKET_IMPLIED_QUALITY = "market_implied_no_vig"
+DEFAULT_MIN_SEASON = 2022
+QUOTE_ROW_THRESHOLD = 40
+MARGIN_ROW_THRESHOLD = 40
 
 
-def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
+def build_dataset(
+    data_dir: Path, max_season: int, min_season: int = DEFAULT_MIN_SEASON
+) -> pd.DataFrame:
     raw_store = RawObjectStore(data_dir)
     nflverse = NflverseSchedules(raw_store)
     observations = ObservationStore(data_dir).all() if (data_dir / "silver").exists() else ()
@@ -31,12 +53,21 @@ def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
         by_game[observation.game_id].append(observation)
 
     rows = []
-    for season in range(2025, max_season + 1):
+    start_season = min_season - 1
+    team_stats: list[Any] = []
+    stats_adapter = NflverseTeamWeekStats(raw_store)
+    for season in range(start_season, max_season + 1):
+        try:
+            team_stats.extend(stats_adapter.fetch(season))
+        except Exception as error:
+            logger.warning("Could not load team-week stats %s: %s", season, error)
+
+    for season in range(start_season, max_season + 1):
         try:
             ingestion = nflverse.fetch(season)
             for record in ingestion.records:
                 features = build_game_feature_row(
-                    record, by_game.get(record.game.game_id, []), [], []
+                    record, by_game.get(record.game.game_id, []), [], team_stats
                 )
                 if record.home_score is not None and record.away_score is not None:
                     home_win = int(record.home_score > record.away_score)
@@ -67,38 +98,77 @@ def build_dataset(data_dir: Path, max_season: int) -> pd.DataFrame:
                     "home_cover": home_cover,
                     "over": over,
                     "has_direct_quotes": features.consensus_home_ml is not None,
+                    "in_evaluation_window": record.game.season >= min_season,
                 }
-                import dataclasses
-
+                valid_odds = [
+                    observation
+                    for observation in by_game.get(record.game.game_id, [])
+                    if observation.provider_timestamp_utc < record.game.scheduled_start_utc
+                ]
+                row_dict.update(
+                    quote_open_close(
+                        valid_odds, record.game.home_team_id, record.game.away_team_id
+                    )
+                )
                 for key, value in dataclasses.asdict(features).items():
                     row_dict[key] = value
                 rows.append(row_dict)
         except Exception as error:
             logger.warning("Could not load season %s: %s", season, error)
 
-    return pd.DataFrame(rows)
+    return attach_prior_margins(pd.DataFrame(rows))
 
 
-def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, Any]]:
+def _count_complete_rows(frame: pd.DataFrame, columns: list[str]) -> int:
+    if frame.empty or not all(column in frame.columns for column in columns):
+        return 0
+    return int(frame[columns].notna().all(axis=1).sum())
+
+
+def _feature_plan(frame: pd.DataFrame, family: str) -> tuple[list[str], str]:
+    context_cols = list(CONTEXT_FEATURE_COLS)
+    if _count_complete_rows(frame, list(MARGIN_FEATURE_COLS)) >= MARGIN_ROW_THRESHOLD:
+        context_cols = CONTEXT_FEATURE_COLS + list(MARGIN_FEATURE_COLS)
+    if _count_complete_rows(frame, EPA_FEATURE_COLS) >= MARGIN_ROW_THRESHOLD:
+        context_cols = context_cols + EPA_FEATURE_COLS
+    quote_ok = _count_complete_rows(frame, QUOTE_FEATURE_COLS) >= QUOTE_ROW_THRESHOLD
+    enriched_cols = (*MARGIN_FEATURE_COLS, *EPA_FEATURE_COLS)
+    context_enriched = any(column in context_cols for column in enriched_cols)
+
+    if family == "context":
+        quality = CONTEXT_QUALITY if context_enriched else STUB_QUALITY
+        return context_cols, quality
+    if family == "combined":
+        if quote_ok:
+            return context_cols + QUOTE_FEATURE_COLS, BASELINE_QUALITY
+        quality = CONTEXT_QUALITY if context_enriched else STUB_QUALITY
+        return context_cols, quality
+    if family == "auto":
+        return _feature_plan(frame, "combined" if quote_ok else "context")
+    raise ValueError(f"unsupported model family: {family}")
+
+
+def walk_forward_train_predict(
+    df: pd.DataFrame, target: str, family: str = "auto"
+) -> list[dict[str, Any]]:
     if df.empty:
         return []
+    if family == "market_implied":
+        return market_implied_predict(df, target)
 
-    feature_cols = list(CONTEXT_FEATURE_COLS)
-    quote_available = False
-    if all(column in df.columns for column in QUOTE_FEATURE_COLS):
-        quote_rows = df[QUOTE_FEATURE_COLS].notna().all(axis=1).sum()
-        if int(quote_rows) >= 40:
-            feature_cols = CONTEXT_FEATURE_COLS + QUOTE_FEATURE_COLS
-            quote_available = True
-
+    feature_cols, quality = _feature_plan(df, family)
     working = df.dropna(subset=feature_cols).copy()
+    if "in_evaluation_window" in working.columns:
+        predict_base = working[working["in_evaluation_window"].fillna(True)]
+    else:
+        predict_base = working
     if working.empty:
         return []
 
     working = working.sort_values(["season", "week"])
-    quality = BASELINE_QUALITY if quote_available else STUB_QUALITY
+    predict_base = predict_base.sort_values(["season", "week"])
     all_predictions = []
-    windows = working[["season", "week"]].drop_duplicates()
+    windows = predict_base[["season", "week"]].drop_duplicates()
 
     for _, window in windows.iterrows():
         season, week = window["season"], window["week"]
@@ -107,6 +177,8 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
             | ((working["season"] == season) & (working["week"] < week))
         ) & working[target].notna()
         test_mask = (working["season"] == season) & (working["week"] == week)
+        if "in_evaluation_window" in working.columns:
+            test_mask = test_mask & working["in_evaluation_window"].fillna(True)
         train_df = working[train_mask]
         test_df = working[test_mask]
         if len(train_df) < 10 or test_df.empty:
@@ -115,7 +187,12 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
         x_train = train_df[feature_cols].astype(float)
         y_train = train_df[target]
         x_test = test_df[feature_cols].astype(float)
-        base_model = LogisticRegression(random_state=42)
+        base_model = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                ("lr", LogisticRegression(max_iter=1000, random_state=42)),
+            ]
+        )
         calibrated = CalibratedClassifierCV(estimator=base_model, method="isotonic", cv=3)
         try:
             if len(y_train.unique()) < 2:
@@ -137,6 +214,11 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                     "fold_id": f"{season}_W{week}",
                     "actual": row[target],
                     "model_quality": quality,
+                    "model_family": (
+                        family
+                        if family != "auto"
+                        else ("combined" if quality == BASELINE_QUALITY else "context")
+                    ),
                     "features_used": feature_cols,
                 }
                 pred_dict.update(_clv_fields(target, row))
@@ -153,32 +235,140 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
     return all_predictions
 
 
+def market_implied_predict(df: pd.DataFrame, target: str) -> list[dict[str, Any]]:
+    """Moneyline-only: no-vig consensus home probability is the forecast. Not a fitted model."""
+    if df.empty or target != "home_win":
+        return []
+    if "consensus_home_ml" not in df.columns:
+        return []
+    working = df.dropna(subset=["consensus_home_ml"]).copy()
+    if "in_evaluation_window" in working.columns:
+        working = working[working["in_evaluation_window"].fillna(True)]
+    predictions = []
+    for _, row in working.iterrows():
+        probability = float(row["consensus_home_ml"])
+        predictions.append(
+            {
+                "game_id": row["game_id"],
+                "target": target,
+                "p_raw": probability,
+                "p_calibrated": probability,
+                "side": "home" if probability > 0.5 else "away",
+                "fold_id": f"{int(row['season'])}_W{int(row['week'])}",
+                "actual": row[target],
+                "model_quality": MARKET_IMPLIED_QUALITY,
+                "model_family": "market_implied",
+                "features_used": ["consensus_home_ml"],
+                **_clv_fields(target, row),
+            }
+        )
+    return predictions
+
+
 def _clv_fields(target: str, row: pd.Series) -> dict[str, Any]:
-    close_line: float | None
+    open_ts = row.get("quote_open_ts")
+    close_ts = row.get("quote_close_ts")
+    two_prints = (
+        pd.notna(open_ts)
+        and pd.notna(close_ts)
+        and str(open_ts) != str(close_ts)
+    )
+    close_book = row.get("quote_close_book") if pd.notna(row.get("quote_close_book")) else None
     if target == "home_win":
-        close_line = float(row["home_moneyline"]) if pd.notna(row.get("home_moneyline")) else None
-        missing = "missing home_moneyline"
+        open_value = row.get("quote_open_home_ml")
+        close_value = row.get("quote_close_home_ml")
+        schedule_close = row.get("home_moneyline")
+        missing = "missing pinnacle/preferred home moneyline pair"
+        scale = 100.0
     elif target == "home_cover":
-        close_line = float(row["spread_line"]) if pd.notna(row.get("spread_line")) else None
-        missing = "missing spread_line"
+        open_value = row.get("quote_open_spread")
+        close_value = row.get("quote_close_spread")
+        schedule_close = row.get("spread_line")
+        missing = "missing preferred-book spread pair"
+        scale = 1.0
     elif target == "over":
-        close_line = float(row["total_line"]) if pd.notna(row.get("total_line")) else None
-        missing = "missing total_line"
+        open_value = row.get("quote_open_total")
+        close_value = row.get("quote_close_total")
+        schedule_close = row.get("total_line")
+        missing = "missing preferred-book total pair"
+        scale = 1.0
     else:
-        close_line = None
+        open_value = None
+        close_value = None
+        schedule_close = None
         missing = "unsupported target"
-    has_direct = bool(row.get("has_direct_quotes")) if "has_direct_quotes" in row else False
-    if close_line is None:
+        scale = 1.0
+    close_line = (
+        float(close_value)
+        if pd.notna(close_value)
+        else (float(schedule_close) if pd.notna(schedule_close) else None)
+    )
+    if two_prints and pd.notna(open_value) and pd.notna(close_value):
+        return {
+            "close_line": close_line,
+            "line_used": float(open_value),
+            "clv": round(scale * (float(close_value) - float(open_value)), 6),
+            "clv_unavailable_reason": None,
+            "quote_close_book": close_book,
+        }
+    if two_prints:
         reason = missing
-    elif not has_direct:
+    elif close_book:
+        reason = "single as-of quote only; no later pre-kickoff close quote"
+    elif pd.notna(schedule_close):
         reason = "no pre-close quotes; schedule close only"
     else:
-        reason = "single as-of quote only; no later pre-kickoff close quote"
+        reason = missing
     return {
         "close_line": close_line,
         "line_used": close_line,
         "clv": None,
         "clv_unavailable_reason": reason,
+        "quote_close_book": close_book,
+    }
+
+
+def _empty_metrics(quality: str) -> dict[str, float | int | str | None]:
+    return {
+        "n": 0,
+        "logloss": None,
+        "brier": None,
+        "clv_mean": None,
+        "clv_median": None,
+        "hit_rate": None,
+        "calibration_error": None,
+        "model_quality": quality,
+    }
+
+
+def _metrics_from_predictions(
+    predictions: list[dict[str, Any]],
+) -> dict[str, float | int | str | None]:
+    if not predictions:
+        return _empty_metrics(STUB_QUALITY)
+    preds_df = pd.DataFrame(predictions)
+    quality = str(preds_df["model_quality"].iloc[0])
+    labeled = preds_df.dropna(subset=["actual"])
+    if labeled.empty:
+        metrics = _empty_metrics(quality)
+        metrics["model_quality"] = quality
+        return metrics
+    y_true = labeled["actual"].astype(float)
+    y_prob = labeled["p_calibrated"].astype(float)
+    clv_mean = labeled["clv"].mean() if not labeled["clv"].isnull().all() else None
+    clv_median = labeled["clv"].median() if not labeled["clv"].isnull().all() else None
+    return {
+        "n": len(labeled),
+        "logloss": float(skmetrics.log_loss(y_true, y_prob, labels=[0, 1])),
+        "brier": float(skmetrics.brier_score_loss(y_true, y_prob)),
+        "clv_mean": float(clv_mean) if clv_mean is not None else None,
+        "clv_median": float(clv_median) if clv_median is not None else None,
+        "hit_rate": float(skmetrics.accuracy_score(y_true, y_prob > 0.5)),
+        "calibration_error": expected_calibration_error(y_true, y_prob),
+        "model_quality": quality,
+        "model_family": (
+            str(preds_df["model_family"].iloc[0]) if "model_family" in preds_df else None
+        ),
     }
 
 
@@ -186,57 +376,30 @@ def train_baseline(data_dir: Path, target: str, through_season: int) -> None:
     evaluate_baseline(data_dir, target, through_season)
 
 
-def evaluate_baseline(data_dir: Path, target: str, season: int) -> dict[str, Any]:
+def evaluate_baseline(
+    data_dir: Path, target: str, season: int, family: str = "auto"
+) -> dict[str, Any]:
     output_dir = data_dir.parent / "silver" / "models" / target
     output_dir.mkdir(parents=True, exist_ok=True)
 
     target_col = {"ml": "home_win", "spread": "home_cover", "total": "over"}[target]
     frame = build_dataset(data_dir, season)
-    predictions = walk_forward_train_predict(frame, target_col)
+    predictions = walk_forward_train_predict(frame, target_col, family=family)
+    metrics: dict[str, Any] = _metrics_from_predictions(predictions)
 
-    if not predictions:
-        metrics: dict[str, float | int | str | None] = {
-            "n": 0,
-            "logloss": None,
-            "brier": None,
-            "clv_mean": None,
-            "clv_median": None,
-            "hit_rate": None,
-            "calibration_error": None,
-            "model_quality": STUB_QUALITY,
-        }
-    else:
+    family_metrics: dict[str, Any] = {}
+    for research_family in ("context", "combined"):
+        family_metrics[research_family] = _metrics_from_predictions(
+            walk_forward_train_predict(frame, target_col, family=research_family)
+        )
+    if target_col == "home_win":
+        family_metrics["market_implied"] = _metrics_from_predictions(
+            market_implied_predict(frame, target_col)
+        )
+    metrics["families"] = family_metrics
+
+    if predictions:
         preds_df = pd.DataFrame(predictions)
-        labeled = preds_df.dropna(subset=["actual"])
-        if labeled.empty:
-            metrics = {
-                "n": 0,
-                "logloss": None,
-                "brier": None,
-                "clv_mean": None,
-                "clv_median": None,
-                "hit_rate": None,
-                "calibration_error": None,
-                "model_quality": str(preds_df["model_quality"].iloc[0]),
-            }
-        else:
-            y_true = labeled["actual"]
-            y_prob = labeled["p_calibrated"]
-            hit_rate = skmetrics.accuracy_score(y_true, labeled["p_calibrated"] > 0.5)
-            brier = skmetrics.brier_score_loss(y_true, y_prob)
-            log_loss = skmetrics.log_loss(y_true, y_prob)
-            clv_mean = labeled["clv"].mean() if not labeled["clv"].isnull().all() else None
-            clv_median = labeled["clv"].median() if not labeled["clv"].isnull().all() else None
-            metrics = {
-                "n": len(labeled),
-                "logloss": float(log_loss),
-                "brier": float(brier),
-                "clv_mean": float(clv_mean) if clv_mean is not None else None,
-                "clv_median": float(clv_median) if clv_median is not None else None,
-                "hit_rate": float(hit_rate),
-                "calibration_error": None,
-                "model_quality": str(labeled["model_quality"].iloc[0]),
-            }
         try:
             import pyarrow as pa  # type: ignore
             import pyarrow.parquet as pq  # type: ignore

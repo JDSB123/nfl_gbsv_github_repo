@@ -1,9 +1,10 @@
 """Persist historical Odds API featured snapshots without fabricating quotes."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from gbsv_nfl.canonical.bookmakers import HISTORICAL_REGIONS
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
@@ -29,6 +30,7 @@ class HistoricalOddsIngestion:
     write_result: ObservationWriteResult
     unmatched_event_ids: tuple[str, ...]
     quota_header_names: tuple[str, ...]
+    regions: str
 
 
 def ingest_historical_featured_snapshot(
@@ -39,9 +41,12 @@ def ingest_historical_featured_snapshot(
     *,
     markets: tuple[str, ...] = FEATURED_MARKET_KEYS,
     ingested_at_utc: datetime | None = None,
+    region: str = HISTORICAL_REGIONS,
 ) -> HistoricalOddsIngestion:
     now = (ingested_at_utc or datetime.now(UTC)).astimezone(UTC)
-    response = adapter.fetch_historical_featured_odds(as_of_utc, markets=markets)
+    response = adapter.fetch_historical_featured_odds(
+        as_of_utc, markets=markets, region=region
+    )
     envelope = response.data if isinstance(response.data, dict) else {}
     snapshot_timestamp = envelope.get("timestamp") if isinstance(envelope, dict) else None
     events = unwrap_historical_payload(response.data)
@@ -84,6 +89,7 @@ def ingest_historical_featured_snapshot(
         write_result=write_result,
         unmatched_event_ids=tuple(unmatched),
         quota_header_names=tuple(sorted(response.quota)),
+        regions=region,
     )
 
 
@@ -120,6 +126,11 @@ def default_historical_as_of_times() -> tuple[datetime, ...]:
         datetime(2025, 12, 7, 17, 0, tzinfo=UTC),
         datetime(2026, 1, 4, 18, 0, tzinfo=UTC),
     )
+
+
+def default_historical_open_as_of_times() -> tuple[datetime, ...]:
+    """Thursday prints three days before each Sunday snapshot, for two-print CLV."""
+    return tuple(stamp - timedelta(days=3) for stamp in default_historical_as_of_times())
 
 
 def remaining_quota(quota: dict[str, str]) -> int | None:

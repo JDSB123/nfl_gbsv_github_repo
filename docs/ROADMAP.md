@@ -26,6 +26,14 @@ Updated: 2026-08-30 UTC
 - FG walk-forward logistic unstubbed to `walk_forward_logistic_fg_baseline` when
   ≥40 quote-complete rows exist (2025 n=108). CLV stays null without two genuine
   pre-kickoff quotes.
+- Context vs combined vs market-implied families: prior-5-game scoring margin
+  (not EPA), rest/div/short_week, and no-vig consensus ML as an unfitted
+  moneyline forecast. Dataset window starts 2022. ECE is computed.
+- Canonical bookmaker table. Live `us,eu` h2h probe 2026-08-30: **Pinnacle present**
+  on NE @ SEA (27 books). Consensus prefers sharp, then lowvig, then square.
+- nflverse team-week EPA adapter (`passing_epa + rushing_epa`; defense = opponent
+  offense EPA allowed). Prior-season lookback. Wired into FG feature rows.
+- Team-total intake uses `resolve_team`, not raw string equality.
 - Live dry-run operator HTML/CSV with always-15 cells and PASS (no bet) decisions.
 - Flex Consumption verify fallback: pin `AZURE_FUNCTION_NAME` and use
   `${name}.azurewebsites.net` when ARM/CLI hostname is empty.
@@ -46,11 +54,12 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. Two-quote CLV: a later genuine pre-kickoff snapshot per game, never imputed.
-2. Historical additional-markets probe (period/team totals) only if the event-odds historical route is entitled.
-3. Book-complete 15-cell series before any staking policy.
-4. Canonical venue coordinates/timezones from a separately verified source; nflverse does not supply those fields.
-5. Calibration and profitability evaluation with low-sample suppression (n=108 is research-only).
+1. Do **not** stake. 2025 bake-off: market_implied logloss **0.636** beats combined **1.086**. Context 0.685.
+2. Measure side-aware CLV: bet the context/combined side at open vs Pinnacle close.
+3. Historical additional-markets probe (period/team totals) only if the event-odds historical route is entitled.
+4. Book-complete 15-cell series before any staking policy.
+5. Canonical venue coordinates/timezones from a separately verified source; nflverse does not supply those fields.
+6. Context vs combined vs market-implied evaluation is in the model; do not treat n=108 quote-combined hit rates as edge.
 
 ## Cloud and source gates
 

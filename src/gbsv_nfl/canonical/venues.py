@@ -62,7 +62,7 @@ def _load_venues() -> None:
 
     # We use a hardcoded retrieve time for the snapshot, or today's date,
     # matching what was inserted into RawObjectStore
-    retrieved_at = datetime(2026, 8, 20, tzinfo=UTC)
+    retrieved_at = datetime(2026, 8, 30, tzinfo=UTC)
 
     for row in data:
         source_id = row["source_stadium_id"]

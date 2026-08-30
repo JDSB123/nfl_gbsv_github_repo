@@ -23,13 +23,15 @@ Provides a point-in-time, leakage-safe feature matrix for modeling full-game NFL
 - `surface` (string, optional): Canonical surface type.
 
 ### Market Consensus Features
-- `consensus_home_ml` (float, optional): Vig-removed consensus home moneyline probability.
-- `consensus_away_ml` (float, optional): Vig-removed consensus away moneyline probability.
-- `consensus_spread` (float, optional): Consensus home spread.
-- `consensus_total` (float, optional): Consensus total points.
+- `consensus_home_ml` (float, optional): Vig-removed home moneyline probability. Uses sharp books when present (Pinnacle), else reduced-juice (lowvig), else known square books. Unknown provider keys are excluded when any known book exists.
+- `consensus_away_ml` (float, optional): Matching away probability from the same selected book set.
+- `consensus_spread` (float, optional): Consensus home spread from the same book preference.
+- `consensus_total` (float, optional): Consensus total from the same book preference.
 
 ### Team Performance (Rolling EPA)
-- `home_off_epa_roll_3` (float, optional): Home offense EPA/play over the prior 3 games.
+EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is opponent offensive EPA allowed in that game (not a guessed defensive model). Rolling windows use strictly earlier `(season, week)` and may include the prior season. Null if the window is short. Never imputed as 0.
+
+- `home_off_epa_roll_3` (float, optional): Home offense EPA over the prior 3 games.
 - `home_off_epa_roll_5` (float, optional): Home offense EPA/play over the prior 5 games.
 - `home_off_epa_roll_8` (float, optional): Home offense EPA/play over the prior 8 games.
 - `home_def_epa_roll_3` (float, optional): Home defense EPA/play over the prior 3 games.
@@ -46,8 +48,15 @@ Provides a point-in-time, leakage-safe feature matrix for modeling full-game NFL
 - `temp` (float, optional): Observed temperature, strictly pre-kickoff.
 - `wind` (float, optional): Observed wind speed, strictly pre-kickoff.
 
+### Schedule strength (not EPA)
+These columns are attached on the modeling dataset from completed nflverse scores. They are **not** EPA/play and are never written into the EPA fields.
+
+- `home_margin_roll_5` (float, optional): Home team's mean scoring margin over the prior 5 completed games, strictly earlier `(season, week)` only. `None` if fewer than 5 prior games. Never imputed as 0.
+- `away_margin_roll_5` (float, optional): Away team's mean scoring margin over the prior 5 completed games, same rule.
+
 ## Invariants (Anti-Leakage)
 1. **No Future Data**: A feature row for a game in week N MUST NOT use any PBP, stats, odds, or weather data from week N or later.
 2. **Rolling Stats Exclusion**: Rolling EPA for week 1 of a season MUST NOT include that week's game.
 3. **Odds Timing**: Market features MUST use only quotes observed before kickoff (`provider_timestamp_utc < scheduled_start_utc`).
-4. **Missing Data**: Null weather or odds cells MUST remain null and NEVER be filled with 0.
+4. **Missing Data**: Null weather, odds, EPA, or rolling-margin cells MUST remain null and NEVER be filled with 0.
+5. **EPA vs margin**: Score-margin rolls are a separate feature family. They must not be labeled as EPA.

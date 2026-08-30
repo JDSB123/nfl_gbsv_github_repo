@@ -27,4 +27,5 @@ Provides immutable and verified geographic coordinates (latitude, longitude) and
 
 ## Source
 - **Primary enrichment**: [greerreNFL/Stadiums](https://github.com/greerreNFL/Stadiums)
-- **Persisted Payload Provider**: `greerreNFL_stadiums`
+- **Snapshot**: regenerated 2026-08-30 from greerreNFL `stadiums.csv`. Rows without lat/lon/tz (MEL00, RIO00, PAR00, MAD01, MUN01) are **not** inserted; they resolve as `is_unresolved` with null coordinates.
+- **Roof**: stored as the source publishes it (`outdoors`/`dome`). Retractable buildings (Mercedes-Benz, AT&T) are labeled `outdoors` in that source. Game-level nflverse `roof` remains the point-in-time weather observation; this table is a static prior only.

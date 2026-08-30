@@ -10,8 +10,12 @@ from gbsv_nfl.models.baseline import build_dataset, train_baseline, walk_forward
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
+@patch("gbsv_nfl.models.baseline.NflverseTeamWeekStats")
 @patch("gbsv_nfl.models.baseline.NflverseSchedules")
-def test_build_dataset(mock_nflverse: MagicMock, tmp_path: Path) -> None:
+def test_build_dataset(
+    mock_nflverse: MagicMock, mock_stats: MagicMock, tmp_path: Path
+) -> None:
+    mock_stats.return_value.fetch.return_value = ()
     mock_ingestion = MagicMock()
 
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
@@ -96,7 +100,7 @@ def test_build_dataset(mock_nflverse: MagicMock, tmp_path: Path) -> None:
     mock_ingestion.records = [record, record2]
     mock_nflverse.return_value.fetch.return_value = mock_ingestion
 
-    df = build_dataset(tmp_path, 2026)
+    df = build_dataset(tmp_path, 2026, min_season=2026)
 
     assert len(df) == 4
     assert df.iloc[0]["home_win"] == 1

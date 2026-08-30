@@ -1,0 +1,131 @@
+"""Prior-week scoring strength from completed nflverse games. Not EPA."""
+
+from __future__ import annotations
+
+import pandas as pd  # type: ignore[import-untyped]
+
+MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
+MARGIN_WINDOW = 5
+_TEAM_GAME_COLUMNS = {
+    "season",
+    "week",
+    "home_score",
+    "away_score",
+    "home_team_id",
+    "away_team_id",
+}
+
+MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
+MARGIN_WINDOW = 5
+_TEAM_GAME_COLUMNS = {
+    "season",
+    "week",
+    "home_score",
+    "away_score",
+    "home_team_id",
+    "away_team_id",
+}
+
+
+def _chrono_key(season: int, week: int) -> int:
+    return int(season) * 64 + int(week)
+
+
+def _team_game_margins(frame: pd.DataFrame) -> pd.DataFrame:
+    completed = frame.dropna(subset=["home_score", "away_score", "home_team_id", "away_team_id"])
+    if completed.empty:
+        return pd.DataFrame(
+            columns=["team_id", "season", "week", "game_id", "margin", "chrono_key"]
+        )
+
+    home = pd.DataFrame(
+        {
+            "team_id": completed["home_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "margin": completed["home_score"].astype(float) - completed["away_score"].astype(float),
+        }
+    )
+    away = pd.DataFrame(
+        {
+            "team_id": completed["away_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "margin": completed["away_score"].astype(float) - completed["home_score"].astype(float),
+        }
+    )
+    long = pd.concat([home, away], ignore_index=True)
+    long["chrono_key"] = [
+        _chrono_key(season, week) for season, week in zip(long["season"], long["week"], strict=True)
+    ]
+    return long.sort_values(["team_id", "chrono_key", "game_id"]).reset_index(drop=True)
+
+
+def rolling_margin_for_team(
+    history: pd.DataFrame,
+    team_id: str,
+    season: int,
+    week: int,
+    *,
+    window: int = MARGIN_WINDOW,
+) -> float | None:
+    """Mean scoring margin over the prior `window` completed games for `team_id`.
+
+    Uses strictly earlier (season, week) only. Never includes the current game.
+    Returns None when fewer than `window` prior games exist. Does not impute 0.
+    """
+    if history.empty:
+        return None
+    cutoff = _chrono_key(season, week)
+    prior = history[(history["team_id"] == team_id) & (history["chrono_key"] < cutoff)]
+    if len(prior) < window:
+        return None
+    recent = prior.tail(window)
+    return float(recent["margin"].mean())
+
+
+def attach_prior_margins(frame: pd.DataFrame, *, window: int = MARGIN_WINDOW) -> pd.DataFrame:
+    """Attach leakage-safe prior-week margin features.
+
+    No-op if identity/score columns are missing.
+    """
+    if frame.empty or not _TEAM_GAME_COLUMNS.issubset(set(frame.columns)):
+        return frame
+
+    working = frame.copy()
+    history = _team_game_margins(working)
+    home_values: list[float | None] = []
+    away_values: list[float | None] = []
+    for row in working.itertuples(index=False):
+        season = int(row.season)
+        week = int(row.week)
+        home_values.append(
+            rolling_margin_for_team(history, str(row.home_team_id), season, week, window=window)
+        )
+        away_values.append(
+            rolling_margin_for_team(history, str(row.away_team_id), season, week, window=window)
+        )
+    working["home_margin_roll_5"] = home_values
+    working["away_margin_roll_5"] = away_values
+    return working
+
+
+def expected_calibration_error(
+    y_true: pd.Series,
+    y_prob: pd.Series,
+    *,
+    n_bins: int = 10,
+) -> float | None:
+    """Weighted |accuracy - confidence| across equal-width probability bins. None if empty."""
+    labeled = pd.DataFrame({"y": y_true, "p": y_prob}).dropna()
+    if labeled.empty:
+        return None
+    edges = [i / n_bins for i in range(n_bins + 1)]
+    labeled["bin"] = pd.cut(labeled["p"], bins=edges, labels=False, include_lowest=True)
+    total = len(labeled)
+    ece = 0.0
+    for _, group in labeled.groupby("bin", observed=True):
+        ece += (len(group) / total) * abs(float(group["y"].mean()) - float(group["p"].mean()))
+    return float(ece)
