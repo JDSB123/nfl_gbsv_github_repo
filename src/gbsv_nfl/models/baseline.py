@@ -13,6 +13,7 @@ from sklearn.pipeline import Pipeline  # type: ignore
 from sklearn.preprocessing import StandardScaler  # type: ignore
 
 from gbsv_nfl.canonical.venues import resolve_venue
+from gbsv_nfl.domain.markets import Segment
 from gbsv_nfl.features.builder import build_game_feature_row, quote_open_close
 from gbsv_nfl.features.schedule_strength import (
     DIFF_FEATURE_COLS,
@@ -24,6 +25,7 @@ from gbsv_nfl.features.schedule_strength import (
 from gbsv_nfl.features.situation import SITUATION_FEATURE_COLS, attach_situation
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
+from gbsv_nfl.providers.nflverse_pbp import NflversePlayByPlay, PeriodBoxScore
 from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -47,10 +49,78 @@ DEFAULT_MIN_SEASON = 2022
 QUOTE_ROW_THRESHOLD = 40
 MARGIN_ROW_THRESHOLD = 40
 BLEND_WEIGHTS = tuple(i / 10 for i in range(11))
+TARGET_COLUMNS = {
+    "ml": ("home_win", Segment.FULL_GAME),
+    "spread": ("home_cover", Segment.FULL_GAME),
+    "total": ("over", Segment.FULL_GAME),
+    "1h_ml": ("home_win", Segment.FIRST_HALF),
+    "1h_spread": ("home_cover", Segment.FIRST_HALF),
+    "1h_total": ("over", Segment.FIRST_HALF),
+}
+
+
+def _period_scores_by_provider(
+    raw_store: RawObjectStore, seasons: range
+) -> dict[str, PeriodBoxScore]:
+    adapter = NflversePlayByPlay(raw_store)
+    by_provider: dict[str, PeriodBoxScore] = {}
+    for season in seasons:
+        try:
+            for item in adapter.fetch(season):
+                by_provider[item.provider_game_id] = item
+        except Exception as error:
+            logger.warning("Could not load play-by-play %s: %s", season, error)
+    return by_provider
+
+
+def _period_box_for_record(
+    record: Any, period_scores: dict[str, PeriodBoxScore]
+) -> PeriodBoxScore | None:
+    mapping_id = getattr(getattr(record, "provider_mapping", None), "provider_event_id", None)
+    if isinstance(mapping_id, str) and mapping_id in period_scores:
+        return period_scores[mapping_id]
+    for item in period_scores.values():
+        if (
+            item.season == record.game.season
+            and item.week == record.game.week
+            and item.home_team_id == record.game.home_team_id
+            and item.away_team_id == record.game.away_team_id
+        ):
+            return item
+    return None
+
+
+def _binary_home_win(home_score: int | None, away_score: int | None) -> int | None:
+    if home_score is None or away_score is None or home_score == away_score:
+        return None
+    return int(home_score > away_score)
+
+
+def _binary_cover(
+    home_score: int | None, away_score: int | None, spread: float | None
+) -> int | None:
+    if home_score is None or away_score is None or spread is None:
+        return None
+    margin = home_score + spread - away_score
+    if margin == 0:
+        return None
+    return int(margin > 0)
+
+
+def _binary_over(home_score: int | None, away_score: int | None, total: float | None) -> int | None:
+    if home_score is None or away_score is None or total is None:
+        return None
+    combined = home_score + away_score
+    if combined == total:
+        return None
+    return int(combined > total)
 
 
 def build_dataset(
-    data_dir: Path, max_season: int, min_season: int = DEFAULT_MIN_SEASON
+    data_dir: Path,
+    max_season: int,
+    min_season: int = DEFAULT_MIN_SEASON,
+    segment: Segment = Segment.FULL_GAME,
 ) -> pd.DataFrame:
     raw_store = RawObjectStore(data_dir)
     nflverse = NflverseSchedules(raw_store)
@@ -65,6 +135,9 @@ def build_dataset(
     injury_rows: list[Any] = []
     stats_adapter = NflverseTeamWeekStats(raw_store)
     injury_adapter = NflverseInjuries(raw_store)
+    period_scores: dict[str, PeriodBoxScore] = {}
+    if segment != Segment.FULL_GAME:
+        period_scores = _period_scores_by_provider(raw_store, range(start_season, max_season + 1))
     for season in range(start_season, max_season + 1):
         try:
             team_stats.extend(stats_adapter.fetch(season))
@@ -80,39 +153,58 @@ def build_dataset(
             ingestion = nflverse.fetch(season)
             for record in ingestion.records:
                 features = build_game_feature_row(
-                    record, by_game.get(record.game.game_id, []), [], team_stats
+                    record,
+                    by_game.get(record.game.game_id, []),
+                    [],
+                    team_stats,
+                    segment=segment,
                 )
-                if record.home_score is not None and record.away_score is not None:
-                    home_win = int(record.home_score > record.away_score)
-                    if record.spread_line is not None:
-                        home_cover = int(record.home_score + record.spread_line > record.away_score)
-                    else:
-                        home_cover = None
-                    if record.total_line is not None:
-                        over = int(record.home_score + record.away_score > record.total_line)
-                    else:
-                        over = None
+                if segment == Segment.FULL_GAME:
+                    home_score = record.home_score
+                    away_score = record.away_score
+                    spread_line = record.spread_line
+                    total_line = record.total_line
+                    home_moneyline = record.home_moneyline
+                    away_moneyline = record.away_moneyline
                 else:
-                    home_win = None
-                    home_cover = None
-                    over = None
+                    box = _period_box_for_record(record, period_scores)
+                    if segment == Segment.FIRST_HALF:
+                        home_score = None if box is None else box.home_score_1h
+                        away_score = None if box is None else box.away_score_1h
+                    else:
+                        home_score = None if box is None else box.home_score_1q
+                        away_score = None if box is None else box.away_score_1q
+                    spread_line = features.consensus_spread
+                    total_line = features.consensus_total
+                    home_moneyline = None
+                    away_moneyline = None
+
+                home_win = _binary_home_win(home_score, away_score)
+                home_cover = _binary_cover(home_score, away_score, spread_line)
+                over = _binary_over(home_score, away_score, total_line)
 
                 row_dict = {
                     "game_id": record.game.game_id,
                     "season": record.game.season,
                     "week": record.game.week,
-                    "home_score": record.home_score,
-                    "away_score": record.away_score,
-                    "home_moneyline": record.home_moneyline,
-                    "away_moneyline": record.away_moneyline,
-                    "spread_line": record.spread_line,
-                    "total_line": record.total_line,
+                    "segment": segment.value,
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "fg_home_score": record.home_score,
+                    "fg_away_score": record.away_score,
+                    "home_moneyline": home_moneyline,
+                    "away_moneyline": away_moneyline,
+                    "spread_line": spread_line,
+                    "total_line": total_line,
                     "home_win": home_win,
                     "home_cover": home_cover,
                     "over": over,
                     "has_direct_quotes": features.consensus_home_ml is not None,
                     "in_evaluation_window": record.game.season >= min_season,
                     "is_neutral_site": record.is_neutral_site,
+                    "period_label_source": (
+                        "nflverse_pbp" if segment != Segment.FULL_GAME else "nflverse_schedule"
+                    ),
                 }
                 venue = resolve_venue(record.venue_observation.source_venue_id)
                 row_dict["latitude"] = venue.latitude
@@ -125,7 +217,10 @@ def build_dataset(
                 ]
                 row_dict.update(
                     quote_open_close(
-                        valid_odds, record.game.home_team_id, record.game.away_team_id
+                        valid_odds,
+                        record.game.home_team_id,
+                        record.game.away_team_id,
+                        segment=segment,
                     )
                 )
                 for key, value in dataclasses.asdict(features).items():
@@ -535,8 +630,10 @@ def evaluate_baseline(
     output_dir = data_dir.parent / "silver" / "models" / target
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    target_col = {"ml": "home_win", "spread": "home_cover", "total": "over"}[target]
-    frame = build_dataset(data_dir, season)
+    if target not in TARGET_COLUMNS:
+        raise ValueError(f"unsupported target: {target}")
+    target_col, segment = TARGET_COLUMNS[target]
+    frame = build_dataset(data_dir, season, segment=segment)
     predictions = walk_forward_train_predict(frame, target_col, family=family)
     metrics: dict[str, Any] = _metrics_from_predictions(predictions)
 

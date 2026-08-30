@@ -31,5 +31,6 @@ One event at 2025-12-07T17:00Z, then a 10-stamp sport-level series (`us` then `u
 
 - Probability family: `blend` (never combined).
 - Betting: **PASS** until valid CLV beat-close > 0.50 on this split.
-- 1Q/1H/team-total models: out of scope until a period-market historical series exists.
+- 1Q models: still out of scope.
+- 1H models: labels now come from nflverse PBP end-of-Q2 scores. Do not train 1H on FG scores.
 - Circa: not on The Odds API.

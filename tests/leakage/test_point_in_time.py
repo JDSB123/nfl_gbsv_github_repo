@@ -253,3 +253,33 @@ def test_prior_margin_excludes_current_and_future_weeks() -> None:
     week3 = out.loc[out["week"] == 3].iloc[0]
     # Prior SEA margins: +7 then +20. The week-3 blowout (-37) must not enter.
     assert week3["home_margin_roll_5"] == (7 + 20) / 2
+
+
+def test_current_game_period_score_is_label_not_feature() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "game_id": "w1",
+                "season": 2025,
+                "week": 1,
+                "home_team_id": "SEA",
+                "away_team_id": "NE",
+                "home_score": 10,
+                "away_score": 7,
+            },
+            {
+                "game_id": "w2",
+                "season": 2025,
+                "week": 2,
+                "home_team_id": "SEA",
+                "away_team_id": "ARI",
+                "home_score": 3,
+                "away_score": 17,
+            },
+        ]
+    )
+    out = attach_prior_margins(frame, window=1)
+    week2 = out.loc[out["week"] == 2].iloc[0]
+    assert week2["home_margin_roll_5"] == 3.0
+    assert week2["home_score"] == 3
+    assert week2["away_score"] == 17

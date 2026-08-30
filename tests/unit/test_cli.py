@@ -113,6 +113,16 @@ def test_models_1q_out_of_scope() -> None:
     assert "out of scope" in result.stdout
 
 
+@patch("gbsv_nfl.cli_models.evaluate_baseline")
+def test_models_1h_ml_is_in_scope(mock_evaluate: MagicMock) -> None:
+    mock_evaluate.return_value = {"n": 0, "logloss": None}
+    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "1h_ml"])
+    assert result.exit_code == 0
+    assert "out of scope" not in result.stdout
+    mock_evaluate.assert_called_once()
+    assert mock_evaluate.call_args.args[1] == "1h_ml"
+
+
 def test_models_evaluate_valid() -> None:
     result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
     assert result.exit_code == 0

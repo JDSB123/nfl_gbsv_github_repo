@@ -179,6 +179,37 @@ def ingest_schedule(
     )
 
 
+@ingest.command("pbp")
+def ingest_pbp(
+    season: Annotated[int, typer.Option(min=1999, help="NFL season whose PBP labels to ingest")],
+) -> None:
+    """Extract 1Q/1H scores from nflverse play-by-play. Labels only."""
+    settings = get_settings()
+    from gbsv_nfl.providers.nflverse_pbp import NflversePlayByPlay
+
+    records = NflversePlayByPlay(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(season)
+    complete_1h = sum(
+        record.home_score_1h is not None and record.away_score_1h is not None for record in records
+    )
+    complete_1q = sum(
+        record.home_score_1q is not None and record.away_score_1q is not None for record in records
+    )
+    typer.echo(
+        json.dumps(
+            {
+                "provider": "nflverse_pbp",
+                "season": season,
+                "game_count": len(records),
+                "complete_1q_count": complete_1q,
+                "complete_1h_count": complete_1h,
+                "label_use": "period_markets_only",
+                "feature_use": "forbidden",
+            },
+            indent=2,
+        )
+    )
+
+
 @ingest.command("odds-snapshot")
 def ingest_odds_snapshot(
     season: Annotated[

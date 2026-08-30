@@ -61,9 +61,17 @@ These columns are attached on the modeling dataset from completed nflverse score
 - `home_margin_roll_5` (float, optional): Home team's mean scoring margin over the prior 5 completed games, strictly earlier `(season, week)` only. `None` if fewer than 5 prior games. Never imputed as 0.
 - `away_margin_roll_5` (float, optional): Away team's mean scoring margin over the prior 5 completed games, same rule.
 
+## Period labels (1Q / 1H)
+- `home_score` / `away_score` on a 1H dataset are end-of-Q2 nflverse PBP scores, not schedule final scores.
+- `fg_home_score` / `fg_away_score` preserve the schedule finals for audit only.
+- 1H/1Q cover and total grades use period quotes (`consensus_spread` / `consensus_total` for that segment). Schedule FG lines are not used.
+- Tied 1H/1Q moneylines, pushes, and landing-on-the-total stay unlabeled (`None`), never forced to 0/1.
+- Current-game PBP never enters pre-kickoff features. Period box scores are labels.
+
 ## Invariants (Anti-Leakage)
 1. **No Future Data**: A feature row for a game in week N MUST NOT use any PBP, stats, odds, or weather data from week N or later.
 2. **Rolling Stats Exclusion**: Rolling EPA for week 1 of a season MUST NOT include that week's game.
 3. **Odds Timing**: Market features MUST use only quotes observed before kickoff (`provider_timestamp_utc < scheduled_start_utc`).
 4. **Missing Data**: Null weather, odds, EPA, or rolling-margin cells MUST remain null and NEVER be filled with 0.
 5. **EPA vs margin**: Score-margin rolls are a separate feature family. They must not be labeled as EPA.
+6. **Period vs full game**: Full-game scores MUST NOT fill missing 1Q/1H labels. 1H quotes MUST NOT mix with FG quotes in consensus.

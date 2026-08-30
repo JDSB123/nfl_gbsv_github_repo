@@ -72,11 +72,12 @@ def _latest_ml_prices(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
+    segment: Segment = Segment.FULL_GAME,
 ) -> tuple[dict[str, float], dict[str, float]]:
     home_latest: dict[str, tuple[object, float]] = {}
     away_latest: dict[str, tuple[object, float]] = {}
     for obs in observations:
-        if obs.segment != Segment.FULL_GAME or obs.market != Market.MONEYLINE:
+        if obs.segment != segment or obs.market != Market.MONEYLINE:
             continue
         team = _team_from_side(obs.side)
         if team is None:
@@ -100,8 +101,11 @@ def _get_consensus_ml(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
+    segment: Segment = Segment.FULL_GAME,
 ) -> tuple[float | None, float | None]:
-    home_prices, away_prices = _latest_ml_prices(observations, home_team_id, away_team_id)
+    home_prices, away_prices = _latest_ml_prices(
+        observations, home_team_id, away_team_id, segment=segment
+    )
     valid_books = set(home_prices.keys()) & set(away_prices.keys())
     if not valid_books:
         return None, None
@@ -118,10 +122,11 @@ def _get_consensus_ml(
 def _get_consensus_line(
     observations: Sequence[OddsObservation],
     market: Market,
+    segment: Segment = Segment.FULL_GAME,
 ) -> float | None:
     latest: dict[str, tuple[object, float]] = {}
     for obs in observations:
-        if obs.segment != Segment.FULL_GAME or obs.market != market or obs.line is None:
+        if obs.segment != segment or obs.market != market or obs.line is None:
             continue
         current = latest.get(obs.bookmaker)
         if current is None or obs.provider_timestamp_utc >= current[0]:
@@ -136,6 +141,7 @@ def quote_open_close(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
+    segment: Segment = Segment.FULL_GAME,
 ) -> dict[str, object]:
     """Earliest vs latest quotes on the preferred book. Two timestamps required for CLV."""
     empty: dict[str, object] = {
@@ -164,7 +170,7 @@ def quote_open_close(
             obs
             for obs in book_obs
             if obs.provider_timestamp_utc == stamp
-            and obs.segment == Segment.FULL_GAME
+            and obs.segment == segment
             and obs.market == market
         ]
 
@@ -204,6 +210,7 @@ def build_game_feature_row(
     observations: Sequence[OddsObservation],
     weather_observations: Sequence[WeatherObservation],
     team_stats: Sequence[TeamGameStats],
+    segment: Segment = Segment.FULL_GAME,
 ) -> GameFeatureRow:
     kickoff = record.game.scheduled_start_utc
     if record.game.week is None:
@@ -220,10 +227,11 @@ def build_game_feature_row(
         valid_odds,
         record.game.home_team_id,
         record.game.away_team_id,
+        segment=segment,
     )
 
-    consensus_spread = _get_consensus_line(valid_odds, Market.SPREAD)
-    consensus_total = _get_consensus_line(valid_odds, Market.TOTAL)
+    consensus_spread = _get_consensus_line(valid_odds, Market.SPREAD, segment=segment)
+    consensus_total = _get_consensus_line(valid_odds, Market.TOTAL, segment=segment)
 
     valid_weather = [
         weather
