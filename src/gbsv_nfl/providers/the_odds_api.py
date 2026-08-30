@@ -253,6 +253,86 @@ class TheOddsApi:
         )
         return response
 
+    def fetch_historical_event_odds(
+        self,
+        event_id: str,
+        as_of_utc: datetime,
+        market_keys: tuple[str, ...],
+        *,
+        region: str = HISTORICAL_REGIONS,
+    ) -> ProviderResponse:
+        allowed = {key for keys in DOCUMENTED_MARKET_KEYS.values() for key in keys}
+        if not event_id:
+            raise ValueError("event_id is required")
+        if not market_keys or not set(market_keys) <= allowed:
+            raise ValueError("market keys must be a non-empty subset of documented scope keys")
+        response, _ = self._request(
+            f"historical/sports/{NFL_SPORT_KEY}/events/{event_id}/odds",
+            expect_success=False,
+            persist_success=True,
+            date=iso_z(as_of_utc),
+            regions=region,
+            markets=",".join(market_keys),
+            oddsFormat="decimal",
+            dateFormat="iso",
+        )
+        return response
+
+    def probe_historical_additional_markets(self, as_of_utc: datetime) -> dict[str, Any]:
+        """One historical event, period/team-total keys only. Do not invent availability."""
+        extra = (
+            *(
+                key
+                for segment, keys in DOCUMENTED_MARKET_KEYS.items()
+                if segment != "FG"
+                for key in keys
+            ),
+            "team_totals",
+        )
+        events = self.list_historical_events(as_of_utc)
+        payload = unwrap_historical_payload(events.data)
+        event_id = None
+        if isinstance(payload, list):
+            for event in payload:
+                if isinstance(event, dict) and event.get("id"):
+                    event_id = str(event["id"])
+                    break
+        if not event_id:
+            return {
+                "provider": "the_odds_api",
+                "probe": "historical_additional_markets",
+                "entitlement": "NO_EVENTS",
+                "status_code": events.status_code,
+                "requested_as_of_utc": iso_z(as_of_utc),
+            }
+        odds = self.fetch_historical_event_odds(event_id, as_of_utc, extra, region="us")
+        body = odds.data if isinstance(odds.data, dict) else {}
+        inner = unwrap_historical_payload(body)
+        event = inner if isinstance(inner, dict) else body
+        bookmakers = event.get("bookmakers") if isinstance(event, dict) else []
+        returned: set[str] = set()
+        if isinstance(bookmakers, list):
+            for book in bookmakers:
+                if not isinstance(book, dict):
+                    continue
+                for market in book.get("markets") or []:
+                    if isinstance(market, dict) and isinstance(market.get("key"), str):
+                        returned.add(str(market["key"]))
+        entitled = odds.status_code == 200
+        return {
+            "provider": "the_odds_api",
+            "probe": "historical_additional_markets",
+            "event_id": event_id,
+            "requested_as_of_utc": iso_z(as_of_utc),
+            "requested_markets": list(extra),
+            "regions": "us",
+            "status_code": odds.status_code,
+            "entitlement": "ENTITLED" if entitled else "NOT_ENTITLED",
+            "returned_market_keys": sorted(returned),
+            "returned_count": len(returned),
+            "quota_headers_present": sorted(odds.quota),
+        }
+
     def fetch_historical_featured_odds(
         self,
         as_of_utc: datetime,

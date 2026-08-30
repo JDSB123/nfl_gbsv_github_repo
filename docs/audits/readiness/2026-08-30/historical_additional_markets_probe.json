@@ -1,0 +1,37 @@
+{
+  "provider": "the_odds_api",
+  "probe": "historical_additional_markets",
+  "event_id": "f0bdd27bbed46dfc3d0657500c95a96c",
+  "requested_as_of_utc": "2025-12-07T17:00:00Z",
+  "requested_markets": [
+    "spreads_q1",
+    "totals_q1",
+    "h2h_q1",
+    "team_totals_q1",
+    "spreads_h1",
+    "totals_h1",
+    "h2h_h1",
+    "team_totals_h1",
+    "team_totals"
+  ],
+  "regions": "us",
+  "status_code": 200,
+  "entitlement": "ENTITLED",
+  "returned_market_keys": [
+    "h2h_h1",
+    "h2h_q1",
+    "spreads_h1",
+    "spreads_q1",
+    "team_totals",
+    "team_totals_h1",
+    "team_totals_q1",
+    "totals_h1",
+    "totals_q1"
+  ],
+  "returned_count": 9,
+  "quota_headers_present": [
+    "x-requests-last",
+    "x-requests-remaining",
+    "x-requests-used"
+  ]
+}

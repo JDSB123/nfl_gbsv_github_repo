@@ -232,8 +232,8 @@ def build_game_feature_row(
         and weather.observed_at_utc < kickoff
     ]
     valid_weather.sort(key=lambda item: item.observed_at_utc, reverse=True)
-    temp = valid_weather[0].temp if valid_weather else None
-    wind = valid_weather[0].wind if valid_weather else None
+    temp = valid_weather[0].temp if valid_weather else record.temp
+    wind = valid_weather[0].wind if valid_weather else record.wind
 
     return GameFeatureRow(
         game_id=record.game.game_id,

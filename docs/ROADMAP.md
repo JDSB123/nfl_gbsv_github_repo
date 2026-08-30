@@ -54,12 +54,9 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. Do **not** stake. Blend beats market logloss (0.623 vs 0.636) but valid CLV beat-close is still **0.489**.
-2. Next: injuries / travel / weather as context-only features. Must keep blend logloss ≤ 0.623 and push CLV beat-close above 0.50.
-3. Historical additional-markets probe (period/team totals) only if the event-odds historical route is entitled.
-4. Book-complete 15-cell series before any staking policy.
-5. Canonical venue coordinates/timezones from a separately verified source; nflverse does not supply those fields.
-6. Context vs combined vs market-implied evaluation is in the model; do not treat n=108 quote-combined hit rates as edge.
+1. **v1 locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
+2. Period-market historical **event** odds are entitled (9/9 keys on one 2025-12-07 event). A full 1Q/1H series is a separate ingest, not a staking go.
+3. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context until they beat this split without shrinking n.
 
 ## Cloud and source gates
 

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -98,3 +99,31 @@ def test_live_book_probe_requests_us_and_eu_and_classifies_pinnacle(tmp_path: Pa
     assert payload["pinnacle_present"] is True
     assert payload["sharp_present"] is True
     assert payload["book_count"] == 2
+
+
+@respx.mock
+def test_historical_additional_markets_probe_records_returned_keys(tmp_path: Path) -> None:
+    as_of = "2025-12-07T17:00:00Z"
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
+        return_value=httpx.Response(
+            200,
+            json={"timestamp": as_of, "data": [{"id": "hist-evt"}]},
+        )
+    )
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/hist-evt/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": as_of,
+                "data": {
+                    "id": "hist-evt",
+                    "bookmakers": [{"key": "pinnacle", "markets": [{"key": "h2h_q1"}]}],
+                },
+            },
+        )
+    )
+    adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
+    payload = adapter.probe_historical_additional_markets(datetime(2025, 12, 7, 17, tzinfo=UTC))
+    assert payload["entitlement"] == "ENTITLED"
+    assert payload["returned_market_keys"] == ["h2h_q1"]
+    assert "h2h" not in payload["requested_markets"]

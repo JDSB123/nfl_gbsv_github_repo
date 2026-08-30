@@ -10,12 +10,14 @@ from gbsv_nfl.models.baseline import build_dataset, train_baseline, walk_forward
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
+@patch("gbsv_nfl.models.baseline.NflverseInjuries")
 @patch("gbsv_nfl.models.baseline.NflverseTeamWeekStats")
 @patch("gbsv_nfl.models.baseline.NflverseSchedules")
 def test_build_dataset(
-    mock_nflverse: MagicMock, mock_stats: MagicMock, tmp_path: Path
+    mock_nflverse: MagicMock, mock_stats: MagicMock, mock_injuries: MagicMock, tmp_path: Path
 ) -> None:
     mock_stats.return_value.fetch.return_value = ()
+    mock_injuries.return_value.fetch.return_value = ()
     mock_ingestion = MagicMock()
 
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)

@@ -12,6 +12,7 @@ from sklearn.linear_model import LogisticRegression  # type: ignore
 from sklearn.pipeline import Pipeline  # type: ignore
 from sklearn.preprocessing import StandardScaler  # type: ignore
 
+from gbsv_nfl.canonical.venues import resolve_venue
 from gbsv_nfl.features.builder import build_game_feature_row, quote_open_close
 from gbsv_nfl.features.schedule_strength import (
     DIFF_FEATURE_COLS,
@@ -20,7 +21,9 @@ from gbsv_nfl.features.schedule_strength import (
     attach_prior_margins,
     expected_calibration_error,
 )
+from gbsv_nfl.features.situation import SITUATION_FEATURE_COLS, attach_situation
 from gbsv_nfl.providers.nflverse import NflverseSchedules
+from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -59,12 +62,18 @@ def build_dataset(
     rows = []
     start_season = min_season - 1
     team_stats: list[Any] = []
+    injury_rows: list[Any] = []
     stats_adapter = NflverseTeamWeekStats(raw_store)
+    injury_adapter = NflverseInjuries(raw_store)
     for season in range(start_season, max_season + 1):
         try:
             team_stats.extend(stats_adapter.fetch(season))
         except Exception as error:
             logger.warning("Could not load team-week stats %s: %s", season, error)
+        try:
+            injury_rows.extend(injury_adapter.fetch(season))
+        except Exception as error:
+            logger.warning("Could not load injuries %s: %s", season, error)
 
     for season in range(start_season, max_season + 1):
         try:
@@ -103,7 +112,12 @@ def build_dataset(
                     "over": over,
                     "has_direct_quotes": features.consensus_home_ml is not None,
                     "in_evaluation_window": record.game.season >= min_season,
+                    "is_neutral_site": record.is_neutral_site,
                 }
+                venue = resolve_venue(record.venue_observation.source_venue_id)
+                row_dict["latitude"] = venue.latitude
+                row_dict["longitude"] = venue.longitude
+                row_dict["timezone"] = venue.timezone
                 valid_odds = [
                     observation
                     for observation in by_game.get(record.game.game_id, [])
@@ -120,7 +134,10 @@ def build_dataset(
         except Exception as error:
             logger.warning("Could not load season %s: %s", season, error)
 
-    return attach_context_diffs(attach_prior_margins(pd.DataFrame(rows)))
+    return attach_situation(
+        attach_context_diffs(attach_prior_margins(pd.DataFrame(rows))),
+        tuple(injury_rows),
+    )
 
 
 def _count_complete_rows(frame: pd.DataFrame, columns: list[str]) -> int:
@@ -135,14 +152,19 @@ def _feature_plan(frame: pd.DataFrame, family: str) -> tuple[list[str], str]:
         context_cols = CONTEXT_FEATURE_COLS + list(MARGIN_FEATURE_COLS)
     if _count_complete_rows(frame, EPA_FEATURE_COLS) >= MARGIN_ROW_THRESHOLD:
         context_cols = context_cols + EPA_FEATURE_COLS
-    for column in DIFF_FEATURE_COLS:
+    for column in (*DIFF_FEATURE_COLS, *SITUATION_FEATURE_COLS):
         if (
             column not in context_cols
             and _count_complete_rows(frame, [column]) >= MARGIN_ROW_THRESHOLD
         ):
             context_cols.append(column)
     quote_ok = _count_complete_rows(frame, QUOTE_FEATURE_COLS) >= QUOTE_ROW_THRESHOLD
-    enriched_cols = (*MARGIN_FEATURE_COLS, *EPA_FEATURE_COLS, *DIFF_FEATURE_COLS)
+    enriched_cols = (
+        *MARGIN_FEATURE_COLS,
+        *EPA_FEATURE_COLS,
+        *DIFF_FEATURE_COLS,
+        *SITUATION_FEATURE_COLS,
+    )
     context_enriched = any(column in context_cols for column in enriched_cols)
 
     if family == "context":

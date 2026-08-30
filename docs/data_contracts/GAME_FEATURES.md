@@ -47,6 +47,9 @@ EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is oppo
 - `epa_net_diff_5` (float, optional): `(home_off_5 - home_def_5) - (away_off_5 - away_def_5)`. Null if either side is null.
 - `cpoe_diff_5` (float, optional): home minus away CPOE roll 5.
 - `margin_diff_5` (float, optional): home minus away prior-5 scoring margin.
+- `outdoor` (0/1, optional): 1 if nflverse/game roof is outdoors/open, 0 if dome/closed/retractable.
+- `is_neutral_site` (0/1): from nflverse location.
+- Sparse (computed, not in the default fitted context): `away_travel_miles`, `home_travel_miles`, `away_tz_shift_hours`, prior-week skill/QB Out counts, nflverse `temp`/`wind`. Nulls are kept.
 
 ### Weather Features
 - `temp` (float, optional): Observed temperature, strictly pre-kickoff.

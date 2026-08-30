@@ -57,6 +57,9 @@ def probe_provider(
     books: Annotated[
         bool, typer.Option(help="Probe live us,eu bookmakers on one upcoming event")
     ] = False,
+    historical_additional: Annotated[
+        bool, typer.Option(help="Probe historical period/team-total event odds once")
+    ] = False,
 ) -> None:
     settings = get_settings()
     if provider == "the_odds_api":
@@ -73,6 +76,15 @@ def probe_provider(
                 else datetime(2025, 12, 7, 17, 0, tzinfo=UTC)
             )
             payload = adapter.probe_historical_entitlement(snapshot)
+            typer.echo(json.dumps(payload, indent=2))
+            return
+        if historical_additional:
+            snapshot = (
+                datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+                if as_of
+                else datetime(2025, 12, 7, 17, 0, tzinfo=UTC)
+            )
+            payload = adapter.probe_historical_additional_markets(snapshot)
             typer.echo(json.dumps(payload, indent=2))
             return
         if books:

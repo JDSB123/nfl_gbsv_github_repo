@@ -119,6 +119,8 @@ class NflverseScheduleRecord:
     source_row_sha256: str
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...]
+    temp: float | None = None
+    wind: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +324,8 @@ def _normalize_row(
         away_moneyline=_parse_int_optional(row, "away_moneyline"),
         spread_line=_parse_float_optional(row, "spread_line"),
         total_line=_parse_float_optional(row, "total_line"),
+        temp=_parse_float_optional(row, "temp"),
+        wind=_parse_float_optional(row, "wind"),
         source_row_sha256=hashlib.sha256(serialized_row).hexdigest(),
         raw_payload_ref=artifact.csv_ref.relative_path,
         source_quality_flags=(
