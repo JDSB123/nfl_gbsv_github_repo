@@ -21,7 +21,8 @@ The official documentation confirms accepted API routes and market-key vocabular
 | Scores | `GET /v4/sports/americanfootball_nfl/scores` | Official route; subscription response not probed |
 | Historical featured odds | `GET /v4/historical/sports/americanfootball_nfl/odds` | Paid; **ENTITLED**; five FG featured snapshots ingested 2025-09-07 through 2026-01-04 (`h2h`,`spreads`,`totals` only) |
 | Historical events | `GET /v4/historical/sports/americanfootball_nfl/events` | Paid; **ENTITLED**; HTTP 200; 29 events at 2025-12-07T17:00:00Z |
-| Historical event odds | `GET /v4/historical/sports/americanfootball_nfl/events/{eventId}/odds` | Paid; additional markets documented after 2023-05-03; this subscription **not yet probed** for period/team totals |
+| Historical event odds | `GET /v4/historical/sports/americanfootball_nfl/events/{eventId}/odds` | Paid; **ENTITLED**; 1Q/1H/team_totals returned 2025-12-07 |
+| Historical sport odds additional | `GET /v4/historical/sports/americanfootball_nfl/odds` with period keys | Paid; **ENTITLED**; 10 Sunday+Thursday stamps ingested `us` then `us,eu` |
 
 ## Immutable 15-cell mapping
 
@@ -79,6 +80,6 @@ Authenticated progress and remaining work:
 3. Complete: current-event `/odds` with documented scope keys for NE @ SEA on 2026-08-30.
 4. Complete: historical `/events` entitlement probe HTTP 200.
 5. Complete: historical featured `/odds` for five Sunday snapshots (`h2h`,`spreads`,`totals`).
-6. Remaining: historical event-odds for period/team totals, only if entitled.
+6. Remaining: period **scores** (PBP) before any 1Q/1H model. Quotes are in silver.
 7. Remaining: book-complete 15-cell series (currently max 13 at book level).
 8. Record only quota-header names/presence in normal console output; persist permitted metadata without exposing the API key.

@@ -54,9 +54,9 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. **v1 locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
-2. Period-market historical **event** odds are entitled (9/9 keys on one 2025-12-07 event). A full 1Q/1H series is a separate ingest, not a staking go.
-3. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context until they beat this split without shrinking n.
+1. **v1 FG locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
+2. Period-market historical series is **in silver**: 1Q/1H quotes on 91 games, Pinnacle 1H/1Q = 606 each. **No 1H/1Q model** until period scores exist.
+3. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context.
 
 ## Cloud and source gates
 

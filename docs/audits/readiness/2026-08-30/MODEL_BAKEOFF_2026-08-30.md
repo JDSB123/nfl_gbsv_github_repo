@@ -25,7 +25,7 @@ Close-time skill ≠ betting CLV. Production decision remains PASS.
 
 ## Historical additional markets
 
-One event at 2025-12-07T17:00Z, `us` only: HTTP **200 ENTITLED**. Returned all 9 requested keys: 1Q/1H spreads, totals, h2h, team totals, plus FG team_totals. Featured sport-level snapshots remain h2h/spreads/totals. Period cells are **not** in the walk-forward series yet.
+One event at 2025-12-07T17:00Z, then a 10-stamp sport-level series (`us` then `us,eu`): **14,644 + 2,728** period observations inserted. Silver now has 1Q/1H quotes on **91 games**, including Pinnacle. 1Q/1H **models** still need period scores (nflverse PBP). Do not train 1H on FG scores.
 
 ## v1 lock
 

@@ -1,0 +1,13 @@
+{
+  "probe": "historical_period_series",
+  "regions": ["us", "us,eu"],
+  "snapshots": 10,
+  "us_inserted": 14644,
+  "eu_inserted_after_us": 2728,
+  "silver_total_observations": 53574,
+  "games_with_1h": 91,
+  "games_with_1q": 91,
+  "pinnacle_1h": 606,
+  "pinnacle_1q": 606,
+  "note": "Period quotes exist. 1H/1Q models still need period scores from PBP. Do not stake."
+}

@@ -11,6 +11,7 @@ from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.providers.normalization import normalize_event_odds
 from gbsv_nfl.providers.the_odds_api import (
+    ADDITIONAL_MARKET_KEYS,
     FEATURED_MARKET_KEYS,
     TheOddsApi,
     unwrap_historical_payload,
@@ -145,3 +146,192 @@ def remaining_quota(quota: dict[str, str]) -> int | None:
 
 def quote_dates(as_of_utc: datetime) -> date:
     return as_of_utc.astimezone(UTC).date()
+
+
+def _payload_market_keys(events: list[Any]) -> set[str]:
+    keys: set[str] = set()
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        for book in event.get("bookmakers") or []:
+            if not isinstance(book, dict):
+                continue
+            for market in book.get("markets") or []:
+                if isinstance(market, dict) and isinstance(market.get("key"), str):
+                    keys.add(str(market["key"]))
+    return keys
+
+
+def ingest_historical_period_snapshot(
+    adapter: TheOddsApi,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStore,
+    as_of_utc: datetime,
+    *,
+    markets: tuple[str, ...] = ADDITIONAL_MARKET_KEYS,
+    ingested_at_utc: datetime | None = None,
+    region: str = "us",
+) -> HistoricalOddsIngestion:
+    """Period/team-total historical quotes. Sport-level first; event-level if needed."""
+    now = (ingested_at_utc or datetime.now(UTC)).astimezone(UTC)
+    sport = adapter.fetch_historical_odds(as_of_utc, markets=markets, region=region)
+    events = unwrap_historical_payload(sport.data)
+    sport_list = events if isinstance(events, list) else []
+    returned = _payload_market_keys(sport_list)
+    additional_hit = bool(returned & set(markets))
+    if sport.status_code == 200 and additional_hit and sport.raw_payload_ref is not None:
+        return _ingest_event_list(
+            sport_list,
+            snapshot_timestamp=(
+                sport.data.get("timestamp") if isinstance(sport.data, dict) else None
+            ),
+            raw_payload_ref=sport.raw_payload_ref,
+            schedule_records=schedule_records,
+            observation_store=observation_store,
+            as_of_utc=as_of_utc,
+            markets=markets,
+            now=now,
+            quota_names=tuple(sorted(sport.quota)),
+            region=region,
+        )
+    return _ingest_period_event_level(
+        adapter,
+        schedule_records,
+        observation_store,
+        as_of_utc,
+        markets=markets,
+        now=now,
+        region=region,
+    )
+
+
+def _ingest_event_list(
+    events: list[Any],
+    *,
+    snapshot_timestamp: object,
+    raw_payload_ref: str,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStore,
+    as_of_utc: datetime,
+    markets: tuple[str, ...],
+    now: datetime,
+    quota_names: tuple[str, ...],
+    region: str,
+) -> HistoricalOddsIngestion:
+    observations: list[OddsObservation] = []
+    unmatched: list[str] = []
+    matched = 0
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        record = _try_match_event(event, schedule_records)
+        event_id = str(event.get("id") or "")
+        if record is None:
+            if event_id:
+                unmatched.append(event_id)
+            continue
+        matched += 1
+        observations.extend(
+            normalize_event_odds(
+                event,
+                game_id=record.game.game_id,
+                raw_payload_ref=raw_payload_ref,
+                ingested_at_utc=now,
+            )
+        )
+    write_result = observation_store.persist(observations)
+    return HistoricalOddsIngestion(
+        as_of_utc=as_of_utc.astimezone(UTC),
+        snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
+        requested_markets=markets,
+        event_count=len(events),
+        matched_count=matched,
+        unmatched_count=len(unmatched),
+        observed_count=len(observations),
+        write_result=write_result,
+        unmatched_event_ids=tuple(unmatched),
+        quota_header_names=quota_names,
+        regions=region,
+    )
+
+
+def _ingest_period_event_level(
+    adapter: TheOddsApi,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStore,
+    as_of_utc: datetime,
+    *,
+    markets: tuple[str, ...],
+    now: datetime,
+    region: str,
+) -> HistoricalOddsIngestion:
+    listed = adapter.list_historical_events(as_of_utc)
+    payload = unwrap_historical_payload(listed.data)
+    event_ids = [
+        str(event["id"])
+        for event in payload
+        if isinstance(event, dict) and event.get("id")
+    ] if isinstance(payload, list) else []
+    observations: list[OddsObservation] = []
+    unmatched: list[str] = []
+    matched = 0
+    last_quota: dict[str, str] = listed.quota
+    snapshot_timestamp = listed.data.get("timestamp") if isinstance(listed.data, dict) else None
+    for event_id in event_ids:
+        odds = adapter.fetch_historical_event_odds(event_id, as_of_utc, markets, region=region)
+        last_quota = odds.quota
+        if odds.status_code != 200 or odds.raw_payload_ref is None:
+            unmatched.append(event_id)
+            continue
+        inner = unwrap_historical_payload(odds.data)
+        event = inner if isinstance(inner, dict) else None
+        if not isinstance(event, dict):
+            unmatched.append(event_id)
+            continue
+        record = _try_match_event(event, schedule_records)
+        if record is None:
+            unmatched.append(event_id)
+            continue
+        matched += 1
+        observations.extend(
+            normalize_event_odds(
+                event,
+                game_id=record.game.game_id,
+                raw_payload_ref=odds.raw_payload_ref,
+                ingested_at_utc=now,
+            )
+        )
+    write_result = observation_store.persist(observations)
+    return HistoricalOddsIngestion(
+        as_of_utc=as_of_utc.astimezone(UTC),
+        snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
+        requested_markets=markets,
+        event_count=len(event_ids),
+        matched_count=matched,
+        unmatched_count=len(unmatched),
+        observed_count=len(observations),
+        write_result=write_result,
+        unmatched_event_ids=tuple(unmatched),
+        quota_header_names=tuple(sorted(last_quota)),
+        regions=region,
+    )
+
+
+def ingest_historical_period_series(
+    adapter: TheOddsApi,
+    schedules: dict[int, tuple[NflverseScheduleRecord, ...]],
+    observation_store: ObservationStore,
+    as_of_times: tuple[datetime, ...],
+    *,
+    region: str = "us",
+) -> list[HistoricalOddsIngestion]:
+    results: list[HistoricalOddsIngestion] = []
+    for as_of in as_of_times:
+        season = as_of.year if as_of.month >= 8 else as_of.year - 1
+        records = schedules.get(season, ())
+        results.append(
+            ingest_historical_period_snapshot(
+                adapter, records, observation_store, as_of, region=region
+            )
+        )
+    return results

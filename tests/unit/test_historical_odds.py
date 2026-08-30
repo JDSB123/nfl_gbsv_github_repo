@@ -10,6 +10,7 @@ from gbsv_nfl.domain.models import CanonicalGame, GameStatus
 from gbsv_nfl.ingestion.odds_historical import (
     default_historical_as_of_times,
     ingest_historical_featured_snapshot,
+    ingest_historical_period_snapshot,
     remaining_quota,
 )
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
@@ -111,6 +112,101 @@ def test_historical_featured_ingest_matches_canonical_game(tmp_path: Path) -> No
     assert result.observed_count == 2
     assert result.write_result.inserted_count == 2
 
+
+@respx.mock
+def test_period_ingest_uses_sport_level_when_additional_keys_return(tmp_path: Path) -> None:
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2025-12-07T17:00:00Z",
+                "data": [
+                    {
+                        "id": "event-1",
+                        "home_team": "Seattle Seahawks",
+                        "away_team": "New England Patriots",
+                        "commence_time": "2026-09-10T00:20:00Z",
+                        "bookmakers": [
+                            {
+                                "key": "pinnacle",
+                                "last_update": "2025-12-07T16:55:00Z",
+                                "markets": [
+                                    {
+                                        "key": "h2h_h1",
+                                        "last_update": "2025-12-07T16:55:00Z",
+                                        "outcomes": [
+                                            {"name": "Seattle Seahawks", "price": 1.8},
+                                            {"name": "New England Patriots", "price": 2.1},
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+    result = ingest_historical_period_snapshot(
+        TheOddsApi("test-only-key", RawObjectStore(tmp_path)),
+        (_schedule_record(),),
+        ObservationStore(tmp_path),
+        datetime(2025, 12, 7, 17, tzinfo=UTC),
+    )
+    assert result.matched_count == 1
+    assert result.observed_count == 2
+    assert result.write_result.inserted_count == 2
+
+
+@respx.mock
+def test_period_ingest_falls_back_to_event_odds_when_sport_level_empty(tmp_path: Path) -> None:
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/odds").mock(
+        return_value=httpx.Response(422, json={"message": "additional markets event only"})
+    )
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
+        return_value=httpx.Response(
+            200,
+            json={"timestamp": "2025-12-07T17:00:00Z", "data": [{"id": "event-1"}]},
+        )
+    )
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/event-1/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2025-12-07T17:00:00Z",
+                "data": {
+                    "id": "event-1",
+                    "home_team": "Seattle Seahawks",
+                    "away_team": "New England Patriots",
+                    "commence_time": "2026-09-10T00:20:00Z",
+                    "bookmakers": [
+                        {
+                            "key": "pinnacle",
+                            "last_update": "2025-12-07T16:55:00Z",
+                            "markets": [
+                                {
+                                    "key": "totals_q1",
+                                    "last_update": "2025-12-07T16:55:00Z",
+                                    "outcomes": [
+                                        {"name": "Over", "price": 1.9, "point": 6.5},
+                                        {"name": "Under", "price": 1.9, "point": 6.5},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        )
+    )
+    result = ingest_historical_period_snapshot(
+        TheOddsApi("test-only-key", RawObjectStore(tmp_path)),
+        (_schedule_record(),),
+        ObservationStore(tmp_path),
+        datetime(2025, 12, 7, 17, tzinfo=UTC),
+    )
+    assert result.matched_count == 1
+    assert result.observed_count == 2
 
 def test_quota_and_default_snapshot_helpers() -> None:
     assert remaining_quota({"x-requests-remaining": "42"}) == 42

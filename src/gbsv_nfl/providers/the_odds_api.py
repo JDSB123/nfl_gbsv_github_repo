@@ -18,6 +18,17 @@ BASE_URL = "https://api.the-odds-api.com/v4"
 NFL_SPORT_KEY = "americanfootball_nfl"
 QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
 FEATURED_MARKET_KEYS: tuple[str, ...] = ("h2h", "spreads", "totals")
+ADDITIONAL_MARKET_KEYS: tuple[str, ...] = (
+    "spreads_q1",
+    "totals_q1",
+    "h2h_q1",
+    "team_totals_q1",
+    "spreads_h1",
+    "totals_h1",
+    "h2h_h1",
+    "team_totals_h1",
+    "team_totals",
+)
 
 # These names are documented by the official market catalog. Actual NFL/book
 # availability must come from the event-markets endpoint and odds responses.
@@ -280,15 +291,7 @@ class TheOddsApi:
 
     def probe_historical_additional_markets(self, as_of_utc: datetime) -> dict[str, Any]:
         """One historical event, period/team-total keys only. Do not invent availability."""
-        extra = (
-            *(
-                key
-                for segment, keys in DOCUMENTED_MARKET_KEYS.items()
-                if segment != "FG"
-                for key in keys
-            ),
-            "team_totals",
-        )
+        extra = ADDITIONAL_MARKET_KEYS
         events = self.list_historical_events(as_of_utc)
         payload = unwrap_historical_payload(events.data)
         event_id = None
@@ -345,6 +348,29 @@ class TheOddsApi:
             raise ValueError("market keys must be a non-empty subset of documented scope keys")
         response, _ = self._get(
             f"historical/sports/{NFL_SPORT_KEY}/odds",
+            date=iso_z(as_of_utc),
+            regions=region,
+            markets=",".join(markets),
+            oddsFormat="decimal",
+            dateFormat="iso",
+        )
+        return response
+
+    def fetch_historical_odds(
+        self,
+        as_of_utc: datetime,
+        *,
+        region: str = "us",
+        markets: tuple[str, ...] = ADDITIONAL_MARKET_KEYS,
+    ) -> ProviderResponse:
+        """Sport-level historical odds. Does not raise on 4xx; persist 200 only."""
+        allowed = {key for keys in DOCUMENTED_MARKET_KEYS.values() for key in keys}
+        if not markets or not set(markets) <= allowed:
+            raise ValueError("market keys must be a non-empty subset of documented scope keys")
+        response, _ = self._request(
+            f"historical/sports/{NFL_SPORT_KEY}/odds",
+            expect_success=False,
+            persist_success=True,
             date=iso_z(as_of_utc),
             regions=region,
             markets=",".join(markets),

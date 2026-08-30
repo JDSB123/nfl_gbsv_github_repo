@@ -266,6 +266,55 @@ def ingest_odds_historical(
     )
 
 
+@ingest.command("odds-historical-period")
+def ingest_odds_historical_period(
+    regions: Annotated[str, typer.Option(help="Odds API regions, us only by default")] = "us",
+) -> None:
+    """Ingest 1Q/1H/team-total historical quotes for the locked Sunday+Thursday stamps."""
+    settings = get_settings()
+    if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
+        typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
+        raise typer.Exit(2)
+    from gbsv_nfl.ingestion.odds_historical import (
+        default_historical_as_of_times,
+        default_historical_open_as_of_times,
+        ingest_historical_period_series,
+    )
+
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+    adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
+    as_of_times = default_historical_open_as_of_times() + default_historical_as_of_times()
+    seasons = sorted({stamp.year if stamp.month >= 8 else stamp.year - 1 for stamp in as_of_times})
+    schedules = {season: NflverseSchedules(raw_store).fetch(season).records for season in seasons}
+    results = ingest_historical_period_series(
+        adapter,
+        schedules,
+        ObservationStore(settings.gbsv_nfl_data_dir),
+        as_of_times,
+        region=regions,
+    )
+    typer.echo(
+        json.dumps(
+            [
+                {
+                    "as_of_utc": item.as_of_utc.isoformat(),
+                    "snapshot_timestamp": item.snapshot_timestamp,
+                    "requested_markets": list(item.requested_markets),
+                    "regions": item.regions,
+                    "event_count": item.event_count,
+                    "matched_count": item.matched_count,
+                    "unmatched_count": item.unmatched_count,
+                    "observed_count": item.observed_count,
+                    "inserted_count": item.write_result.inserted_count,
+                    "duplicate_count": item.write_result.duplicate_count,
+                }
+                for item in results
+            ],
+            indent=2,
+        )
+    )
+
+
 @reports.command("coverage")
 def coverage_report(
     provider_timestamp_date: Annotated[
