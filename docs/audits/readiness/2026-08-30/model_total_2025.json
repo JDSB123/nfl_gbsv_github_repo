@@ -1,0 +1,10 @@
+{
+  "n": 108,
+  "logloss": 1.077938365123399,
+  "brier": 0.2794674459209974,
+  "clv_mean": null,
+  "clv_median": null,
+  "hit_rate": 0.5555555555555556,
+  "calibration_error": null,
+  "model_quality": "walk_forward_logistic_fg_baseline"
+}

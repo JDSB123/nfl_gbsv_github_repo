@@ -17,6 +17,7 @@ For a given evaluation season (e.g., `predictions_2025.parquet`), the schema is:
 - `close_line` (float): The true closing line used to compute CLV.
 - `clv` (float | null): Closing Line Value vs `close_line`. Measured in cents for moneyline, points for spread/total. Returns `null` if insufficient pre-close data exists.
 - `clv_unavailable_reason` (string, optional): Justification provided if `clv` is `null` (e.g., "no pre-close quotes; schedule close only").
+- `model_quality` (string): `walk_forward_logistic_fg_baseline` when ≥40 quote-complete rows exist; otherwise `walk_forward_logistic_stub`.
 - `fold_id` (string): Fold identifier indicating the walk-forward split (e.g., `2025_W4`).
 
 ## Metrics (`metrics.json`)
@@ -28,3 +29,4 @@ For a given evaluation season (e.g., `metrics_2025.json`), the schema is:
 - `clv_median` (float | null): Median CLV. Null if CLV couldn't be computed.
 - `hit_rate` (float): Accuracy (percentage of outcomes where `p_calibrated > 0.5` matches the actual outcome).
 - `calibration_error` (float): Calibration error metric.
+- `model_quality` (string): Same marker as predictions.

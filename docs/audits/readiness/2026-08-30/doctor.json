@@ -1,0 +1,9 @@
+{
+  "environment": "dev",
+  "data_dir": "data",
+  "expected_cells_per_game": 15,
+  "providers": {
+    "the_odds_api": "configured",
+    "virtual_crossing": "configured"
+  }
+}

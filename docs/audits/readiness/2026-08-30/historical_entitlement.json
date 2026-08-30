@@ -1,0 +1,21 @@
+{
+  "provider": "the_odds_api",
+  "probe": "historical_events",
+  "requested_path": "historical/sports/americanfootball_nfl/events",
+  "requested_as_of_utc": "2025-12-07T17:00:00Z",
+  "status_code": 200,
+  "entitlement": "ENTITLED",
+  "event_count": 29,
+  "quota_headers_present": [
+    "x-requests-last",
+    "x-requests-remaining",
+    "x-requests-used"
+  ],
+  "quota": {
+    "x-requests-remaining": "24078537",
+    "x-requests-used": "921463",
+    "x-requests-last": "1"
+  },
+  "raw_payload_ref": "raw/provider=the_odds_api/date=2026-08-30/sha256=fb483529cee21248dc81e45dc3fe8be1f0e66423cac53624f31405c7051156bd.json.gz",
+  "snapshot_timestamp": "2025-12-07T16:55:37Z"
+}

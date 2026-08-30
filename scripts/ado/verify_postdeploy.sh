@@ -6,6 +6,18 @@ if [[ -z "${AZURE_RESOURCE_GROUP:-}" ]]; then
   exit 1
 fi
 
+trim() {
+  # Azure CLI TSV can include CR or the literal string "None"/"null".
+  local value="${1:-}"
+  value="${value//$'\r'/}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "$value" == "None" || "$value" == "null" ]]; then
+    value=""
+  fi
+  printf '%s' "$value"
+}
+
 resolve_function_app_name() {
   if [[ -n "${AZURE_FUNCTION_NAME:-}" ]]; then
     echo "$AZURE_FUNCTION_NAME"
@@ -29,17 +41,34 @@ resolve_function_app_name() {
   return 1
 }
 
-function_app_name="$(resolve_function_app_name)"
+resolve_default_host_name() {
+  local function_app_name="$1"
+  local host=""
 
-default_host_name="$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "defaultHostName" -o tsv)"
+  host="$(trim "$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "defaultHostName" -o tsv 2>/dev/null || true)")"
+  if [[ -z "$host" ]]; then
+    host="$(trim "$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "properties.defaultHostName" -o tsv 2>/dev/null || true)")"
+  fi
+  if [[ -z "$host" ]]; then
+    # Flex Consumption + some WIF identities return an empty defaultHostName even
+    # when the app exists. The Azure default hostname is deterministic.
+    host="${function_app_name}.azurewebsites.net"
+    echo "WARN: ARM defaultHostName empty for $function_app_name; using $host" >&2
+  fi
+  echo "$host"
+}
+
+function_app_name="$(resolve_function_app_name)"
+default_host_name="$(resolve_default_host_name "$function_app_name")"
+
 if [[ -z "$default_host_name" ]]; then
   echo "Unable to resolve default hostname for Function App $function_app_name." >&2
   exit 1
 fi
 
-function_key="$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "functionKeys.default" -o tsv)"
+function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "functionKeys.default" -o tsv 2>/dev/null || true)")"
 if [[ -z "$function_key" ]]; then
-  function_key="$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "masterKey" -o tsv)"
+  function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "masterKey" -o tsv 2>/dev/null || true)")"
 fi
 
 if [[ -z "$function_key" ]]; then

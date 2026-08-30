@@ -2,6 +2,10 @@
 
 Read `START_HERE.md` first. Its requirements are authoritative.
 
+## Source of truth
+Azure DevOps Git only: `https://dev.azure.com/greenbiercapital/gbsv-dashboard/_git/nfl_gbsv_AZDO`.
+There is no GitHub repository for this product. Do not create a GitHub remote, Actions workflow, or mirror.
+
 ## Scope invariant
 NFL only unless explicitly expanded.
 
@@ -28,6 +32,7 @@ Exactly **15 segment-market cells per game**.
 - No treating derived team totals as sportsbook quotes.
 - No random final train/test split.
 - No cloud deletion or shared-infrastructure mutation without explicit authorization.
+- No mixing with `mlb-gbsv-v1`, `gbsv-dashboard`, or NBA Azure resources.
 - No unsupported claims that a feed, market, model, or deployment works without executable evidence.
 
 ## Work style

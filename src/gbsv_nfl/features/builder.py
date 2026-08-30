@@ -1,6 +1,7 @@
 import statistics
 from collections.abc import Sequence
 
+from gbsv_nfl.canonical.teams import NflTeam, resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
 from gbsv_nfl.features.models import GameFeatureRow, TeamGameStats
@@ -31,19 +32,33 @@ def compute_rolling_epa(
     return sum(values) / len(values)
 
 
+def _team_from_side(side: str) -> NflTeam | None:
+    candidates = [part for part in side.split(":") if part]
+    for candidate in (side, *candidates):
+        try:
+            return resolve_team(candidate)
+        except ValueError:
+            continue
+    return None
+
+
 def _get_consensus_ml(
     observations: Sequence[OddsObservation],
-    home_team_name: str,
-    away_team_name: str,
+    home_team_id: str,
+    away_team_id: str,
 ) -> tuple[float | None, float | None]:
-    home_prices = {}
-    away_prices = {}
+    home_prices: dict[str, float] = {}
+    away_prices: dict[str, float] = {}
     for obs in observations:
-        if obs.segment == Segment.FULL_GAME and obs.market == Market.MONEYLINE:
-            if obs.side == home_team_name:
-                home_prices[obs.bookmaker] = obs.decimal_price
-            elif obs.side == away_team_name:
-                away_prices[obs.bookmaker] = obs.decimal_price
+        if obs.segment != Segment.FULL_GAME or obs.market != Market.MONEYLINE:
+            continue
+        team = _team_from_side(obs.side)
+        if team is None:
+            continue
+        if team.team_id == home_team_id:
+            home_prices[obs.bookmaker] = obs.decimal_price
+        elif team.team_id == away_team_id:
+            away_prices[obs.bookmaker] = obs.decimal_price
 
     valid_books = set(home_prices.keys()) & set(away_prices.keys())
     if not valid_books:
@@ -51,8 +66,8 @@ def _get_consensus_ml(
 
     home_probs = []
     away_probs = []
-    for b in valid_books:
-        h_prob, a_prob = proportional_no_vig((home_prices[b], away_prices[b]))
+    for book in valid_books:
+        h_prob, a_prob = proportional_no_vig((home_prices[book], away_prices[book]))
         home_probs.append(h_prob)
         away_probs.append(a_prob)
 
@@ -83,11 +98,11 @@ def build_game_feature_row(
     if record.game.week is None:
         raise ValueError("week must be populated to build features")
 
-    # Strictly prior observations
     valid_odds = [
-        o
-        for o in observations
-        if o.game_id == record.game.game_id and o.provider_timestamp_utc < kickoff
+        observation
+        for observation in observations
+        if observation.game_id == record.game.game_id
+        and observation.provider_timestamp_utc < kickoff
     ]
 
     consensus_home_ml, consensus_away_ml = _get_consensus_ml(
@@ -100,12 +115,12 @@ def build_game_feature_row(
     consensus_total = _get_consensus_line(valid_odds, Market.TOTAL)
 
     valid_weather = [
-        w
-        for w in weather_observations
-        if w.venue_id == record.venue_observation.venue_id and w.observed_at_utc < kickoff
+        weather
+        for weather in weather_observations
+        if weather.venue_id == record.venue_observation.venue_id
+        and weather.observed_at_utc < kickoff
     ]
-    # Get the latest weather observation before kickoff
-    valid_weather.sort(key=lambda w: w.observed_at_utc, reverse=True)
+    valid_weather.sort(key=lambda item: item.observed_at_utc, reverse=True)
     temp = valid_weather[0].temp if valid_weather else None
     wind = valid_weather[0].wind if valid_weather else None
 

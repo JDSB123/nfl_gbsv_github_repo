@@ -1,0 +1,15 @@
+{
+  "run_id": "20260830T153818Z",
+  "season": 2026,
+  "game_count": 32,
+  "quoted_cell_games": 1,
+  "full_15_count": 1,
+  "capture": {
+    "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+    "provider_event_id": "8c94552d022acec4a0458d70c19d3da9",
+    "observed_count": 144,
+    "inserted_count": 18,
+    "duplicate_count": 126
+  },
+  "output_dir": "data/pipeline/2026-08-30"
+}

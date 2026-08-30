@@ -149,14 +149,25 @@ class NflverseSchedules:
             COMMIT_API_URL,
             params={"path": "data/games.csv", "per_page": "1"},
         )
-        metadata_response.raise_for_status()
-        metadata = cast(Any, metadata_response.json())
-        commit_sha = _extract_commit_sha(metadata)
-        metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+        if metadata_response.status_code in {403, 429}:
+            metadata = {
+                "fallback": True,
+                "reason": "github_commits_api_unavailable",
+                "status_code": metadata_response.status_code,
+                "source_url": BRANCH_SOURCE_URL,
+            }
+            metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+            commit_sha = "raw-master-unresolved"
+            immutable_url = BRANCH_SOURCE_URL
+        else:
+            metadata_response.raise_for_status()
+            metadata = cast(Any, metadata_response.json())
+            commit_sha = _extract_commit_sha(metadata)
+            metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+            immutable_url = (
+                f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
+            )
 
-        immutable_url = (
-            f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
-        )
         csv_response = self._client.get(immutable_url)
         csv_response.raise_for_status()
         csv_payload = csv_response.content

@@ -1,7 +1,7 @@
 """Discoverable command-line entry point."""
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 import typer
@@ -25,6 +25,7 @@ app.add_typer(providers, name="providers")
 app.add_typer(ingest, name="ingest")
 app.add_typer(pipeline, name="pipeline")
 app.add_typer(reports, name="reports")
+app.add_typer(models_app, name="models")
 
 
 @app.command()
@@ -47,6 +48,12 @@ def doctor() -> None:
 @providers.command("probe")
 def probe_provider(
     provider: Annotated[str, typer.Option(help="Provider to probe")] = "the_odds_api",
+    historical: Annotated[
+        bool, typer.Option(help="Probe historical Odds API entitlement")
+    ] = False,
+    as_of: Annotated[
+        str | None, typer.Option(help="UTC timestamp YYYY-MM-DDTHH:MM:SSZ for historical")
+    ] = None,
 ) -> None:
     settings = get_settings()
     if provider == "the_odds_api":
@@ -56,6 +63,15 @@ def probe_provider(
         adapter = TheOddsApi(
             settings.the_odds_api_key.get_secret_value(), RawObjectStore(settings.gbsv_nfl_data_dir)
         )
+        if historical:
+            snapshot = (
+                datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+                if as_of
+                else datetime(2025, 12, 7, 17, 0, tzinfo=UTC)
+            )
+            payload = adapter.probe_historical_entitlement(snapshot)
+            typer.echo(json.dumps(payload, indent=2))
+            return
         health = adapter.healthcheck()
         events = adapter.list_events()
         typer.echo(
@@ -76,7 +92,7 @@ def probe_provider(
         ):
             typer.echo("UNAVAILABLE: VIRTUAL_CROSSING_API_KEY is not configured", err=True)
             raise typer.Exit(2)
-        from datetime import UTC, datetime, timedelta
+        from datetime import timedelta
 
         from gbsv_nfl.canonical.venues import resolve_venue
         from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
@@ -85,20 +101,17 @@ def probe_provider(
             settings.virtual_crossing_api_key.get_secret_value(),
             RawObjectStore(settings.gbsv_nfl_data_dir),
         )
-        # Select one outdoor (M&T Bank) and one retractable (Mercedes-Benz)
         venues_to_probe = ["BAL00", "ATL97"]
         start = datetime.now(UTC)
         end = start + timedelta(hours=24)
-
         from typing import Any
 
         results: list[dict[str, Any]] = []
-        for v in venues_to_probe:
-            venue = resolve_venue(v)
+        for venue_id in venues_to_probe:
+            venue = resolve_venue(venue_id)
             if not venue.latitude or not venue.longitude:
-                results.append({"venue": v, "status": "blocked for missing coordinates"})
+                results.append({"venue": venue_id, "status": "blocked for missing coordinates"})
                 continue
-
             resp = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
             if resp.status_code == 200:
                 obs = normalize_weather_response(
@@ -106,7 +119,7 @@ def probe_provider(
                 )
                 results.append(
                     {
-                        "venue": v,
+                        "venue": venue_id,
                         "status": "live-ok",
                         "observations": len(obs),
                         "sample": {"temp": obs[0].temp, "conditions": obs[0].conditions}
@@ -115,8 +128,7 @@ def probe_provider(
                     }
                 )
             else:
-                results.append({"venue": v, "status": f"failed: {resp.status_code}"})
-
+                results.append({"venue": venue_id, "status": f"failed: {resp.status_code}"})
         typer.echo(json.dumps({"provider": provider, "results": results}, indent=2))
     else:
         raise typer.BadParameter("only the_odds_api and virtual_crossing are implemented")
@@ -186,6 +198,52 @@ def ingest_odds_snapshot(
     )
 
 
+@ingest.command("odds-historical")
+def ingest_odds_historical(
+    season: Annotated[int, typer.Option(min=1920, help="Season used for canonical matching")],
+    as_of: Annotated[str, typer.Option(help="UTC snapshot time YYYY-MM-DDTHH:MM:SSZ")],
+    max_snapshots: Annotated[int, typer.Option(min=1, max=5, help="Safety cap")] = 1,
+) -> None:
+    """Ingest one historical featured-markets snapshot if the subscription allows it."""
+    del max_snapshots
+    settings = get_settings()
+    if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
+        typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
+        raise typer.Exit(2)
+    try:
+        as_of_utc = datetime.fromisoformat(as_of.replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError as error:
+        raise typer.BadParameter("as-of must be UTC ISO-8601") from error
+    from gbsv_nfl.ingestion.odds_historical import ingest_historical_featured_snapshot
+
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+    adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
+    schedule = NflverseSchedules(raw_store).fetch(season)
+    result = ingest_historical_featured_snapshot(
+        adapter,
+        schedule.records,
+        ObservationStore(settings.gbsv_nfl_data_dir),
+        as_of_utc,
+    )
+    typer.echo(
+        json.dumps(
+            {
+                "as_of_utc": result.as_of_utc.isoformat(),
+                "snapshot_timestamp": result.snapshot_timestamp,
+                "requested_markets": list(result.requested_markets),
+                "event_count": result.event_count,
+                "matched_count": result.matched_count,
+                "unmatched_count": result.unmatched_count,
+                "observed_count": result.observed_count,
+                "inserted_count": result.write_result.inserted_count,
+                "duplicate_count": result.write_result.duplicate_count,
+                "quota_headers_present": list(result.quota_header_names),
+            },
+            indent=2,
+        )
+    )
+
+
 @reports.command("coverage")
 def coverage_report(
     provider_timestamp_date: Annotated[
@@ -231,10 +289,6 @@ def coverage_report(
     )
 
 
-if __name__ == "__main__":
-    app()
-
-
 @reports.command("freshness")
 def freshness_report(
     provider_timestamp_date: Annotated[
@@ -242,41 +296,31 @@ def freshness_report(
     ] = None,
 ) -> None:
     """Emit a machine-readable freshness report for stored observations."""
-    from datetime import UTC, datetime
-
     if not provider_timestamp_date:
         provider_timestamp_date = datetime.now(UTC).date().isoformat()
-
     try:
         observation_date = date.fromisoformat(provider_timestamp_date)
     except ValueError as error:
         raise typer.BadParameter("date must use YYYY-MM-DD") from error
-
     settings = get_settings()
     observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
         observation_date.isoformat()
     )
+    import dataclasses
 
     from gbsv_nfl.evaluation.coverage import generate_freshness_report
 
-    # Hardcode provider 'the_odds_api' since that's what we ingest in this phase
     report = generate_freshness_report(
         observations, provider="the_odds_api", date_str=observation_date.isoformat()
     )
-    import dataclasses
-
     typer.echo(json.dumps(dataclasses.asdict(report), indent=2))
-
-
-app.add_typer(models_app, name="models")
 
 
 @pipeline.command("weekly-dry-run")
 def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")]) -> None:
     """Run the local weekly pipeline for dry-run testing."""
-    import json
     from contextlib import suppress
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
     from gbsv_nfl.canonical.venues import resolve_venue
     from gbsv_nfl.domain.models import GameStatus
@@ -285,23 +329,14 @@ def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")
     from gbsv_nfl.providers.nflverse import NflverseSchedules
     from gbsv_nfl.providers.the_odds_api import TheOddsApi
     from gbsv_nfl.providers.virtual_crossing import VirtualCrossing
-    from gbsv_nfl.settings import get_settings
-    from gbsv_nfl.storage.observations import ObservationStore
-    from gbsv_nfl.storage.raw import RawObjectStore
 
     settings = get_settings()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
-
-    # 1) nflverse schedule
     schedule = NflverseSchedules(raw_store).fetch(season)
-
-    # 2) odds snapshot
     if settings.the_odds_api_key and settings.the_odds_api_key.get_secret_value():
         adapter_odds = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
         capture_next_odds_snapshot(adapter_odds, schedule.records, obs_store)
-
-    # 3) weather: max 3 resolved venues; skip unresolved; persist raw; on API error continue
     if settings.virtual_crossing_api_key and settings.virtual_crossing_api_key.get_secret_value():
         adapter_vc = VirtualCrossing(
             settings.virtual_crossing_api_key.get_secret_value(), raw_store
@@ -310,39 +345,42 @@ def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")
         for record in schedule.records:
             if record.game.status != GameStatus.SCHEDULED:
                 continue
-            v = record.venue_observation.venue_id
-            venue = resolve_venue(v)
+            venue = resolve_venue(record.venue_observation.venue_id)
             if not venue.latitude or not venue.longitude:
                 continue
-
             start = record.game.scheduled_start_utc - timedelta(hours=1)
             end = record.game.scheduled_start_utc + timedelta(hours=4)
             with suppress(Exception):
                 adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
-
             weather_count += 1
             if weather_count >= 3:
                 break
-
-    # 4) features for SCHEDULED games
-    # 5) score stub if 2025 artifact exists, else features only
-    df = build_dataset(settings.gbsv_nfl_data_dir, season)
-
-    preds = walk_forward_train_predict(df, "home_win")
-    for p in preds:
-        p["model_quality"] = "walk_forward_logistic_stub"
-        if "clv" not in p:
-            p["clv"] = None
-
-    # 6) write data/pipeline/YYYY-MM-DD/ (gitignored)
+    frame = build_dataset(settings.gbsv_nfl_data_dir, season)
+    preds = walk_forward_train_predict(frame, "home_win")
+    for prediction in preds:
+        prediction.setdefault("model_quality", "walk_forward_logistic_stub")
+        prediction.setdefault("clv", None)
     today_str = datetime.now(UTC).strftime("%Y-%m-%d")
     out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    with open(out_dir / "predictions.json", "w") as f:
-        json.dump(preds, f, indent=2)
-
-    # Also write features
-    df.to_json(out_dir / "features.json", orient="records", indent=2)
-
+    with open(out_dir / "predictions.json", "w", encoding="utf-8") as handle:
+        json.dump(preds, handle, indent=2)
+    frame.to_json(out_dir / "features.json", orient="records", indent=2)
     typer.echo(f"Pipeline dry-run complete for season {season}")
+
+
+@pipeline.command("live-dry-run")
+def live_dry_run(
+    season: Annotated[int, typer.Option(help="Season to run")],
+    capture_limit: Annotated[int, typer.Option(min=0, max=3, help="Paid odds captures")] = 1,
+) -> None:
+    """Produce 15-cell states, CSV, and HTML for upcoming games."""
+    from gbsv_nfl.pipeline.live import result_dict, run_live_dry_run
+
+    settings = get_settings()
+    result = run_live_dry_run(settings, season, capture_limit=capture_limit)
+    typer.echo(json.dumps(result_dict(result), indent=2))
+
+
+if __name__ == "__main__":
+    app()

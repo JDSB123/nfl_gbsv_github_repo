@@ -28,6 +28,7 @@ GBSV_NFL_AGENT_BOOTSTRAP.zip
 Thumbs.db
 data/*
 !data/.gitkeep
+silver/
 artifacts/
 outputs/
 .azure/*/.env
