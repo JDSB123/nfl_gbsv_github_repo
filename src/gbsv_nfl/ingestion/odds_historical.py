@@ -129,6 +129,18 @@ def default_historical_as_of_times() -> tuple[datetime, ...]:
     )
 
 
+def weekly_historical_as_of_times(season: int = 2025) -> tuple[datetime, ...]:
+    """Sunday 17:00 UTC stamps for every regular-season week. Quota evidence exists."""
+    starts = {
+        2024: datetime(2024, 9, 8, 17, 0, tzinfo=UTC),
+        2025: datetime(2025, 9, 7, 17, 0, tzinfo=UTC),
+    }
+    start = starts.get(season)
+    if start is None:
+        raise ValueError(f"no weekly stamp calendar for season {season}")
+    return tuple(start + timedelta(days=7 * week) for week in range(18))
+
+
 def default_historical_open_as_of_times() -> tuple[datetime, ...]:
     """Thursday prints three days before each Sunday snapshot, for two-print CLV."""
     return tuple(stamp - timedelta(days=3) for stamp in default_historical_as_of_times())
