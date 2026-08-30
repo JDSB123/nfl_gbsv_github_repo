@@ -55,8 +55,8 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 ## Next local engineering increments
 
 1. **v1 FG locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
-2. Period-market historical series is **in silver**: 1Q/1H quotes on 91 games, Pinnacle 1H/1Q = 606 each.
-3. nflverse PBP period scores are wired as **labels only**. 1H models (`1h_ml` / `1h_spread` / `1h_total`) are in scope. 1Q models stay out until the 1H bake-off is locked. FG scores are never substituted for missing 1H/1Q scores.
+2. **1H bake-off locked. Do not stake.** Pinnacle 1H logloss 0.647 beats blend 0.677. CLV beat-close 0.357 (n=14). 1H production family remains the market, decision PASS.
+3. nflverse PBP period scores are labels only. 1Q models stay out. FG scores are never substituted for missing 1H/1Q scores.
 4. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context.
 
 ## Cloud and source gates

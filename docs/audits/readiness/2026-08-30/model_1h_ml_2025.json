@@ -1,0 +1,68 @@
+{
+  "n": 83,
+  "logloss": 0.6768496701068729,
+  "brier": 0.24419406712224845,
+  "clv_mean": 0.19474664285714285,
+  "clv_median": 0.0,
+  "clv_n": 14,
+  "beat_close_rate": 0.35714285714285715,
+  "hit_rate": 0.5180722891566265,
+  "calibration_error": 0.15244312343943778,
+  "model_quality": "walk_forward_context_market_blend",
+  "model_family": "blend",
+  "families": {
+    "context": {
+      "n": 1054,
+      "logloss": 0.7027913771910556,
+      "brier": 0.23883790736981478,
+      "clv_mean": 0.19474664285714285,
+      "clv_median": 0.0,
+      "clv_n": 14,
+      "beat_close_rate": 0.35714285714285715,
+      "hit_rate": 0.6062618595825426,
+      "calibration_error": 0.05627943590712419,
+      "model_quality": "walk_forward_logistic_fg_context",
+      "model_family": "context"
+    },
+    "combined": {
+      "n": 68,
+      "logloss": 0.7833757689085792,
+      "brier": 0.27947497674069716,
+      "clv_mean": 0.25037335714285713,
+      "clv_median": 0.0,
+      "clv_n": 14,
+      "beat_close_rate": 0.35714285714285715,
+      "hit_rate": 0.5588235294117647,
+      "calibration_error": 0.18711796626520052,
+      "model_quality": "walk_forward_logistic_fg_baseline",
+      "model_family": "combined"
+    },
+    "market_implied": {
+      "n": 83,
+      "logloss": 0.6474101274032222,
+      "brier": 0.22920598869816639,
+      "clv_mean": 0.17349735714285713,
+      "clv_median": 0.0,
+      "clv_n": 14,
+      "beat_close_rate": 0.35714285714285715,
+      "hit_rate": 0.5783132530120482,
+      "calibration_error": 0.08372827842616982,
+      "model_quality": "market_implied_no_vig",
+      "model_family": "market_implied"
+    },
+    "blend": {
+      "n": 83,
+      "logloss": 0.6768496701068729,
+      "brier": 0.24419406712224845,
+      "clv_mean": 0.19474664285714285,
+      "clv_median": 0.0,
+      "clv_n": 14,
+      "beat_close_rate": 0.35714285714285715,
+      "hit_rate": 0.5180722891566265,
+      "calibration_error": 0.15244312343943778,
+      "model_quality": "walk_forward_context_market_blend",
+      "model_family": "blend",
+      "mean_blend_weight": 0.5733333333333333
+    }
+  }
+}

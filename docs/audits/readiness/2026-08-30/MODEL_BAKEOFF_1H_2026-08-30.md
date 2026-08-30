@@ -1,62 +1,42 @@
-# 2025 1H bake-off — labels unlocked
+# 2025 1H bake-off
 
-Walk-forward machinery is the same as FG v1. Labels are **not**.
+Walk-forward week-ahead, seasons 2022–2025, 1H labels from nflverse PBP end-of-Q2.
+1H quotes from The Odds API historical additional markets, `us,eu`, 10 Thursday-open
++ Sunday-close stamps. Consensus prefers Pinnacle, then lowvig, then square.
 
-## What changed
+Do not train 1H on FG scores. Do not stake.
 
-nflverse play-by-play now yields end-of-Q1 and end-of-Q2 scores. Those scores are
-**labels only**. Current-game PBP does not enter features. Full-game schedule
-scores are never substituted when a quarter or half is missing.
-
-CLI targets now accepted: `1h_ml`, `1h_spread`, `1h_total`.
-`1q_*` stays out of scope until this 1H lock is measured against Pinnacle.
-
-## Live PBP probe (2025)
-
-Source: `nflverse-data` release `pbp/play_by_play_2025.csv.gz`.
+## Silver used for this run
 
 | | |
 | --- | ---: |
-| Games with PBP | 285 |
-| Complete 1Q boxes | 285 |
-| Complete 1H boxes | 285 |
-| 1H ties (unlabeled ML) | 24 |
-| 1H home leads | 147 |
+| 1H observations | 7,522 |
+| Games with any 1H quote | 90 |
+| Pinnacle 1H observations | 606 |
+| Games with Pinnacle 1H ML | 86 |
+| Two-print CLV rows | 14 |
 
-Sample (away @ home):
+PBP labels 2022–2025: 1,139 games with complete 1H boxes; 1H ties stay unlabeled.
 
-- ARI 17 @ NO 10 at half (Q1 was 3-0 ARI)
-- BAL 20 @ BUF 13 at half
-- DAL 20 @ PHI 21 at half
+## Moneyline
 
-Those are not final scores. That is the point.
+| Family | n | logloss ↓ | hit | ECE | CLV n | beat-close |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **market_implied** (Pinnacle/sharp 1H) | 83 | **0.647** | 0.578 | 0.084 | 14 | 0.357 |
+| blend (mean w=0.57) | 83 | 0.677 | 0.518 | 0.152 | 14 | 0.357 |
+| context (rest + margin + EPA, no quotes) | 1054 | 0.703 | 0.606 | 0.056 | 14 | 0.357 |
+| combined (fit the 1H line) | 68 | 0.783 | 0.559 | 0.187 | 14 | 0.357 |
 
-## How 1H grading works
+## Verdict
 
-| Target | Label |
-| --- | --- |
-| `1h_ml` | home 1H score > away 1H score; ties stay `None` |
-| `1h_spread` | home 1H + 1H consensus spread vs away 1H; FG schedule spread is not used |
-| `1h_total` | 1H combined vs 1H consensus total; FG schedule total is not used |
+1. Close-time skill vs Pinnacle 1H: **no**. Blend logloss 0.677 > market 0.647.
+2. Open-time betting CLV: **no**. Beat-close 0.357 on n=14. Coin flip with a small sample.
+3. Context hit rate 0.606 is not edge. It is a large unlabeled-by-market set and still loses CLV.
+4. Combined is dead again. Do not fit the line.
 
-Market families (`market_implied`, `blend`) use **1H** quotes only. A FanDuel
-full-game moneyline cannot leak into a 1H consensus.
+Keep rule from FG v1: a family ships only if it beats Pinnacle on logloss **and**
+side-aware CLV beat-close > 0.50. 1H blend fails both.
 
-## What this sandbox could not finish
-
-The previous session's silver store (17,372 period observations, 91 games with
-Pinnacle 1H) is not in this workspace. Without those quotes:
-
-- context-only 1H logloss can be run from PBP + schedule + EPA
-- Pinnacle-implied 1H and two-print 1H CLV cannot
-
-Do **not** treat a context-only 1H hit rate as edge. FG v1 already showed
-context can look fine on logloss and still lose CLV.
-
-## Locked decisions
-
-- FG v1 unchanged: blend logloss 0.623, CLV beat-close 0.478, **PASS**
-- 1H is a real labeled dataset, not a stub
-- 1H staking remains **PASS** until a Pinnacle two-print CLV series beats 0.50
-- 1Q models remain out of scope
-- Circa is still not on The Odds API
+Production 1H decision remains **PASS**.
+1Q models stay out of scope.
+FG v1 unchanged: blend 0.623 / CLV 0.478 / PASS.
