@@ -1,5 +1,6 @@
 import statistics
 from collections.abc import Sequence
+from datetime import datetime
 
 from gbsv_nfl.canonical.bookmakers import preferred_book_keys
 from gbsv_nfl.canonical.teams import NflTeam, resolve_team
@@ -74,8 +75,8 @@ def _latest_ml_prices(
     away_team_id: str,
     segment: Segment = Segment.FULL_GAME,
 ) -> tuple[dict[str, float], dict[str, float]]:
-    home_latest: dict[str, tuple[object, float]] = {}
-    away_latest: dict[str, tuple[object, float]] = {}
+    home_latest: dict[str, tuple[datetime, float]] = {}
+    away_latest: dict[str, tuple[datetime, float]] = {}
     for obs in observations:
         if obs.segment != segment or obs.market != Market.MONEYLINE:
             continue
@@ -124,7 +125,7 @@ def _get_consensus_line(
     market: Market,
     segment: Segment = Segment.FULL_GAME,
 ) -> float | None:
-    latest: dict[str, tuple[object, float]] = {}
+    latest: dict[str, tuple[datetime, float]] = {}
     for obs in observations:
         if obs.segment != segment or obs.market != market or obs.line is None:
             continue

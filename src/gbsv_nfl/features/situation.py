@@ -117,7 +117,14 @@ def _travel_from(
     prior_lat, prior_lon = prior.get("lat"), prior.get("lon")
     if pd.isna(prior_lat) or pd.isna(prior_lon):
         return None
-    return round(haversine_miles(float(prior_lat), float(prior_lon), float(lat), float(lon)), 1)
+    try:
+        origin_lat = float(str(prior_lat))
+        origin_lon = float(str(prior_lon))
+        dest_lat = float(str(lat))
+        dest_lon = float(str(lon))
+    except (TypeError, ValueError):
+        return None
+    return round(haversine_miles(origin_lat, origin_lon, dest_lat, dest_lon), 1)
 
 
 def _tz_shift(prior: dict[str, object] | None, dest_tz: object) -> float | None:
