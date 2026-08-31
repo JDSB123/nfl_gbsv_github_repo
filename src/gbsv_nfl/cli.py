@@ -523,7 +523,7 @@ def grade_board_cmd(
         games = [item for item in games if item.get("game", {}).get("game_id") == game_id]
     if not games:
         raise typer.BadParameter("board has no matching games")
-    all_grades = []
+    all_grades: list[dict[str, object]] = []
     for item in games:
         cells = tuple(PredictionCell.model_validate(cell) for cell in item["cells"])
         grades = grade_prediction_board(

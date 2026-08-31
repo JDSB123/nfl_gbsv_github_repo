@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from typing import cast
+
 import azure.functions as func
 import pytest
 
@@ -65,4 +67,4 @@ def test_board_timer_is_disabled_by_default(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GBSV_NFL_ENABLE_BOARD_TIMER", raising=False)
     timer = type("Timer", (), {"past_due": False})()
-    board_timer(timer)  # type: ignore[arg-type]
+    board_timer(cast(func.TimerRequest, timer))

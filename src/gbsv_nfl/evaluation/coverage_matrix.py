@@ -77,15 +77,15 @@ def build_coverage_matrix(
     for season in seasons:
         for bookmaker in books:
             for cell in EXPECTED_CELLS:
-                key = (season, bookmaker, cell.segment, cell.market)
+                cell_key = (season, bookmaker, cell.segment, cell.market)
                 rows.append(
                     CellBookCoverage(
                         season=season,
                         bookmaker=bookmaker,
                         segment=cell.segment,
                         market=cell.market,
-                        games_with_quote=len(quoted.get(key, set())),
-                        two_print_games=len(two_print.get(key, set())),
+                        games_with_quote=len(quoted.get(cell_key, set())),
+                        two_print_games=len(two_print.get(cell_key, set())),
                     )
                 )
 
