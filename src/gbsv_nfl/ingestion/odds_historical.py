@@ -141,6 +141,15 @@ def weekly_historical_as_of_times(season: int = 2025) -> tuple[datetime, ...]:
     return tuple(start + timedelta(days=7 * week) for week in range(18))
 
 
+def weekend_open_as_of_times(season: int = 2025) -> tuple[datetime, ...]:
+    """Friday and Saturday 17:00 UTC stamps. Needed for Pinnacle 1H two-print CLV."""
+    stamps: list[datetime] = []
+    for sunday in weekly_historical_as_of_times(season):
+        stamps.append(sunday - timedelta(days=2))
+        stamps.append(sunday - timedelta(days=1))
+    return tuple(stamps)
+
+
 def default_historical_open_as_of_times() -> tuple[datetime, ...]:
     """Thursday prints three days before each Sunday snapshot, for two-print CLV."""
     return tuple(stamp - timedelta(days=3) for stamp in default_historical_as_of_times())
