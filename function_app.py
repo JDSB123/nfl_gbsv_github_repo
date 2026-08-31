@@ -12,6 +12,7 @@ from pydantic import SecretStr
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME
+from gbsv_nfl.pipeline.board import load_latest_board
 from gbsv_nfl.settings import Settings
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
@@ -63,3 +64,59 @@ def scope(req: func.HttpRequest) -> func.HttpResponse:
         {"segment": cell.segment.value, "market": cell.market.value} for cell in EXPECTED_CELLS
     ]
     return _json_response({"league": "NFL", "count": len(cells), "cells": cells})
+
+
+@app.route(route="predictions", methods=["GET"])
+def predictions(req: func.HttpRequest) -> func.HttpResponse:
+    """Return the latest board metadata. Missing artifact is explicit UNAVAILABLE."""
+    del req
+    settings = Settings()
+    payload = load_latest_board(settings.gbsv_nfl_data_dir)
+    if payload is None:
+        return _json_response(
+            {
+                "status": "UNAVAILABLE",
+                "reason": "no board artifact in data dir",
+                "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
+                "staking_policy": "PASS",
+            }
+        )
+    return _json_response(
+        {
+            "status": "AVAILABLE",
+            "staking_policy": payload.get("staking_policy", "PASS"),
+            "model_version": payload.get("model_version"),
+            "run_id": payload.get("run_id"),
+            "season": payload.get("season"),
+            "game_count": payload.get("game_count"),
+            "board_sha256": payload.get("board_sha256"),
+            "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
+        }
+    )
+
+
+@app.timer_trigger(
+    schedule="0 0 16 * * 2-0",
+    arg_name="timer",
+    run_on_startup=False,
+)
+def board_timer(timer: func.TimerRequest) -> None:
+    """Optional slate job. Disabled unless GBSV_NFL_ENABLE_BOARD_TIMER is true."""
+    del timer
+    settings = Settings()
+    if not settings.gbsv_nfl_enable_board_timer:
+        logger.info("board timer disabled; set GBSV_NFL_ENABLE_BOARD_TIMER=true to enable")
+        return
+    from datetime import UTC, datetime
+
+    from gbsv_nfl.pipeline.board import run_prediction_board
+
+    now = datetime.now(UTC)
+    season = now.year if now.month >= 8 else now.year - 1
+    result = run_prediction_board(settings, season, capture_limit=0)
+    logger.info(
+        "board timer wrote run_id=%s games=%s sha=%s",
+        result.run_id,
+        result.game_count,
+        result.board_sha256,
+    )

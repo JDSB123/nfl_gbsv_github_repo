@@ -1,5 +1,7 @@
 """Typed, UTC-aware canonical records and complete game-level output states."""
 
+from __future__ import annotations
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated

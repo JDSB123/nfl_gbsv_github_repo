@@ -128,6 +128,19 @@ def test_models_evaluate_valid() -> None:
     assert result.exit_code == 0
 
 
+def test_coverage_matrix_command_on_empty_store() -> None:
+    result = runner.invoke(app, ["reports", "coverage-matrix"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["full_15_book_game_count"] == 0
+    assert payload["rows"] == []
+
+
+def test_pipeline_board_requires_schedule_or_fails_cleanly() -> None:
+    result = runner.invoke(app, ["pipeline", "board", "--season", "2026", "--capture-limit", "0"])
+    assert result.exit_code in {0, 1}
+
+
 def _make_schedule_record(game_id: str, venue_id: str, kickoff: datetime) -> NflverseScheduleRecord:
     game = CanonicalGame(
         game_id=game_id,

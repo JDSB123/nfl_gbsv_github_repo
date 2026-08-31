@@ -66,3 +66,21 @@ def evaluate_model(
     settings = get_settings()
     metrics = evaluate_baseline(settings.gbsv_nfl_data_dir, target, season, family=family)
     typer.echo(json.dumps(metrics, indent=2))
+
+
+@models_app.command("evaluate-score")
+def evaluate_score_model(
+    season: Annotated[int, typer.Option(help="Evaluation season")],
+) -> None:
+    """Run the registered FG score-model keep rule. Does not stake."""
+    import pandas as pd  # type: ignore[import-untyped]
+
+    from gbsv_nfl.models.baseline import build_dataset
+    from gbsv_nfl.models.score import walk_forward_score_mae
+
+    settings = get_settings()
+    frame = build_dataset(settings.gbsv_nfl_data_dir, season)
+    if not isinstance(frame, pd.DataFrame):
+        frame = pd.DataFrame()
+    metrics = walk_forward_score_mae(frame, season)
+    typer.echo(json.dumps(metrics, indent=2))

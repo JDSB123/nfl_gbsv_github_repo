@@ -321,3 +321,43 @@ def test_period_profile_does_not_use_current_game_half() -> None:
     assert week2["home_period_pf_roll_5"] == 14.0
     assert week2["home_h1_surplus_roll_5"] == 18.0
     assert week2["home_score"] == 0
+
+
+def test_prediction_board_drops_post_kickoff_quotes() -> None:
+    from gbsv_nfl.evaluation.predictions import build_prediction_cells
+
+    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
+    record = _record(kickoff)
+    odds = [
+        _quote(
+            observation_id="pre",
+            game_id="game-1",
+            market=Market.MONEYLINE,
+            side="Seattle Seahawks",
+            line=None,
+            timestamp=kickoff - timedelta(hours=2),
+        ),
+        _quote(
+            observation_id="post",
+            game_id="game-1",
+            market=Market.TOTAL,
+            side="Over",
+            line=99.5,
+            timestamp=kickoff + timedelta(minutes=1),
+        ),
+    ]
+    cells = build_prediction_cells(record.game, odds, as_of_utc=kickoff + timedelta(hours=1))
+    assert len(cells) == EXPECTED_CELLS_PER_GAME
+    fg_ml = next(
+        cell
+        for cell in cells
+        if cell.segment is Segment.FULL_GAME and cell.market is Market.MONEYLINE
+    )
+    fg_total = next(
+        cell
+        for cell in cells
+        if cell.segment is Segment.FULL_GAME and cell.market is Market.TOTAL
+    )
+    assert fg_ml.availability.value == "AVAILABLE"
+    assert fg_total.availability.value == "UNAVAILABLE"
+    assert fg_total.line is None

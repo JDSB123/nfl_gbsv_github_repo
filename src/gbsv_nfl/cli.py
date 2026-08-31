@@ -484,5 +484,71 @@ def live_dry_run(
     typer.echo(json.dumps(result_dict(result), indent=2))
 
 
+@pipeline.command("board")
+def prediction_board(
+    season: Annotated[int, typer.Option(help="Season to run")],
+    capture_limit: Annotated[int, typer.Option(min=0, max=3, help="Paid odds captures")] = 0,
+) -> None:
+    """Write the versioned 15-cell prediction board. Decision is PASS."""
+    from dataclasses import asdict
+
+    from gbsv_nfl.pipeline.board import run_prediction_board
+
+    settings = get_settings()
+    result = run_prediction_board(settings, season, capture_limit=capture_limit)
+    typer.echo(json.dumps(asdict(result), indent=2))
+
+
+@pipeline.command("grade")
+def grade_board_cmd(
+    board: Annotated[str, typer.Option(help="Path to board.json")],
+    fg_home: Annotated[int | None, typer.Option(help="Full-game home score")] = None,
+    fg_away: Annotated[int | None, typer.Option(help="Full-game away score")] = None,
+    h1_home: Annotated[int | None, typer.Option(help="First-half home score")] = None,
+    h1_away: Annotated[int | None, typer.Option(help="First-half away score")] = None,
+    q1_home: Annotated[int | None, typer.Option(help="First-quarter home score")] = None,
+    q1_away: Annotated[int | None, typer.Option(help="First-quarter away score")] = None,
+    void: Annotated[bool, typer.Option(help="Mark the game void")] = False,
+    game_id: Annotated[str | None, typer.Option(help="Grade one game_id from the board")] = None,
+) -> None:
+    """Grade every cell on a saved board. Missing period scores stay UNGRADED."""
+    from pathlib import Path
+
+    from gbsv_nfl.evaluation.predictions import PredictionCell
+    from gbsv_nfl.pipeline.board import grade_prediction_board
+
+    payload = json.loads(Path(board).read_text(encoding="utf-8"))
+    games = payload.get("games", [])
+    if game_id:
+        games = [item for item in games if item.get("game", {}).get("game_id") == game_id]
+    if not games:
+        raise typer.BadParameter("board has no matching games")
+    all_grades = []
+    for item in games:
+        cells = tuple(PredictionCell.model_validate(cell) for cell in item["cells"])
+        grades = grade_prediction_board(
+            cells,
+            fg_home=fg_home,
+            fg_away=fg_away,
+            h1_home=h1_home,
+            h1_away=h1_away,
+            q1_home=q1_home,
+            q1_away=q1_away,
+            void=void,
+        )
+        all_grades.extend(grade.model_dump(mode="json") for grade in grades)
+    typer.echo(json.dumps({"graded_cells": len(all_grades), "grades": all_grades}, indent=2))
+
+
+@reports.command("coverage-matrix")
+def coverage_matrix_report() -> None:
+    """Book-by-cell coverage. Union across books is reported separately."""
+    from gbsv_nfl.evaluation.coverage_matrix import build_coverage_matrix, matrix_dict
+
+    settings = get_settings()
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).all()
+    typer.echo(json.dumps(matrix_dict(build_coverage_matrix(observations)), indent=2))
+
+
 if __name__ == "__main__":
     app()

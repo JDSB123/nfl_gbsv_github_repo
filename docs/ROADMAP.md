@@ -1,6 +1,6 @@
 # GBSV NFL Roadmap
 
-Updated: 2026-08-30 UTC
+Updated: 2026-08-31 UTC
 
 ## Delivered locally
 
@@ -51,6 +51,16 @@ Updated: 2026-08-30 UTC
 - Hosted Function App health/scope authenticated 200 with exactly 15 cells. Pipeline 12 verify has not yet passed end-to-end.
 
 Keys must be supplied through ignored `.env` or process environment, never chat or source control.
+
+## Prediction factory (2026-08-31)
+
+- Versioned 15-cell board: `uv run gbsv-nfl pipeline board --season 2026 --capture-limit 0`
+- Book × cell coverage matrix: `uv run gbsv-nfl reports coverage-matrix`
+- Grading: `uv run gbsv-nfl pipeline grade --board <board.json> --fg-home N --fg-away N`
+- Hosted `/api/predictions` returns latest board metadata or explicit UNAVAILABLE
+- TimerTrigger exists and is **disabled** unless `GBSV_NFL_ENABLE_BOARD_TIMER=true`
+- FG score-model v0 keep rule registered; team totals stay UNAVAILABLE
+- Staking policy remains PASS
 
 ## Next local engineering increments
 
