@@ -20,6 +20,7 @@ from gbsv_nfl.features.schedule_strength import (
     MARGIN_FEATURE_COLS,
     attach_context_diffs,
     attach_prior_margins,
+    attach_prior_period_profile,
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import SITUATION_FEATURE_COLS, attach_situation
@@ -230,7 +231,7 @@ def build_dataset(
             logger.warning("Could not load season %s: %s", season, error)
 
     return attach_situation(
-        attach_context_diffs(attach_prior_margins(pd.DataFrame(rows))),
+        attach_context_diffs(attach_prior_period_profile(attach_prior_margins(pd.DataFrame(rows)))),
         tuple(injury_rows),
     )
 

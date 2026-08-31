@@ -55,7 +55,7 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 ## Next local engineering increments
 
 1. **v1 FG locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
-2. **1H Fri/Sat bake-off locked. Do not stake.** Market 0.651 beats blend 0.660 on n=250. CLV beat-close 0.458 (n=83). Pinnacle two-print games 30 → 90. Next increment is a 1H-native pre-kickoff feature that beats 0.651, not more snapshots and not 1Q.
+2. **1H Fri/Sat bake-off locked. Do not stake.** Market 0.651 beats blend 0.660 on n=250. CLV 0.458 (n=83). Prior-week 1H PF/PA + H1 surplus was measured and **rejected**: context logloss 0.703 → 0.709, blend 0.659 still > 0.651. Features stay computed, off the fit.
 3. nflverse PBP period scores are labels only. 1Q models stay out. FG scores are never substituted for missing 1H/1Q scores.
 4. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context.
 

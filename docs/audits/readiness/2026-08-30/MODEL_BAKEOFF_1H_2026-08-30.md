@@ -43,3 +43,18 @@ Keep rule unchanged. 1H production family remains the market. Decision **PASS**.
 
 A new 1H feature has to beat **0.651** on this split before CLV is worth another look.
 More snapshots will not invent edge.
+
+## Rejected: prior-week 1H PF/PA + H1 surplus
+
+Leakage-safe rolling prior-game first-half points for/against and
+`2 * 1H_margin - FG_margin` (H1 minus H2). Current-game PBP stayed labels only.
+
+| Family | before | after |
+| --- | ---: | ---: |
+| market logloss | 0.651 | 0.651 |
+| blend logloss | 0.660 | 0.659 |
+| context logloss | **0.703** | **0.709** |
+| context hit | 0.606 | 0.577 |
+| blend CLV beat-close | 0.458 | 0.482 |
+
+Fail keep rule. Columns stay on the dataset. They are not in the fitted context.
