@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-
 from typing import cast
 
 import azure.functions as func
