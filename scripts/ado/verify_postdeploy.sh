@@ -81,6 +81,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 health_url="https://${default_host_name}/api/health"
 scope_url="https://${default_host_name}/api/scope"
+predictions_url="https://${default_host_name}/api/predictions"
 
 health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
 if [[ "$health_status" != "200" ]]; then
@@ -96,15 +97,24 @@ if [[ "$scope_status" != "200" ]]; then
   exit 1
 fi
 
-python - "$tmp_dir/health.json" "$tmp_dir/scope.json" <<'PY'
+predictions_status="$(curl -sS -o "$tmp_dir/predictions.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$predictions_url")"
+if [[ "$predictions_status" != "200" ]]; then
+  echo "Predictions endpoint returned HTTP $predictions_status." >&2
+  cat "$tmp_dir/predictions.json" >&2
+  exit 1
+fi
+
+python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predictions.json" <<'PY'
 import json
 import sys
 
-health_path, scope_path = sys.argv[1], sys.argv[2]
+health_path, scope_path, predictions_path = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(health_path, "r", encoding="utf-8") as handle:
     health = json.load(handle)
 with open(scope_path, "r", encoding="utf-8") as handle:
     scope = json.load(handle)
+with open(predictions_path, "r", encoding="utf-8") as handle:
+    predictions = json.load(handle)
 
 if health.get("status") != "ready":
     raise SystemExit("health payload did not report status=ready")
@@ -119,11 +129,20 @@ unique_cells = {(entry.get("segment"), entry.get("market")) for entry in cells}
 if len(unique_cells) != 15:
     raise SystemExit("scope payload cells are not 15 unique segment-market pairs")
 
+if predictions.get("staking_policy") != "PASS":
+    raise SystemExit("predictions payload staking_policy is not PASS")
+if predictions.get("expected_cells_per_game") != 15:
+    raise SystemExit("predictions payload did not report 15 cells")
+if predictions.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
+    raise SystemExit("predictions payload status is not AVAILABLE or UNAVAILABLE")
+
 print(
     {
         "function_status": health.get("status"),
         "scope_count": scope.get("count"),
         "unique_cells": len(unique_cells),
+        "predictions_status": predictions.get("status"),
+        "staking_policy": predictions.get("staking_policy"),
     }
 )
 PY

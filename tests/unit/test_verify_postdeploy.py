@@ -7,3 +7,5 @@ def test_verify_script_falls_back_when_arm_hostname_is_empty() -> None:
     assert "azurewebsites.net" in script
     assert "AZURE_FUNCTION_NAME" in script
     assert "Unable to resolve default hostname" in script
+    assert "/api/predictions" in script
+    assert "staking_policy" in script
