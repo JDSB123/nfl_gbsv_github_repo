@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from gbsv_nfl.domain.models import WeatherObservation
+from gbsv_nfl.logging_redact import install_log_redaction
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -23,6 +24,7 @@ class VirtualCrossing:
     ) -> None:
         if not api_key:
             raise ValueError("Virtual Crossing API key is not configured")
+        install_log_redaction()
         self._api_key = api_key
         self._raw_store = raw_store
         self._client = client or httpx.Client(timeout=timeout_seconds)
