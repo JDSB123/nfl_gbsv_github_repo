@@ -1,0 +1,60 @@
+"""Redact provider secrets from log records before they reach App Insights."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+_SECRET_QUERY = re.compile(
+    r"(?i)((?:api[_-]?key|access_token|token|password|sig|sharedaccesskey)=)[^&\s\"']+"
+)
+_KEY_QUERY = re.compile(r"(?i)([?&]key=)[^&\s\"']+")
+
+
+def redact_text(value: str) -> str:
+    redacted = _SECRET_QUERY.sub(r"\1REDACTED", value)
+    return _KEY_QUERY.sub(r"\1REDACTED", redacted)
+
+
+def redact_any(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, bytes):
+        try:
+            decoded = value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+        redacted = redact_text(decoded)
+        return redacted.encode("utf-8") if redacted != decoded else value
+    text = str(value)
+    redacted = redact_text(text)
+    return redacted if redacted != text else value
+
+
+class RedactSecretsFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact_any(record.msg)
+        if isinstance(record.args, dict):
+            record.args = {key: redact_any(item) for key, item in record.args.items()}
+        elif record.args:
+            record.args = tuple(redact_any(item) for item in record.args)
+        if record.exc_text:
+            record.exc_text = redact_text(record.exc_text)
+        return True
+
+
+def install_log_redaction() -> None:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    filt = RedactSecretsFilter()
+    logging.getLogger("httpx").addFilter(filt)
+    logging.getLogger("httpcore").addFilter(filt)
+    root = logging.getLogger()
+    if not any(isinstance(existing, RedactSecretsFilter) for existing in root.filters):
+        root.addFilter(filt)
+    for handler in root.handlers:
+        if not any(isinstance(existing, RedactSecretsFilter) for existing in handler.filters):
+            handler.addFilter(filt)

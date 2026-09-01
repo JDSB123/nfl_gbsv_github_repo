@@ -1,6 +1,11 @@
 {
   "version": "2.0",
   "logging": {
+    "logLevel": {
+      "default": "Information",
+      "httpx": "Warning",
+      "httpcore": "Warning"
+    },
     "applicationInsights": {
       "samplingSettings": {
         "isEnabled": true,
