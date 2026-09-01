@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     gbsv_nfl_env: str = "dev"
     log_level: str = "INFO"
     gbsv_nfl_enable_board_timer: bool = False
+    gbsv_nfl_blob_container: str | None = None
 
 
 @lru_cache

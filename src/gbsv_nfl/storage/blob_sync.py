@@ -1,0 +1,137 @@
+"""Blob persistence for Flex Consumption. Local CLI stays on the filesystem."""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Protocol
+
+logger = logging.getLogger(__name__)
+
+LATEST_BOARD_BLOB = "predictions/latest.json"
+
+
+class BlobContainer(Protocol):
+    def download_blob(self, name: str) -> bytes | None: ...
+
+    def upload_blob(self, name: str, data: bytes) -> None: ...
+
+    def list_blobs(self) -> Iterator[str]: ...
+
+
+def _first_env(*names: str) -> str:
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def blob_persistence_configured() -> bool:
+    account = _first_env(
+        "AzureWebJobsStorage__accountName",
+        "AZUREWEBJOBSSTORAGE__ACCOUNTNAME",
+    )
+    container = _first_env("GBSV_NFL_BLOB_CONTAINER")
+    return bool(account and container)
+
+
+def open_container() -> BlobContainer | None:
+    if not blob_persistence_configured():
+        return None
+    return AzureBlobContainer()
+
+
+class AzureBlobContainer:
+    """User-assigned managed-identity client for the GBSV data container."""
+
+    def __init__(self) -> None:
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobServiceClient
+
+        account = _first_env(
+            "AzureWebJobsStorage__accountName",
+            "AZUREWEBJOBSSTORAGE__ACCOUNTNAME",
+        )
+        container_name = _first_env("GBSV_NFL_BLOB_CONTAINER")
+        client_id = _first_env(
+            "AzureWebJobsStorage__clientId",
+            "AZUREWEBJOBSSTORAGE__CLIENTID",
+        )
+        if not account or not container_name:
+            raise RuntimeError("blob persistence is not configured")
+        if not client_id:
+            raise RuntimeError("AzureWebJobsStorage__clientId is required for blob persistence")
+        credential = DefaultAzureCredential(managed_identity_client_id=client_id)
+        service = BlobServiceClient(
+            account_url=f"https://{account}.blob.core.windows.net",
+            credential=credential,
+        )
+        self._container = service.get_container_client(container_name)
+
+    def download_blob(self, name: str) -> bytes | None:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        try:
+            return bytes(self._container.download_blob(name).readall())
+        except ResourceNotFoundError:
+            return None
+
+    def upload_blob(self, name: str, data: bytes) -> None:
+        self._container.upload_blob(name, data, overwrite=True)
+
+    def list_blobs(self) -> Iterator[str]:
+        for blob in self._container.list_blobs():
+            name = blob.name
+            if name:
+                yield name
+
+
+def hydrate_latest_board(data_dir: Path, container: BlobContainer | None = None) -> bool:
+    client = container if container is not None else open_container()
+    if client is None:
+        return False
+    payload = client.download_blob(LATEST_BOARD_BLOB)
+    if payload is None:
+        return False
+    path = data_dir / LATEST_BOARD_BLOB
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    logger.info("hydrated %s from blob (%d bytes)", LATEST_BOARD_BLOB, len(payload))
+    return True
+
+
+def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> int:
+    client = container if container is not None else open_container()
+    if client is None:
+        return 0
+    count = 0
+    for name in client.list_blobs():
+        payload = client.download_blob(name)
+        if payload is None:
+            continue
+        path = data_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        count += 1
+    logger.info("hydrated %d blobs into %s", count, data_dir)
+    return count
+
+
+def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> int:
+    client = container if container is not None else open_container()
+    if client is None:
+        return 0
+    if not data_dir.exists():
+        return 0
+    count = 0
+    for path in sorted(data_dir.rglob("*")):
+        if not path.is_file() or path.name.endswith(".tmp"):
+            continue
+        relative = path.relative_to(data_dir).as_posix()
+        client.upload_blob(relative, path.read_bytes())
+        count += 1
+    logger.info("persisted %d files from %s to blob", count, data_dir)
+    return count
