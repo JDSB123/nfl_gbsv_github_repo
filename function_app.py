@@ -12,12 +12,14 @@ from pydantic import SecretStr
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME
-from gbsv_nfl.pipeline.board import load_latest_board
+from gbsv_nfl.logging_redact import install_log_redaction
+from gbsv_nfl.pipeline.board import load_latest_board, public_board_view
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import hydrate_data_dir, hydrate_latest_board, persist_data_dir
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
+install_log_redaction()
 
 HOSTED_CAPTURE_LIMIT = 1
 
@@ -87,18 +89,7 @@ def predictions(req: func.HttpRequest) -> func.HttpResponse:
                 "staking_policy": "PASS",
             }
         )
-    return _json_response(
-        {
-            "status": "AVAILABLE",
-            "staking_policy": payload.get("staking_policy", "PASS"),
-            "model_version": payload.get("model_version"),
-            "run_id": payload.get("run_id"),
-            "season": payload.get("season"),
-            "game_count": payload.get("game_count"),
-            "board_sha256": payload.get("board_sha256"),
-            "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
-        }
-    )
+    return _json_response(public_board_view(payload))
 
 
 @app.timer_trigger(
