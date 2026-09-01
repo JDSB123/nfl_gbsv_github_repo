@@ -96,6 +96,62 @@ def test_predictions_hydrates_latest_board_from_blob(
     assert body["staking_policy"] == "PASS"
     assert body["model_version"] == "pred-v1.0.0"
     assert body["game_count"] == 16
+    assert body["quoted_cell_games"] == 0
+    assert body["quoted_games"] == []
+    assert body["expected_cells_per_game"] == 15
+
+
+def test_predictions_includes_captured_game_cells(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = tmp_path / "data"
+    latest = data_dir / "predictions" / "latest.json"
+    latest.parent.mkdir(parents=True, exist_ok=True)
+    latest.write_text(
+        json.dumps(
+            {
+                "staking_policy": "PASS",
+                "model_version": "pred-v1.0.0",
+                "run_id": "20260901T200707Z",
+                "season": 2026,
+                "game_count": 1,
+                "board_sha256": "abc",
+                "capture": {"game_id": "game-1", "observed_count": 9, "inserted_count": 9},
+                "games": [
+                    {
+                        "game": {
+                            "game_id": "game-1",
+                            "week": 1,
+                            "home_team_id": "SEA",
+                            "away_team_id": "NE",
+                        },
+                        "quoted_cell_count": 9,
+                        "cells": [
+                            {
+                                "segment": "FG",
+                                "market": "spread",
+                                "availability": "AVAILABLE",
+                                "decision": "PASS",
+                                "clv": None,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GBSV_NFL_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("AzureWebJobsStorage__accountName", raising=False)
+    monkeypatch.delenv("GBSV_NFL_BLOB_CONTAINER", raising=False)
+    response = predictions(_request("predictions"))
+    body = json.loads(response.get_body())
+    assert response.status_code == 200
+    assert body["capture"]["game_id"] == "game-1"
+    assert body["quoted_cell_games"] == 1
+    assert body["quoted_games"][0]["cells"][0]["decision"] == "PASS"
+    assert body["quoted_games"][0]["cells"][0]["clv"] is None
 
 
 def test_board_timer_is_disabled_by_default(
