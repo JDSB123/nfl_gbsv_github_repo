@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from typing import cast
+from unittest.mock import MagicMock
 
 import azure.functions as func
 import pytest
@@ -52,12 +53,49 @@ def test_predictions_without_board_is_unavailable(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GBSV_NFL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("AzureWebJobsStorage__accountName", raising=False)
+    monkeypatch.delenv("GBSV_NFL_BLOB_CONTAINER", raising=False)
     response = predictions(_request("predictions"))
     body = json.loads(response.get_body())
     assert response.status_code == 200
     assert body["status"] == "UNAVAILABLE"
     assert body["expected_cells_per_game"] == 15
     assert body["staking_policy"] == "PASS"
+
+
+def test_predictions_hydrates_latest_board_from_blob(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GBSV_NFL_DATA_DIR", str(data_dir))
+
+    def _hydrate(target: Path) -> bool:
+        latest = target / "predictions" / "latest.json"
+        latest.parent.mkdir(parents=True, exist_ok=True)
+        latest.write_text(
+            json.dumps(
+                {
+                    "staking_policy": "PASS",
+                    "model_version": "pred-v1.0.0",
+                    "run_id": "20260901T160000Z",
+                    "season": 2026,
+                    "game_count": 16,
+                    "board_sha256": "abc",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return True
+
+    monkeypatch.setattr("function_app.hydrate_latest_board", _hydrate)
+    response = predictions(_request("predictions"))
+    body = json.loads(response.get_body())
+    assert response.status_code == 200
+    assert body["status"] == "AVAILABLE"
+    assert body["staking_policy"] == "PASS"
+    assert body["model_version"] == "pred-v1.0.0"
+    assert body["game_count"] == 16
 
 
 def test_board_timer_is_disabled_by_default(
@@ -67,3 +105,23 @@ def test_board_timer_is_disabled_by_default(
     monkeypatch.delenv("GBSV_NFL_ENABLE_BOARD_TIMER", raising=False)
     timer = type("Timer", (), {"past_due": False})()
     board_timer(cast(func.TimerRequest, timer))
+
+
+def test_board_timer_captures_and_persists_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GBSV_NFL_ENABLE_BOARD_TIMER", "true")
+    monkeypatch.setenv("GBSV_NFL_DATA_DIR", str(tmp_path / "data"))
+    hydrate = MagicMock(return_value=0)
+    persist = MagicMock(return_value=2)
+    result = MagicMock(run_id="run", game_count=16, board_sha256="abc")
+    run_board = MagicMock(return_value=result)
+    monkeypatch.setattr("function_app.hydrate_data_dir", hydrate)
+    monkeypatch.setattr("function_app.persist_data_dir", persist)
+    monkeypatch.setattr("gbsv_nfl.pipeline.board.run_prediction_board", run_board)
+    timer = type("Timer", (), {"past_due": False})()
+    board_timer(cast(func.TimerRequest, timer))
+    hydrate.assert_called_once()
+    persist.assert_called_once()
+    assert run_board.call_args.kwargs["capture_limit"] == 1

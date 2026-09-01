@@ -43,6 +43,7 @@ steps:
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: succeededOrFailed()
+    continueOnError: true
     inputs:
       testResultsFormat: JUnit
       testResultsFiles: ${{ parameters.artifactStagingDirectory }}/test-results/junit.xml
@@ -51,6 +52,7 @@ steps:
   - task: PublishCodeCoverageResults@2
     displayName: Publish coverage results
     condition: succeededOrFailed()
+    continueOnError: true
     inputs:
       summaryFileLocation: ${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml
 

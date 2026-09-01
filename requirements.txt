@@ -1,4 +1,6 @@
 azure-functions>=1.24,<2
+azure-identity>=1.21,<2
+azure-storage-blob>=12.24,<13
 httpx>=0.28.1,<0.29
 pandas>=2.2,<3
 pydantic>=2.11,<3

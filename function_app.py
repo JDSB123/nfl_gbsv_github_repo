@@ -14,9 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.pipeline.board import load_latest_board
 from gbsv_nfl.settings import Settings
+from gbsv_nfl.storage.blob_sync import hydrate_data_dir, hydrate_latest_board, persist_data_dir
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
+
+HOSTED_CAPTURE_LIMIT = 1
 
 
 def _is_configured(secret: SecretStr | None) -> bool:
@@ -73,6 +76,9 @@ def predictions(req: func.HttpRequest) -> func.HttpResponse:
     settings = Settings()
     payload = load_latest_board(settings.gbsv_nfl_data_dir)
     if payload is None:
+        hydrate_latest_board(settings.gbsv_nfl_data_dir)
+        payload = load_latest_board(settings.gbsv_nfl_data_dir)
+    if payload is None:
         return _json_response(
             {
                 "status": "UNAVAILABLE",
@@ -101,7 +107,7 @@ def predictions(req: func.HttpRequest) -> func.HttpResponse:
     run_on_startup=False,
 )
 def board_timer(timer: func.TimerRequest) -> None:
-    """Optional slate job. Disabled unless GBSV_NFL_ENABLE_BOARD_TIMER is true."""
+    """Daily slate job. Capture is one paid event; observations persist to blob."""
     del timer
     settings = Settings()
     if not settings.gbsv_nfl_enable_board_timer:
@@ -111,9 +117,11 @@ def board_timer(timer: func.TimerRequest) -> None:
 
     from gbsv_nfl.pipeline.board import run_prediction_board
 
+    hydrate_data_dir(settings.gbsv_nfl_data_dir)
     now = datetime.now(UTC)
     season = now.year if now.month >= 8 else now.year - 1
-    result = run_prediction_board(settings, season, capture_limit=0)
+    result = run_prediction_board(settings, season, capture_limit=HOSTED_CAPTURE_LIMIT)
+    persist_data_dir(settings.gbsv_nfl_data_dir)
     logger.info(
         "board timer wrote run_id=%s games=%s sha=%s",
         result.run_id,
