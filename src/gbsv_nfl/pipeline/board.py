@@ -202,6 +202,91 @@ def grade_prediction_board(
     return grades
 
 
+_CELL_VIEW_KEYS = (
+    "segment",
+    "market",
+    "availability",
+    "decision",
+    "bookmaker",
+    "line",
+    "american_price",
+    "clv",
+    "clv_unavailable_reason",
+    "reason",
+)
+
+
+def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compact hosted view. Full cells only for the captured game."""
+    capture = payload.get("capture")
+    captured_game_id: str | None = None
+    if isinstance(capture, dict):
+        game_id = capture.get("game_id")
+        if isinstance(game_id, str):
+            captured_game_id = game_id
+    games_in = payload.get("games")
+    games = games_in if isinstance(games_in, list) else []
+    quoted_cell_games = 0
+    full_15_union_count = 0
+    quoted_games: list[dict[str, Any]] = []
+    for entry in games:
+        if not isinstance(entry, dict):
+            continue
+        quoted = entry.get("quoted_cell_count", 0)
+        if not isinstance(quoted, int):
+            quoted = 0
+        if quoted > 0:
+            quoted_cell_games += 1
+        if quoted == 15:
+            full_15_union_count += 1
+        game_obj = entry.get("game")
+        game = game_obj if isinstance(game_obj, dict) else {}
+        game_id = game.get("game_id")
+        include = quoted > 0 or (captured_game_id is not None and game_id == captured_game_id)
+        if not include:
+            continue
+        summary: dict[str, Any] = {
+            "game_id": game_id,
+            "week": game.get("week"),
+            "kickoff_utc": game.get("kickoff_utc"),
+            "home_team_id": game.get("home_team_id"),
+            "away_team_id": game.get("away_team_id"),
+            "quoted_cell_count": quoted,
+        }
+        if captured_game_id is not None and game_id == captured_game_id:
+            cells_in = entry.get("cells")
+            cells: list[dict[str, Any]] = []
+            if isinstance(cells_in, list):
+                for cell in cells_in:
+                    if isinstance(cell, dict):
+                        cells.append({key: cell.get(key) for key in _CELL_VIEW_KEYS})
+            summary["cells"] = cells
+        quoted_games.append(summary)
+    coverage_in = payload.get("coverage_matrix")
+    coverage_src = coverage_in if isinstance(coverage_in, dict) else {}
+    return {
+        "status": "AVAILABLE",
+        "staking_policy": payload.get("staking_policy", "PASS"),
+        "model_version": payload.get("model_version"),
+        "run_id": payload.get("run_id"),
+        "season": payload.get("season"),
+        "game_count": payload.get("game_count"),
+        "board_sha256": payload.get("board_sha256"),
+        "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
+        "capture": capture if isinstance(capture, dict) else None,
+        "quoted_cell_games": quoted_cell_games,
+        "full_15_union_count": full_15_union_count,
+        "coverage": {
+            "observation_count": coverage_src.get("observation_count"),
+            "book_count": coverage_src.get("book_count"),
+            "full_15_book_game_count": coverage_src.get("full_15_book_game_count"),
+            "max_quoted_cells_by_book": coverage_src.get("max_quoted_cells_by_book"),
+            "max_quoted_cells_union": coverage_src.get("max_quoted_cells_union"),
+        },
+        "quoted_games": quoted_games,
+    }
+
+
 def load_latest_board(data_dir: Path) -> dict[str, Any] | None:
     latest = data_dir / "predictions" / "latest.json"
     if not latest.is_file():
