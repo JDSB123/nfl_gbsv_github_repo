@@ -11,3 +11,11 @@ def test_verify_script_falls_back_when_arm_hostname_is_empty() -> None:
     assert "staking_policy" in script
     assert "Do not invoke /fetch/nfl" in script
     assert 'curl -sS -o "$tmp_dir/fetch' not in script
+    assert 'health.get("production_fetch") != "/fetch/nfl"' in script
+    assert 'predictions.get("production_fetch") != "/fetch/nfl"' in script
+
+
+def test_bicep_disables_board_timer() -> None:
+    bicep = Path("infra/resources.bicep").read_text(encoding="utf-8")
+    assert "GBSV_NFL_ENABLE_BOARD_TIMER: 'false'" in bicep
+    assert "GBSV_NFL_ENABLE_BOARD_TIMER: 'true'" not in bicep

@@ -7,7 +7,6 @@ if [[ -z "${AZURE_RESOURCE_GROUP:-}" ]]; then
 fi
 
 trim() {
-  # Azure CLI TSV can include CR or the literal string "None"/"null".
   local value="${1:-}"
   value="${value//$'\r'/}"
   value="${value#"${value%%[![:space:]]*}"}"
@@ -50,8 +49,6 @@ resolve_default_host_name() {
     host="$(trim "$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "properties.defaultHostName" -o tsv 2>/dev/null || true)")"
   fi
   if [[ -z "$host" ]]; then
-    # Flex Consumption + some WIF identities return an empty defaultHostName even
-    # when the app exists. The Azure default hostname is deterministic.
     host="${function_app_name}.azurewebsites.net"
     echo "WARN: ARM defaultHostName empty for $function_app_name; using $host" >&2
   fi
@@ -119,6 +116,8 @@ with open(predictions_path, "r", encoding="utf-8") as handle:
 
 if health.get("status") != "ready":
     raise SystemExit("health payload did not report status=ready")
+if health.get("production_fetch") != "/fetch/nfl":
+    raise SystemExit("health payload production_fetch is not /fetch/nfl")
 
 cells = scope.get("cells")
 if scope.get("count") != 15:
@@ -136,10 +135,13 @@ if predictions.get("expected_cells_per_game") != 15:
     raise SystemExit("predictions payload did not report 15 cells")
 if predictions.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
     raise SystemExit("predictions payload status is not AVAILABLE or UNAVAILABLE")
+if predictions.get("production_fetch") != "/fetch/nfl":
+    raise SystemExit("predictions payload production_fetch is not /fetch/nfl")
 
 print(
     {
         "function_status": health.get("status"),
+        "production_fetch": health.get("production_fetch"),
         "scope_count": scope.get("count"),
         "unique_cells": len(unique_cells),
         "predictions_status": predictions.get("status"),
