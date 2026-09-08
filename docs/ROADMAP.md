@@ -1,6 +1,6 @@
 # GBSV NFL Roadmap
 
-Updated: 2026-08-31 UTC
+Updated: 2026-09-08 UTC
 
 ## Delivered locally
 
@@ -44,23 +44,24 @@ Updated: 2026-08-31 UTC
 - Live event-odds capture verified for quote date `2026-08-30` (144 observations, all 12 documented keys requested).
 - Bookmaker-level coverage remains partial (`full_15_count=0`, `max_quoted_cells=13`).
 - Game-level union coverage reached 15/15 for **one** upcoming game (NE @ SEA) across multiple books.
-- Historical featured entitlement is proven. Historical additional/period markets are not.
+- Historical featured entitlement is proven. Historical additional/period markets are not a trained 1Q/team-total family.
 - Virtual Crossing live capability probe succeeded for two resolved venues; historical-forecast entitlement remains unproven.
 - xAI/Grok is configured locally but is not a canonical sports-data or odds source and has no production adapter.
 - Action Network account credentials are not API authorization and will not be used for scraping or undocumented endpoints.
-- Hosted Function App health/scope authenticated 200 with exactly 15 cells. Pipeline 12 verify has not yet passed end-to-end.
 
 Keys must be supplied through ignored `.env` or process environment, never chat or source control.
 
-## Prediction factory (2026-08-31)
+## Prediction factory (2026-08-31, hosted 2026-09-08)
 
 - Versioned 15-cell board: `uv run gbsv-nfl pipeline board --season 2026 --capture-limit 0`
 - Book × cell coverage matrix: `uv run gbsv-nfl reports coverage-matrix`
 - Grading: `uv run gbsv-nfl pipeline grade --board <board.json> --fg-home N --fg-away N`
 - Hosted `/api/predictions` returns latest board metadata or explicit UNAVAILABLE
-- TimerTrigger exists and is **disabled** unless `GBSV_NFL_ENABLE_BOARD_TIMER=true`
-- FG score-model v0 keep rule registered; team totals stay UNAVAILABLE
+- **The only production paid capture is `/fetch/nfl`.** Health, scope, predictions, and the timer never capture.
+- TimerTrigger exists as a refuse-only function. `GBSV_NFL_ENABLE_BOARD_TIMER=false`.
+- FG score-model v0 keep rule registered; team totals stay UNAVAILABLE as trained families
 - Staking policy remains PASS
+- Hosted pipeline **nfl-gbsv-ci 2435** (SHA `a0907bf`) Validate → Deploy → Verify succeeded 2026-09-08. Verify did not invoke `/fetch/nfl`.
 
 ## Next local engineering increments
 
@@ -73,6 +74,6 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 - Azure discovery, dedicated-resource deployment, and protected `main` exist. No shared resource was repurposed.
 - Code host is Azure DevOps repo `nfl_gbsv_AZDO` only. There is no GitHub product repo.
-- Hosted HTTP surface is proven independently of pipeline 12. CD verify is still the remaining hosted gate.
-- Complete bookmaker-level historical movement for all 15 cells remains unproven.
-- No production staking until genuine two-quote CLV and book-complete cells exist.
+- Hosted HTTP surface is live: `/fetch/nfl` is the only paid path; health/scope/predictions are read-only; CD verify of pipeline 2435 passed.
+- Complete bookmaker-level historical movement for all 15 cells remains unproven as a staking series.
+- No production staking until genuine two-quote CLV beat-close > 0.50 and book-complete cells exist.
