@@ -82,6 +82,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 health_url="https://${default_host_name}/api/health"
 scope_url="https://${default_host_name}/api/scope"
 predictions_url="https://${default_host_name}/api/predictions"
+# Do not invoke /fetch/nfl. That path is the paid production capture.
 
 health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
 if [[ "$health_status" != "200" ]]; then
