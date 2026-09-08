@@ -208,12 +208,49 @@ _CELL_VIEW_KEYS = (
     "availability",
     "decision",
     "bookmaker",
+    "book_class",
     "line",
     "american_price",
+    "sharp_bookmaker",
+    "sharp_line",
+    "sharp_american_price",
+    "square_bookmaker",
+    "square_line",
+    "square_american_price",
+    "sharp_square_status",
+    "sharp_square_line_delta",
+    "sharp_square_price_delta",
+    "sharp_book_count",
+    "square_book_count",
     "clv",
     "clv_unavailable_reason",
     "reason",
 )
+
+
+def _sharp_square_summary(cells: list[dict[str, Any]]) -> dict[str, Any]:
+    compared = 0
+    line_disagree = 0
+    sharp_only = 0
+    square_only = 0
+    for cell in cells:
+        status = cell.get("sharp_square_status")
+        if status == "sharp_vs_square":
+            compared += 1
+            delta = cell.get("sharp_square_line_delta")
+            if delta not in (None, 0, 0.0):
+                line_disagree += 1
+        elif status == "sharp_only":
+            sharp_only += 1
+        elif status == "square_only":
+            square_only += 1
+    return {
+        "cells_compared": compared,
+        "cells_line_disagree": line_disagree,
+        "cells_sharp_only": sharp_only,
+        "cells_square_only": square_only,
+        "note": "diagnostic prior; does not change PASS",
+    }
 
 
 def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
@@ -229,6 +266,7 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
     quoted_cell_games = 0
     full_15_union_count = 0
     quoted_games: list[dict[str, Any]] = []
+    captured_cells: list[dict[str, Any]] = []
     for entry in games:
         if not isinstance(entry, dict):
             continue
@@ -261,6 +299,8 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(cell, dict):
                         cells.append({key: cell.get(key) for key in _CELL_VIEW_KEYS})
             summary["cells"] = cells
+            summary["sharp_square"] = _sharp_square_summary(cells)
+            captured_cells = cells
         quoted_games.append(summary)
     coverage_in = payload.get("coverage_matrix")
     coverage_src = coverage_in if isinstance(coverage_in, dict) else {}
@@ -283,6 +323,7 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
             "max_quoted_cells_by_book": coverage_src.get("max_quoted_cells_by_book"),
             "max_quoted_cells_union": coverage_src.get("max_quoted_cells_union"),
         },
+        "sharp_square": _sharp_square_summary(captured_cells),
         "quoted_games": quoted_games,
     }
 
