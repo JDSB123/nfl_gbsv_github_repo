@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
+from gbsv_nfl.canonical.bookmakers import book_class
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME, Market, Segment
 from gbsv_nfl.domain.models import (
     AvailabilityStatus,
@@ -16,6 +17,7 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.policy import MODEL_VERSION, locked_family
+from gbsv_nfl.evaluation.sharp_square import analyze_quotes, cell_quotes
 
 
 class PredictionCell(FrozenModel):
@@ -33,6 +35,7 @@ class PredictionCell(FrozenModel):
     model_family: str
     provider: str | None = None
     bookmaker: str | None = None
+    book_class: str | None = None
     line: float | None = None
     american_price: int | None = None
     decimal_price: float | None = None
@@ -49,28 +52,17 @@ class PredictionCell(FrozenModel):
     reason: str | None = None
     warnings: tuple[str, ...] = ()
     provenance: tuple[str, ...] = ()
-
-
-def _latest_quote(
-    observations: Sequence[OddsObservation],
-    game_id: str,
-    segment: Segment,
-    market: Market,
-    as_of: datetime,
-    kickoff: datetime,
-) -> OddsObservation | None:
-    quotes = [
-        observation
-        for observation in observations
-        if observation.game_id == game_id
-        and observation.segment is segment
-        and observation.market is market
-        and observation.provider_timestamp_utc <= as_of
-        and observation.provider_timestamp_utc < kickoff
-    ]
-    if not quotes:
-        return None
-    return max(quotes, key=lambda item: item.provider_timestamp_utc)
+    sharp_bookmaker: str | None = None
+    sharp_line: float | None = None
+    sharp_american_price: int | None = None
+    square_bookmaker: str | None = None
+    square_line: float | None = None
+    square_american_price: int | None = None
+    sharp_square_status: str = "unavailable"
+    sharp_square_line_delta: float | None = None
+    sharp_square_price_delta: int | None = None
+    sharp_book_count: int = 0
+    square_book_count: int = 0
 
 
 def _two_print_count(
@@ -117,7 +109,7 @@ def build_prediction_cells(
     for expected in EXPECTED_CELLS:
         state = by_key[(expected.segment, expected.market)]
         family = locked_family(state.segment, state.market)
-        quote = _latest_quote(
+        quotes = cell_quotes(
             observations,
             game.game_id,
             state.segment,
@@ -125,6 +117,8 @@ def build_prediction_cells(
             as_of,
             game.scheduled_start_utc,
         )
+        analysis = analyze_quotes(quotes)
+        quote = analysis.display
         prints = _two_print_count(
             observations,
             game.game_id,
@@ -140,6 +134,8 @@ def build_prediction_cells(
             warnings.append("locked family is unavailable; do not infer from other segments")
         if state.availability is AvailabilityStatus.AVAILABLE:
             warnings.append("quoted; production decision remains PASS")
+        if analysis.status == "sharp_vs_square":
+            warnings.append("sharp vs square is diagnostic; it does not change PASS")
         freshness = None
         if quote is not None:
             freshness = int((as_of - quote.provider_timestamp_utc).total_seconds())
@@ -159,8 +155,13 @@ def build_prediction_cells(
                 decision=state.decision,
                 model_version=model_version,
                 model_family=family,
-                provider=state.provider,
-                bookmaker=state.bookmaker,
+                provider=quote.provider if quote else state.provider,
+                bookmaker=quote.bookmaker if quote else state.bookmaker,
+                book_class=(
+                    book_class(quote.bookmaker).value
+                    if quote is not None
+                    else (book_class(state.bookmaker).value if state.bookmaker else None)
+                ),
                 line=quote.line if quote else None,
                 american_price=quote.american_price if quote else None,
                 decimal_price=quote.decimal_price if quote else None,
@@ -177,6 +178,21 @@ def build_prediction_cells(
                 reason=state.reason,
                 warnings=tuple(warnings),
                 provenance=state.provenance,
+                sharp_bookmaker=analysis.sharp.bookmaker if analysis.sharp else None,
+                sharp_line=analysis.sharp.line if analysis.sharp else None,
+                sharp_american_price=(
+                    analysis.sharp.american_price if analysis.sharp else None
+                ),
+                square_bookmaker=analysis.square.bookmaker if analysis.square else None,
+                square_line=analysis.square.line if analysis.square else None,
+                square_american_price=(
+                    analysis.square.american_price if analysis.square else None
+                ),
+                sharp_square_status=analysis.status,
+                sharp_square_line_delta=analysis.line_delta,
+                sharp_square_price_delta=analysis.price_delta,
+                sharp_book_count=analysis.sharp_book_count,
+                square_book_count=analysis.square_book_count,
             )
         )
     if len(cells) != EXPECTED_CELLS_PER_GAME:
@@ -218,6 +234,7 @@ def complete_unavailable_board(
             reason=state.reason,
             warnings=("no direct quotes at as-of",),
             provenance=state.provenance,
+            sharp_square_status="unavailable",
         )
         for state in states
     )
