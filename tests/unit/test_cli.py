@@ -204,6 +204,46 @@ def test_reports_readiness_artifact_blocks_when_not_ready() -> None:
     assert "test blocker" in result.stdout
 
 
+@patch("gbsv_nfl.cli.build_today_pick_card")
+def test_reports_picks_today_outputs_research_card(mock_build_card: MagicMock) -> None:
+    mock_build_card.return_value.payload = {
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "tracking_leans": [],
+        "games": [],
+    }
+    mock_build_card.return_value.artifact_path = None
+
+    result = runner.invoke(app, ["reports", "picks-today", "--season", "2026"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["staking_policy"] == "PASS"
+    assert payload["official_bet_count"] == 0
+    mock_build_card.assert_called_once()
+
+
+@patch("gbsv_nfl.cli.write_today_pick_card")
+def test_reports_picks_today_can_write_artifact(mock_write_card: MagicMock) -> None:
+    mock_write_card.return_value.payload = {
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "tracking_leans": [],
+        "games": [],
+    }
+    mock_write_card.return_value.artifact_path = Path("data/picks/card.json")
+
+    result = runner.invoke(
+        app,
+        ["reports", "picks-today", "--season", "2026", "--write-artifact"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["artifact_path"] == "data/picks/card.json"
+    mock_write_card.assert_called_once()
+
+
 @patch("gbsv_nfl.cli.NflverseSchedules")
 @patch("gbsv_nfl.cli.TheOddsApi")
 @patch("gbsv_nfl.cli.capture_upcoming_odds_snapshots")

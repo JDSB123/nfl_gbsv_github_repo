@@ -144,6 +144,7 @@ fi
 health_url="https://${default_host_name}${route_base}/health"
 scope_url="https://${default_host_name}${route_base}/scope"
 predict_url="https://${default_host_name}${route_base}/predict?game_id=postdeploy-smoke"
+picks_url="https://${default_host_name}${route_base}/picks/today?season=2026&lookahead_hours=24"
 
 health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
 if [[ "$health_status" != "200" ]]; then
@@ -166,17 +167,33 @@ if [[ "$predict_status" != "200" && "$predict_status" != "503" ]]; then
   exit 1
 fi
 
-python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predict.json" "$predict_status" <<'PY'
+picks_status="$(curl -sS -o "$tmp_dir/picks.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$picks_url")"
+if [[ "$picks_status" != "200" && "$picks_status" != "503" ]]; then
+  echo "Picks endpoint returned HTTP $picks_status." >&2
+  cat "$tmp_dir/picks.json" >&2
+  exit 1
+fi
+
+python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predict.json" "$predict_status" "$tmp_dir/picks.json" "$picks_status" <<'PY'
 import json
 import sys
 
-health_path, scope_path, predict_path, predict_status = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+(
+  health_path,
+  scope_path,
+  predict_path,
+  predict_status,
+  picks_path,
+  picks_status,
+) = sys.argv[1:]
 with open(health_path, "r", encoding="utf-8") as handle:
     health = json.load(handle)
 with open(scope_path, "r", encoding="utf-8") as handle:
     scope = json.load(handle)
 with open(predict_path, "r", encoding="utf-8") as handle:
     predict = json.load(handle)
+with open(picks_path, "r", encoding="utf-8") as handle:
+  picks = json.load(handle)
 
 if health.get("status") != "ready":
     raise SystemExit("health payload did not report status=ready")
@@ -201,6 +218,18 @@ if predict_status == "503" and predict.get("ready") is not False:
 if not isinstance(market_states, list) or len(market_states) != 15:
     raise SystemExit("predict payload did not contain 15 market states")
 
+if picks.get("staking_policy") != "PASS":
+  raise SystemExit("picks payload staking_policy is not PASS")
+if picks.get("official_bet_count") != 0:
+  raise SystemExit("picks payload emitted official bets while policy is PASS")
+if picks_status == "503" and picks.get("ready") is not False:
+  raise SystemExit("picks fail-closed response did not report ready=false")
+if picks_status == "200":
+  if picks.get("ready") is not True:
+    raise SystemExit("picks ready response did not report ready=true")
+  if not isinstance(picks.get("games"), list):
+    raise SystemExit("picks ready response did not contain games list")
+
 print(
     {
         "function_status": health.get("status"),
@@ -209,6 +238,9 @@ print(
         "predict_http_status": int(predict_status),
         "predict_ready": predict.get("ready"),
         "market_states": len(market_states),
+        "picks_http_status": int(picks_status),
+        "picks_ready": picks.get("ready"),
+        "official_bet_count": picks.get("official_bet_count"),
     }
 )
 PY

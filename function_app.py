@@ -20,6 +20,7 @@ from gbsv_nfl.domain.models import (
     MarketState,
     complete_market_states,
 )
+from gbsv_nfl.evaluation.picks import build_today_pick_card
 from gbsv_nfl.evaluation.readiness import evaluate_readiness
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import hydrate_data_dir, open_container
@@ -39,7 +40,7 @@ def _is_configured(secret: SecretStr | None) -> bool:
 
 def _json_response(payload: dict[str, Any], status_code: int = 200) -> func.HttpResponse:
     return func.HttpResponse(
-        json.dumps(payload, separators=(",", ":")),
+        json.dumps(payload, separators=(",", ":"), allow_nan=False),
         status_code=status_code,
         mimetype="application/json",
     )
@@ -160,6 +161,47 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     )
 
 
+@app.route(route="picks/today", methods=["GET"])
+def picks_today(req: func.HttpRequest) -> func.HttpResponse:
+    """Return today's research pick card; official staking remains PASS."""
+    settings = Settings()
+    try:
+        season = _season_from_request(req)
+        lookahead_hours = _int_param(req, "lookahead_hours", 36)
+    except ValueError as error:
+        return _json_response({"error": str(error)}, status_code=400)
+    _hydrate_cloud_data(settings)
+    readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
+    if not readiness.ready:
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": "PASS",
+                "official_bet_count": 0,
+                "blockers": list(readiness.blockers),
+            },
+            status_code=503,
+        )
+    try:
+        card = build_today_pick_card(
+            settings.gbsv_nfl_data_dir,
+            season=season,
+            lookahead_hours=lookahead_hours,
+        ).payload
+    except Exception as error:
+        logger.exception("Pick-card generation failed")
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": "PASS",
+                "official_bet_count": 0,
+                "blockers": [f"pick-card generation failed: {type(error).__name__}"],
+            },
+            status_code=503,
+        )
+    return _json_response({"ready": True, **card})
+
+
 @app.route(route="data/upload", methods=["POST"])
 def upload_data_artifact(req: func.HttpRequest) -> func.HttpResponse:
     """Upload allowlisted readiness artifacts using the Function managed identity."""
@@ -204,6 +246,27 @@ def _hydrate_cloud_data(settings: Settings) -> None:
         return
     if hydrated:
         logger.info("Hydrated %d blob-backed data files", hydrated)
+
+
+def _season_from_request(req: func.HttpRequest) -> int:
+    raw = req.params.get("season")
+    if raw:
+        season = int(raw)
+        if season < 1920:
+            raise ValueError("season must be 1920 or later")
+        return season
+    now = datetime.now(UTC)
+    return now.year if now.month >= 8 else now.year - 1
+
+
+def _int_param(req: func.HttpRequest, name: str, default: int) -> int:
+    raw = req.params.get(name)
+    if not raw:
+        return default
+    value = int(raw)
+    if value < 1:
+        raise ValueError(f"{name} must be greater than zero")
+    return value
 
 
 def _parse_market_state_timestamp(state: MarketState) -> datetime:

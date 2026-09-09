@@ -110,6 +110,7 @@ key directly into a local shell variable with Azure CLI and send it in the
 - Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/health`
 - Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
 - Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
+- Research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
 
 Provider settings are configured in Azure via Key Vault references (no secret
 values in source control). Authenticated health reports both providers as
@@ -122,6 +123,10 @@ The project currently enforces exactly 15 segment-market states per game,
 immutable content-addressed raw payloads, UTC persisted timestamps, direct quotes
 only, and explicit unavailability provenance. Current bookmaker availability is
 not asserted until authenticated provider responses are captured.
+
+The pick-card endpoint may emit research `LEAN` rows, but official staking remains
+`PASS` and `official_bet_count` must be `0` until a separate operator-approved
+betting policy is enabled.
 
 See `START_HERE.md`, `AGENTS.md`, and `docs/ROADMAP.md` for governing constraints
 and delivery status.

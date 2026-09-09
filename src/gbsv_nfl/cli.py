@@ -12,6 +12,7 @@ from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.cli_models import models_app
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
+from gbsv_nfl.evaluation.picks import build_today_pick_card, write_today_pick_card
 from gbsv_nfl.evaluation.readiness import ReadinessThresholds, evaluate_readiness
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
@@ -407,6 +408,40 @@ def freshness_report(
     import dataclasses
 
     typer.echo(json.dumps(dataclasses.asdict(report), indent=2))
+
+
+@reports.command("picks-today")
+def picks_today_report(
+    season: Annotated[int, typer.Option(min=1920, help="NFL season to evaluate")],
+    lookahead_hours: Annotated[
+        int, typer.Option(min=1, help="Hours ahead from now to include on the card")
+    ] = 36,
+    write_artifact: Annotated[
+        bool,
+        typer.Option(
+            "--write-artifact/--no-write-artifact",
+            help="Persist the card under data/picks.",
+        ),
+    ] = False,
+) -> None:
+    settings = get_settings()
+    result = (
+        write_today_pick_card(
+            settings.gbsv_nfl_data_dir,
+            season=season,
+            lookahead_hours=lookahead_hours,
+        )
+        if write_artifact
+        else build_today_pick_card(
+            settings.gbsv_nfl_data_dir,
+            season=season,
+            lookahead_hours=lookahead_hours,
+        )
+    )
+    payload = dict(result.payload)
+    if result.artifact_path is not None:
+        payload["artifact_path"] = str(result.artifact_path)
+    typer.echo(json.dumps(payload, indent=2, allow_nan=False))
 
 
 @reports.command("readiness")

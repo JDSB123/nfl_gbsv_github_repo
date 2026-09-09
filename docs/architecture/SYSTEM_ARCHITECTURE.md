@@ -28,6 +28,7 @@ NFL only. Each game is represented by exactly 15 segment-market cells:
 - `GET /health`: secret-safe readiness status and provider key presence.
 - `GET /scope`: immutable 15-cell NFL scope.
 - `GET /predict?game_id=<game_id>`: readiness-gated 15-cell market states, fail-closed when blockers exist.
+- `GET /picks/today?season=<season>`: readiness-gated research card. It can emit `LEAN` rows, but official staking remains `PASS`.
 
 5. Cloud infrastructure (Bicep + azd)
 - Dedicated resource group: `nfl_gbsv_v1.26_az_rg`.

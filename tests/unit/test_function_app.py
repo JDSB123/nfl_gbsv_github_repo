@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import azure.functions as func
 import pytest
 
-from function_app import health, predict, scope, upload_data_artifact
+from function_app import health, picks_today, predict, scope, upload_data_artifact
 from gbsv_nfl.evaluation.readiness import ReadinessReport
 
 
@@ -162,3 +162,68 @@ def test_upload_data_artifact_uploads_allowlisted_blob(
     assert response.status_code == 200
     assert body == {"uploaded": "pipeline/2026-09-09/predictions.json", "bytes": 2}
     container.upload_blob.assert_called_once_with("pipeline/2026-09-09/predictions.json", b"[]")
+
+
+def test_picks_today_returns_fail_closed_when_readiness_fails() -> None:
+    with patch("function_app.evaluate_readiness") as mock_readiness:
+        mock_readiness.return_value = ReadinessReport(
+            ready=False,
+            generated_at_utc="2026-09-09T12:00:00+00:00",
+            quote_date_utc="2026-09-09",
+            blockers=("test blocker",),
+            evidence={},
+        )
+        request = func.HttpRequest(
+            method="GET",
+            url="https://localhost/picks/today?season=2026",
+            params={"season": "2026"},
+            body=b"",
+        )
+
+        response = picks_today(request)
+        body = json.loads(response.get_body())
+
+    assert response.status_code == 503
+    assert body["ready"] is False
+    assert body["staking_policy"] == "PASS"
+    assert body["official_bet_count"] == 0
+    assert body["blockers"] == ["test blocker"]
+
+
+@patch("function_app.build_today_pick_card")
+@patch("function_app.evaluate_readiness")
+@patch("function_app.hydrate_data_dir")
+def test_picks_today_returns_research_card(
+    mock_hydrate: MagicMock,
+    mock_readiness: MagicMock,
+    mock_card: MagicMock,
+) -> None:
+    mock_readiness.return_value = ReadinessReport(
+        ready=True,
+        generated_at_utc="2026-09-09T12:00:00+00:00",
+        quote_date_utc="2026-09-09",
+        blockers=(),
+        evidence={},
+    )
+    mock_card.return_value.payload = {
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "tracking_leans": [],
+        "games": [],
+    }
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/picks/today?season=2026&lookahead_hours=24",
+        params={"season": "2026", "lookahead_hours": "24"},
+        body=b"",
+    )
+
+    response = picks_today(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["staking_policy"] == "PASS"
+    assert body["official_bet_count"] == 0
+    mock_hydrate.assert_called_once()
+    mock_card.assert_called_once()
