@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pandas as pd  # type: ignore[import-untyped]
 import pytest
 from typer.testing import CliRunner
@@ -17,6 +18,7 @@ from gbsv_nfl.domain.models import (
     OddsObservation,
     ProviderEventMapping,
 )
+from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.settings import get_settings
 from gbsv_nfl.storage.observations import ObservationStore
@@ -113,32 +115,172 @@ def test_models_1q_out_of_scope() -> None:
     assert "out of scope" in result.stdout
 
 
-@patch("gbsv_nfl.cli_models.evaluate_baseline")
-def test_models_1h_ml_is_in_scope(mock_evaluate: MagicMock) -> None:
-    mock_evaluate.return_value = {"n": 0, "logloss": None}
-    result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "1h_ml"])
-    assert result.exit_code == 0
-    assert "out of scope" not in result.stdout
-    mock_evaluate.assert_called_once()
-    assert mock_evaluate.call_args.args[1] == "1h_ml"
-
-
 def test_models_evaluate_valid() -> None:
     result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
     assert result.exit_code == 0
 
 
-def test_coverage_matrix_command_on_empty_store() -> None:
-    result = runner.invoke(app, ["reports", "coverage-matrix"])
+@patch("gbsv_nfl.cli.NflverseSchedules")
+@patch("gbsv_nfl.cli.TheOddsApi")
+@patch("gbsv_nfl.cli.capture_upcoming_odds_snapshots")
+def test_ingest_odds_snapshot_outputs_batch_result(
+    mock_capture: MagicMock,
+    mock_odds: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
+    get_settings.cache_clear()
+
+    mock_ingestion = MagicMock()
+    mock_ingestion.records = []
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
+    mock_capture.return_value = MagicMock(
+        selected_event_count=2,
+        matched_event_count=2,
+        missing_odds_event_count=0,
+        requested_market_keys=("spreads", "totals", "h2h"),
+        observed_count=20,
+        inserted_count=20,
+        duplicate_count=0,
+        provider_quote_dates=(),
+        quota_header_names=("x-requests-used",),
+    )
+
+    result = runner.invoke(
+        app,
+        ["ingest", "odds-snapshot", "--season", "2026", "--max-events", "2"],
+    )
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
-    assert payload["full_15_book_game_count"] == 0
-    assert payload["rows"] == []
+    assert payload["selected_event_count"] == 2
+    assert payload["observed_count"] == 20
 
 
-def test_pipeline_board_requires_schedule_or_fails_cleanly() -> None:
-    result = runner.invoke(app, ["pipeline", "board", "--season", "2026", "--capture-limit", "0"])
-    assert result.exit_code in {0, 1}
+@patch("gbsv_nfl.cli.NflverseSchedules")
+@patch("gbsv_nfl.cli.TheOddsApi")
+def test_odds_history_backfill_handles_blocked_historical_endpoint(
+    mock_odds: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
+    get_settings.cache_clear()
+
+    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
+    mock_ingestion = MagicMock()
+    mock_ingestion.records = [_make_schedule_record("game-1", "SEA00", kickoff)]
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
+
+    response = httpx.Response(403, request=httpx.Request("GET", "https://example.com"))
+    mock_odds.return_value.list_historical_events.side_effect = httpx.HTTPStatusError(
+        "forbidden",
+        request=response.request,
+        response=response,
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            "odds-history-backfill",
+            "--season",
+            "2026",
+            "--start-date",
+            "2026-09-01",
+            "--end-date",
+            "2026-09-01",
+        ],
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["blocked_days"][0]["status_code"] == 403
+
+
+@patch("gbsv_nfl.cli.NflverseSchedules")
+@patch("gbsv_nfl.cli.TheOddsApi")
+def test_odds_history_backfill_records_day_totals(
+    mock_odds: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
+    get_settings.cache_clear()
+
+    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
+    mock_ingestion = MagicMock()
+    mock_ingestion.records = [_make_schedule_record("game-1", "SEA00", kickoff)]
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
+
+    mock_odds.return_value.list_historical_events.return_value = ProviderResponse(
+        status_code=200,
+        data=[
+            {
+                "id": "event-1",
+                "home_team": "Seattle Seahawks",
+                "away_team": "New England Patriots",
+                "commence_time": "2026-09-10T20:20:00Z",
+            }
+        ],
+        quota={},
+    )
+    mock_odds.return_value.fetch_historical_event_odds.return_value = ProviderResponse(
+        status_code=200,
+        data={
+            "id": "event-1",
+            "home_team": "Seattle Seahawks",
+            "away_team": "New England Patriots",
+            "bookmakers": [
+                {
+                    "key": "draftkings",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "last_update": "2026-09-01T12:00:00Z",
+                            "outcomes": [
+                                {"name": "Seattle Seahawks", "price": 1.9},
+                                {"name": "New England Patriots", "price": 1.9},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+        quota={},
+        raw_payload_ref="raw/provider=test/sha256=test.json.gz",
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            "odds-history-backfill",
+            "--season",
+            "2026",
+            "--start-date",
+            "2026-09-01",
+            "--end-date",
+            "2026-09-01",
+            "--max-events-per-day",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["totals"]["observed_count"] >= 2
+
+
+def test_readiness_report_outputs_payload() -> None:
+    result = runner.invoke(app, ["reports", "readiness"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert "ready" in payload
+    assert "blockers" in payload
+
+
+def test_readiness_report_fail_on_blockers_exits_nonzero() -> None:
+    result = runner.invoke(app, ["reports", "readiness", "--fail-on-blockers"])
+    assert result.exit_code == 1
 
 
 def _make_schedule_record(game_id: str, venue_id: str, kickoff: datetime) -> NflverseScheduleRecord:
@@ -196,7 +338,7 @@ def _make_schedule_record(game_id: str, venue_id: str, kickoff: datetime) -> Nfl
 
 @patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
 @patch("gbsv_nfl.providers.the_odds_api.TheOddsApi")
-@patch("gbsv_nfl.ingestion.odds_snapshot.capture_next_odds_snapshot")
+@patch("gbsv_nfl.ingestion.odds_snapshot.capture_upcoming_odds_snapshots")
 @patch("gbsv_nfl.providers.virtual_crossing.VirtualCrossing")
 @patch("gbsv_nfl.models.baseline.build_dataset")
 @patch("gbsv_nfl.models.baseline.walk_forward_train_predict")

@@ -17,6 +17,7 @@ variables:
   azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
   azureFunctionName: "azfnw4mvyt43ca5us"
   runDeploy: "true"
+  enforceReadiness: "true"
 
 stages:
   - stage: validate
@@ -34,8 +35,10 @@ stages:
 
   - stage: deploy_dev
     displayName: Deploy Non-Production
-    dependsOn: validate
-    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
+    dependsOn:
+      - validate
+      - readiness_gate
+    condition: and(succeeded('validate'), or(eq(variables['enforceReadiness'], 'false'), succeeded('readiness_gate')), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
     jobs:
       - deployment: deploy_dev
         displayName: Provision and deploy with azd
@@ -102,6 +105,33 @@ stages:
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                 export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                 scripts/ado/verify_postdeploy.sh
+
+  - stage: readiness_gate
+    displayName: Readiness Gate
+    dependsOn: validate
+    condition: eq(variables['enforceReadiness'], 'true')
+    jobs:
+      - job: readiness_gate
+        displayName: Evaluate local readiness blockers
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion)
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
+            displayName: Install pinned uv
+          - bash: uv sync --frozen --all-groups
+            displayName: Restore locked dependencies
+          - bash: |
+              uv run gbsv-nfl reports readiness --fail-on-blockers
+            displayName: Fail closed when readiness blockers exist
 
   - stage: rollback_gate
     displayName: Rollback Gate

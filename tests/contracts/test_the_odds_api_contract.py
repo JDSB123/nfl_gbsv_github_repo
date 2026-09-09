@@ -67,63 +67,56 @@ def test_capabilities_distinguish_documentation_from_actual_availability(tmp_pat
 
 
 @respx.mock
-def test_live_book_probe_requests_us_and_eu_and_classifies_pinnacle(tmp_path: Path) -> None:
-    respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events").mock(
-        return_value=httpx.Response(
-            200,
-            json=[
-                {
-                    "id": "evt-1",
-                    "home_team": "Seattle Seahawks",
-                    "away_team": "New England Patriots",
-                    "commence_time": "2026-09-10T00:20:00Z",
-                }
-            ],
-        )
+def test_historical_endpoints_use_documented_paths(tmp_path: Path) -> None:
+    events_route = respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
+        return_value=httpx.Response(200, json=[])
     )
-    odds_route = respx.get(f"{BASE_URL}/sports/{NFL_SPORT_KEY}/events/evt-1/odds").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "id": "evt-1",
-                "bookmakers": [
-                    {"key": "pinnacle", "markets": [{"key": "h2h", "outcomes": []}]},
-                    {"key": "draftkings", "markets": [{"key": "h2h", "outcomes": []}]},
-                ],
-            },
-        )
+    odds_route = respx.get(
+        f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/event-1/odds"
+    ).mock(return_value=httpx.Response(200, json={"bookmakers": []}))
+
+    adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
+    snapshot = datetime(2026, 9, 1, 23, 59, tzinfo=UTC)
+    assert adapter.list_historical_events(snapshot).status_code == 200
+    assert (
+        adapter.fetch_historical_event_odds("event-1", ("h2h", "spreads"), snapshot).status_code
+        == 200
     )
-    payload = TheOddsApi("test-only-key", RawObjectStore(tmp_path)).probe_live_books()
-    assert odds_route.called
-    assert odds_route.calls.last.request.url.params["regions"] == "us,eu"
-    assert payload["pinnacle_present"] is True
-    assert payload["sharp_present"] is True
-    assert payload["book_count"] == 2
+    assert events_route.called and odds_route.called
+
+
+def test_historical_endpoints_validate_inputs(tmp_path: Path) -> None:
+    adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
+    naive_snapshot = datetime(2026, 9, 1, 23, 59)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        adapter.list_historical_events(naive_snapshot)
+    with pytest.raises(ValueError, match="event_id"):
+        adapter.fetch_historical_event_odds(
+            "", ("h2h",), datetime(2026, 9, 1, 23, 59, tzinfo=UTC)
+        )
 
 
 @respx.mock
-def test_historical_additional_markets_probe_records_returned_keys(tmp_path: Path) -> None:
-    as_of = "2025-12-07T17:00:00Z"
+def test_historical_envelopes_are_unwrapped(tmp_path: Path) -> None:
     respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
-        return_value=httpx.Response(
-            200,
-            json={"timestamp": as_of, "data": [{"id": "hist-evt"}]},
-        )
+        return_value=httpx.Response(200, json={"timestamp": "t", "data": [{"id": "e1"}]})
     )
-    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/hist-evt/odds").mock(
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/e1/odds").mock(
         return_value=httpx.Response(
             200,
             json={
-                "timestamp": as_of,
-                "data": {
-                    "id": "hist-evt",
-                    "bookmakers": [{"key": "pinnacle", "markets": [{"key": "h2h_q1"}]}],
-                },
+                "timestamp": "t",
+                "data": {"id": "e1", "home_team": "A", "away_team": "B", "bookmakers": []},
             },
         )
     )
+
     adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
-    payload = adapter.probe_historical_additional_markets(datetime(2025, 12, 7, 17, tzinfo=UTC))
-    assert payload["entitlement"] == "ENTITLED"
-    assert payload["returned_market_keys"] == ["h2h_q1"]
-    assert "h2h" not in payload["requested_markets"]
+    snapshot = datetime(2026, 9, 1, 23, 59, tzinfo=UTC)
+    events = adapter.list_historical_events(snapshot)
+    odds = adapter.fetch_historical_event_odds("e1", ("h2h",), snapshot)
+
+    assert isinstance(events.data, list)
+    assert events.data[0]["id"] == "e1"
+    assert isinstance(odds.data, dict)
+    assert odds.data["id"] == "e1"

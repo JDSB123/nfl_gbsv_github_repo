@@ -37,6 +37,32 @@ def test_observation_store_deduplicates_by_deterministic_observation_id(tmp_path
     assert second.inserted_count == 0
     assert second.duplicate_count == 1
     assert store.for_provider_timestamp_date("2026-08-14") == (_observation(),)
-    assert store.all() == (_observation(),)
-    assert store.for_game_id("game-1") == (_observation(),)
-    assert store.for_game_id("missing") == ()
+
+
+def test_observation_store_filters_by_provider_quote_date(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path)
+    august = _observation(observation_id="observation-august")
+    september = august.model_copy(
+        update={
+            "observation_id": "observation-september",
+            "provider_timestamp_utc": datetime(2026, 9, 1, 20, tzinfo=UTC),
+        }
+    )
+    store.persist((august, september))
+
+    assert store.for_provider_timestamp_date("2026-08-14") == (august,)
+    assert store.for_provider_timestamp_date("2026-09-01") == (september,)
+
+
+def test_observation_store_all_returns_all_rows(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path)
+    august = _observation(observation_id="observation-august")
+    september = august.model_copy(
+        update={
+            "observation_id": "observation-september",
+            "provider_timestamp_utc": datetime(2026, 9, 1, 20, tzinfo=UTC),
+        }
+    )
+    store.persist((august, september))
+
+    assert store.all() == (august, september)

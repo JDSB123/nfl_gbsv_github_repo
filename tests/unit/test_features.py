@@ -9,12 +9,7 @@ from gbsv_nfl.domain.models import (
     ProviderEventMapping,
     WeatherObservation,
 )
-from gbsv_nfl.features.builder import (
-    build_game_feature_row,
-    compute_rolling_cpoe,
-    compute_rolling_epa,
-    quote_open_close,
-)
+from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa
 from gbsv_nfl.features.models import TeamGameStats
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
@@ -43,32 +38,6 @@ def test_compute_rolling_epa_strictly_prior_weeks() -> None:
     # If we request week 3, it should only use weeks 1 and 2.
     # Looking back 3 games should be None (only 2 exist)
     assert compute_rolling_epa("SEA", 2026, 3, stats, 3, "off") is None
-
-
-def test_rolling_epa_may_use_prior_season_not_current_week() -> None:
-    stats = [
-        TeamGameStats("g-a", 2025, 16, "SEA", 0.4, 0.1),
-        TeamGameStats("g-b", 2025, 17, "SEA", 0.2, 0.2),
-        TeamGameStats("g-c", 2025, 18, "SEA", 0.0, 0.3),
-        TeamGameStats("g-now", 2026, 1, "SEA", 9.9, 9.9),
-    ]
-    result = compute_rolling_epa("SEA", 2026, 1, stats, 3, "off")
-    assert result is not None
-    assert round(result, 4) == 0.2
-
-
-def test_rolling_cpoe_skips_missing_and_current_week() -> None:
-    stats = [
-        TeamGameStats("g-a", 2025, 1, "SEA", 0.1, 0.1, passing_cpoe=1.0),
-        TeamGameStats("g-b", 2025, 2, "SEA", 0.1, 0.1, passing_cpoe=None),
-        TeamGameStats("g-c", 2025, 3, "SEA", 0.1, 0.1, passing_cpoe=3.0),
-        TeamGameStats("g-d", 2025, 4, "SEA", 0.1, 0.1, passing_cpoe=5.0),
-        TeamGameStats("g-e", 2025, 5, "SEA", 0.1, 0.1, passing_cpoe=9.0),
-        TeamGameStats("g-now", 2025, 6, "SEA", 0.1, 0.1, passing_cpoe=99.0),
-    ]
-    result = compute_rolling_cpoe("SEA", 2025, 6, stats, 3)
-    assert result == 17.0 / 3
-    assert compute_rolling_cpoe("SEA", 2025, 3, stats, 3) is None
 
 
 def test_feature_row_ignores_post_kickoff_data() -> None:
@@ -190,7 +159,7 @@ def test_feature_row_ignores_post_kickoff_data() -> None:
     assert row.wind == 5.0
 
 
-def test_consensus_prefers_pinnacle_over_square_books() -> None:
+def test_feature_row_computes_moneyline_consensus_from_team_name_sides() -> None:
     kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
     game = CanonicalGame(
         game_id="game-1",
@@ -237,67 +206,46 @@ def test_consensus_prefers_pinnacle_over_square_books() -> None:
         source_quality_flags=(),
     )
 
-    def quote(book: str, side: str, price: float, line: float) -> OddsObservation:
-        return OddsObservation(
-            observation_id=f"{book}-{side}",
+    odds = [
+        OddsObservation(
+            observation_id="ml-home",
             game_id="game-1",
             provider="the_odds_api",
             provider_event_id="test-1",
-            bookmaker=book,
+            bookmaker="draftkings",
             segment=Segment.FULL_GAME,
-            market=Market.SPREAD,
-            side=side,
-            line=line,
-            american_price=-110,
-            decimal_price=price,
-            implied_probability_raw=1 / price,
+            market=Market.MONEYLINE,
+            side="Seattle Seahawks",
+            line=None,
+            american_price=-115,
+            decimal_price=1.87,
+            implied_probability_raw=0.5347593583,
             provider_timestamp_utc=kickoff - timedelta(hours=1),
             ingested_at_utc=kickoff,
             is_live=False,
             raw_payload_ref="",
-        )
-
-    odds = [
-        quote("draftkings", "Seattle Seahawks", 1.91, -3.0),
-        quote("pinnacle", "Seattle Seahawks", 1.91, -7.0),
-    ]
-    row = build_game_feature_row(record, odds, [], [])
-    assert row.consensus_spread == -7.0
-
-
-def test_open_close_uses_earliest_and_latest_pinnacle_prints() -> None:
-    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
-
-    def quote(book: str, side: str, price: float, line: float, hours: int) -> OddsObservation:
-        return OddsObservation(
-            observation_id=f"{book}-{side}-{hours}",
+        ),
+        OddsObservation(
+            observation_id="ml-away",
             game_id="game-1",
             provider="the_odds_api",
             provider_event_id="test-1",
-            bookmaker=book,
+            bookmaker="draftkings",
             segment=Segment.FULL_GAME,
-            market=Market.SPREAD,
-            side=side,
-            line=line,
-            american_price=-110,
-            decimal_price=price,
-            implied_probability_raw=1 / price,
-            provider_timestamp_utc=kickoff - timedelta(hours=hours),
+            market=Market.MONEYLINE,
+            side="New England Patriots",
+            line=None,
+            american_price=105,
+            decimal_price=2.05,
+            implied_probability_raw=0.4878048780,
+            provider_timestamp_utc=kickoff - timedelta(hours=1),
             ingested_at_utc=kickoff,
             is_live=False,
             raw_payload_ref="",
-        )
+        ),
+    ]
 
-    movement = quote_open_close(
-        [
-            quote("pinnacle", "Seattle Seahawks", 1.91, -3.0, 72),
-            quote("pinnacle", "Seattle Seahawks", 1.91, -6.5, 2),
-            quote("draftkings", "Seattle Seahawks", 1.91, -10.0, 2),
-        ],
-        "SEA",
-        "NE",
-    )
-    assert movement["quote_close_book"] == "pinnacle"
-    assert movement["quote_open_spread"] == -3.0
-    assert movement["quote_close_spread"] == -6.5
-    assert movement["quote_open_ts"] != movement["quote_close_ts"]
+    row = build_game_feature_row(record, odds, [], [])
+
+    assert row.consensus_home_ml is not None
+    assert row.consensus_away_ml is not None

@@ -2,8 +2,7 @@ import statistics
 from collections.abc import Sequence
 from datetime import datetime
 
-from gbsv_nfl.canonical.bookmakers import preferred_book_keys
-from gbsv_nfl.canonical.teams import NflTeam, resolve_team
+from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
 from gbsv_nfl.features.models import GameFeatureRow, TeamGameStats
@@ -23,10 +22,9 @@ def compute_rolling_epa(
     prior_games = [
         s
         for s in stats
-        if s.team_id == team_id
-        and (s.season < target_season or (s.season == target_season and s.week < target_week))
+        if s.team_id == team_id and s.season == target_season and s.week < target_week
     ]
-    prior_games.sort(key=lambda s: (s.season, s.week), reverse=True)
+    prior_games.sort(key=lambda s: s.week, reverse=True)
     recent = prior_games[:window]
     if len(recent) < window:
         return None
@@ -42,168 +40,168 @@ def compute_rolling_cpoe(
     stats: Sequence[TeamGameStats],
     window: int,
 ) -> float | None:
-    """Prior-game CPOE only. Missing values are skipped, never imputed."""
     prior_games = [
         s
         for s in stats
         if s.team_id == team_id
-        and (s.season < target_season or (s.season == target_season and s.week < target_week))
+        and s.season == target_season
+        and s.week < target_week
         and s.passing_cpoe is not None
     ]
-    prior_games.sort(key=lambda s: (s.season, s.week), reverse=True)
+    prior_games.sort(key=lambda s: s.week, reverse=True)
     recent = prior_games[:window]
     if len(recent) < window:
         return None
-    return sum(float(item.passing_cpoe) for item in recent if item.passing_cpoe is not None) / len(
-        recent
-    )
-
-
-def _team_from_side(side: str) -> NflTeam | None:
-    candidates = [part for part in side.split(":") if part]
-    for candidate in (side, *candidates):
-        try:
-            return resolve_team(candidate)
-        except ValueError:
-            continue
-    return None
-
-
-def _latest_ml_prices(
-    observations: Sequence[OddsObservation],
-    home_team_id: str,
-    away_team_id: str,
-    segment: Segment = Segment.FULL_GAME,
-) -> tuple[dict[str, float], dict[str, float]]:
-    home_latest: dict[str, tuple[datetime, float]] = {}
-    away_latest: dict[str, tuple[datetime, float]] = {}
-    for obs in observations:
-        if obs.segment != segment or obs.market != Market.MONEYLINE:
-            continue
-        team = _team_from_side(obs.side)
-        if team is None:
-            continue
-        stamp = (obs.provider_timestamp_utc, obs.decimal_price)
-        if team.team_id == home_team_id:
-            current = home_latest.get(obs.bookmaker)
-            if current is None or obs.provider_timestamp_utc >= current[0]:
-                home_latest[obs.bookmaker] = stamp
-        elif team.team_id == away_team_id:
-            current = away_latest.get(obs.bookmaker)
-            if current is None or obs.provider_timestamp_utc >= current[0]:
-                away_latest[obs.bookmaker] = stamp
-    return (
-        {book: price for book, (_, price) in home_latest.items()},
-        {book: price for book, (_, price) in away_latest.items()},
-    )
-
-
-def _get_consensus_ml(
-    observations: Sequence[OddsObservation],
-    home_team_id: str,
-    away_team_id: str,
-    segment: Segment = Segment.FULL_GAME,
-) -> tuple[float | None, float | None]:
-    home_prices, away_prices = _latest_ml_prices(
-        observations, home_team_id, away_team_id, segment=segment
-    )
-    valid_books = set(home_prices.keys()) & set(away_prices.keys())
-    if not valid_books:
-        return None, None
-    selected = preferred_book_keys(valid_books)
-    home_probs = []
-    away_probs = []
-    for book in selected:
-        h_prob, a_prob = proportional_no_vig((home_prices[book], away_prices[book]))
-        home_probs.append(h_prob)
-        away_probs.append(a_prob)
-    return statistics.median(home_probs), statistics.median(away_probs)
-
-
-def _get_consensus_line(
-    observations: Sequence[OddsObservation],
-    market: Market,
-    segment: Segment = Segment.FULL_GAME,
-) -> float | None:
-    latest: dict[str, tuple[datetime, float]] = {}
-    for obs in observations:
-        if obs.segment != segment or obs.market != market or obs.line is None:
-            continue
-        current = latest.get(obs.bookmaker)
-        if current is None or obs.provider_timestamp_utc >= current[0]:
-            latest[obs.bookmaker] = (obs.provider_timestamp_utc, obs.line)
-    if not latest:
+    cpoe_values = [s.passing_cpoe for s in recent]
+    if any(value is None for value in cpoe_values):
         return None
-    selected = preferred_book_keys(set(latest))
-    return statistics.median([latest[book][1] for book in selected])
+    return sum(float(value) for value in cpoe_values if value is not None) / len(cpoe_values)
 
 
 def quote_open_close(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
-    segment: Segment = Segment.FULL_GAME,
-) -> dict[str, object]:
-    """Earliest vs latest quotes on the preferred book. Two timestamps required for CLV."""
-    empty: dict[str, object] = {
-        "quote_close_book": None,
-        "quote_open_ts": None,
-        "quote_close_ts": None,
-        "quote_open_home_ml": None,
-        "quote_close_home_ml": None,
-        "quote_open_spread": None,
-        "quote_close_spread": None,
-        "quote_open_total": None,
-        "quote_close_total": None,
+    *,
+    segment: Segment,
+) -> dict[str, float | str | None]:
+    home_team = resolve_team(home_team_id)
+    away_team = resolve_team(away_team_id)
+
+    def normalize_alias(value: str) -> str:
+        return "".join(character.lower() for character in value if character.isalnum())
+
+    home_aliases = {
+        normalize_alias(alias)
+        for alias in (
+            home_team.team_id,
+            home_team.abbreviation,
+            home_team.full_name,
+            *home_team.aliases,
+        )
     }
-    books = {obs.bookmaker for obs in observations}
-    if not books:
-        return empty
-    book = preferred_book_keys(books)[0]
-    book_obs = [obs for obs in observations if obs.bookmaker == book]
-    stamps = sorted({obs.provider_timestamp_utc for obs in book_obs})
-    empty["quote_close_book"] = book
-    empty["quote_open_ts"] = stamps[0].isoformat()
-    empty["quote_close_ts"] = stamps[-1].isoformat()
+    away_aliases = {
+        normalize_alias(alias)
+        for alias in (
+            away_team.team_id,
+            away_team.abbreviation,
+            away_team.full_name,
+            *away_team.aliases,
+        )
+    }
 
-    def at(stamp: object, market: Market) -> list[OddsObservation]:
-        return [
-            obs
-            for obs in book_obs
-            if obs.provider_timestamp_utc == stamp
-            and obs.segment == segment
-            and obs.market == market
-        ]
+    by_book: dict[str, list[OddsObservation]] = {}
+    for observation in observations:
+        if observation.segment != segment or observation.market != Market.MONEYLINE:
+            continue
+        by_book.setdefault(observation.bookmaker, []).append(observation)
 
-    def ml_home(stamp: object) -> float | None:
-        home_price = None
-        away_price = None
-        for obs in at(stamp, Market.MONEYLINE):
-            team = _team_from_side(obs.side)
-            if team is None:
-                continue
-            if team.team_id == home_team_id:
-                home_price = obs.decimal_price
-            elif team.team_id == away_team_id:
-                away_price = obs.decimal_price
-        if home_price is None or away_price is None:
-            return None
-        home_p, _away_p = proportional_no_vig((home_price, away_price))
-        return home_p
+    selected_book = ""
+    selected_close_ts = None
+    selected_open_home = None
+    selected_close_home = None
 
-    def line_at(stamp: object, market: Market) -> float | None:
-        lines = [obs.line for obs in at(stamp, market) if obs.line is not None]
-        if not lines:
-            return None
-        return statistics.median(lines)
+    for bookmaker, rows in by_book.items():
+        parsed: list[tuple[datetime, float, float]] = []
+        by_ts: dict[datetime, dict[str, float]] = {}
+        for row in rows:
+            team_token = row.side.split(":", maxsplit=1)[0].strip()
+            alias = normalize_alias(team_token)
+            slot = by_ts.setdefault(row.provider_timestamp_utc, {})
+            if alias in home_aliases:
+                slot["home"] = float(row.decimal_price)
+            elif alias in away_aliases:
+                slot["away"] = float(row.decimal_price)
+        for ts, sides in by_ts.items():
+            if "home" in sides and "away" in sides:
+                parsed.append((ts, sides["home"], sides["away"]))
+        if not parsed:
+            continue
+        parsed.sort(key=lambda item: item[0])
+        close_ts, close_home, _close_away = parsed[-1]
+        _open_ts, open_home, _open_away = parsed[0]
+        if selected_close_ts is None or close_ts > selected_close_ts:
+            selected_close_ts = close_ts
+            selected_book = bookmaker
+            selected_open_home = open_home
+            selected_close_home = close_home
 
-    empty["quote_open_home_ml"] = ml_home(stamps[0])
-    empty["quote_close_home_ml"] = ml_home(stamps[-1])
-    empty["quote_open_spread"] = line_at(stamps[0], Market.SPREAD)
-    empty["quote_close_spread"] = line_at(stamps[-1], Market.SPREAD)
-    empty["quote_open_total"] = line_at(stamps[0], Market.TOTAL)
-    empty["quote_close_total"] = line_at(stamps[-1], Market.TOTAL)
-    return empty
+    return {
+        "quote_open_home_ml": selected_open_home,
+        "quote_close_home_ml": selected_close_home,
+        "quote_close_book": selected_book or None,
+    }
+
+
+def _get_consensus_ml(
+    observations: Sequence[OddsObservation],
+    home_team_id: str,
+    away_team_id: str,
+) -> tuple[float | None, float | None]:
+    home_team = resolve_team(home_team_id)
+    away_team = resolve_team(away_team_id)
+
+    def normalize_alias(value: str) -> str:
+        return "".join(character.lower() for character in value if character.isalnum())
+
+    def side_team_token(value: str) -> str:
+        return value.split(":", maxsplit=1)[0].strip()
+
+    home_aliases = {
+        normalize_alias(alias)
+        for alias in (
+            home_team.team_id,
+            home_team.abbreviation,
+            home_team.full_name,
+            *home_team.aliases,
+        )
+    }
+    away_aliases = {
+        normalize_alias(alias)
+        for alias in (
+            away_team.team_id,
+            away_team.abbreviation,
+            away_team.full_name,
+            *away_team.aliases,
+        )
+    }
+
+    home_prices = {}
+    away_prices = {}
+    for obs in observations:
+        if obs.segment == Segment.FULL_GAME and obs.market == Market.MONEYLINE:
+            side_alias = normalize_alias(side_team_token(obs.side))
+            if side_alias in home_aliases:
+                home_prices[obs.bookmaker] = obs.decimal_price
+            elif side_alias in away_aliases:
+                away_prices[obs.bookmaker] = obs.decimal_price
+
+    valid_books = set(home_prices.keys()) & set(away_prices.keys())
+    if not valid_books:
+        return None, None
+
+    home_probs = []
+    away_probs = []
+    for b in valid_books:
+        h_prob, a_prob = proportional_no_vig((home_prices[b], away_prices[b]))
+        home_probs.append(h_prob)
+        away_probs.append(a_prob)
+
+    return statistics.median(home_probs), statistics.median(away_probs)
+
+
+def _get_consensus_line(
+    observations: Sequence[OddsObservation],
+    market: Market,
+) -> float | None:
+    lines = []
+    for obs in observations:
+        if obs.segment == Segment.FULL_GAME and obs.market == market and obs.line is not None:
+            lines.append(obs.line)
+
+    if not lines:
+        return None
+    return statistics.median(lines)
 
 
 def build_game_feature_row(
@@ -211,38 +209,36 @@ def build_game_feature_row(
     observations: Sequence[OddsObservation],
     weather_observations: Sequence[WeatherObservation],
     team_stats: Sequence[TeamGameStats],
-    segment: Segment = Segment.FULL_GAME,
 ) -> GameFeatureRow:
     kickoff = record.game.scheduled_start_utc
     if record.game.week is None:
         raise ValueError("week must be populated to build features")
 
+    # Strictly prior observations
     valid_odds = [
-        observation
-        for observation in observations
-        if observation.game_id == record.game.game_id
-        and observation.provider_timestamp_utc < kickoff
+        o
+        for o in observations
+        if o.game_id == record.game.game_id and o.provider_timestamp_utc < kickoff
     ]
 
     consensus_home_ml, consensus_away_ml = _get_consensus_ml(
         valid_odds,
         record.game.home_team_id,
         record.game.away_team_id,
-        segment=segment,
     )
 
-    consensus_spread = _get_consensus_line(valid_odds, Market.SPREAD, segment=segment)
-    consensus_total = _get_consensus_line(valid_odds, Market.TOTAL, segment=segment)
+    consensus_spread = _get_consensus_line(valid_odds, Market.SPREAD)
+    consensus_total = _get_consensus_line(valid_odds, Market.TOTAL)
 
     valid_weather = [
-        weather
-        for weather in weather_observations
-        if weather.venue_id == record.venue_observation.venue_id
-        and weather.observed_at_utc < kickoff
+        w
+        for w in weather_observations
+        if w.venue_id == record.venue_observation.venue_id and w.observed_at_utc < kickoff
     ]
-    valid_weather.sort(key=lambda item: item.observed_at_utc, reverse=True)
-    temp = valid_weather[0].temp if valid_weather else record.temp
-    wind = valid_weather[0].wind if valid_weather else record.wind
+    # Get the latest weather observation before kickoff
+    valid_weather.sort(key=lambda w: w.observed_at_utc, reverse=True)
+    temp = valid_weather[0].temp if valid_weather else None
+    wind = valid_weather[0].wind if valid_weather else None
 
     return GameFeatureRow(
         game_id=record.game.game_id,
@@ -298,10 +294,18 @@ def build_game_feature_row(
             record.game.away_team_id, record.game.season, record.game.week, team_stats, 8, "def"
         ),
         home_cpoe_roll_5=compute_rolling_cpoe(
-            record.game.home_team_id, record.game.season, record.game.week, team_stats, 5
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
         ),
         away_cpoe_roll_5=compute_rolling_cpoe(
-            record.game.away_team_id, record.game.season, record.game.week, team_stats, 5
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
         ),
         temp=temp,
         wind=wind,

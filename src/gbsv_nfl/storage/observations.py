@@ -47,29 +47,28 @@ class ObservationStore:
         )
 
     def for_provider_timestamp_date(self, observation_date: str) -> tuple[OddsObservation, ...]:
-        return self._load(
-            "SELECT observation_json FROM odds_observations "
-            "WHERE provider_timestamp_date = ? ORDER BY observation_id",
-            (observation_date,),
-        )
-
-    def for_game_id(self, game_id: str) -> tuple[OddsObservation, ...]:
-        return tuple(
-            observation for observation in self.all() if observation.game_id == game_id
-        )
-
-    def all(self) -> tuple[OddsObservation, ...]:
-        return self._load(
-            "SELECT observation_json FROM odds_observations ORDER BY observation_id",
-            (),
-        )
-
-    def _load(self, sql: str, params: tuple[str, ...]) -> tuple[OddsObservation, ...]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path)
         try:
             self._initialize(connection)
-            rows = connection.execute(sql, params).fetchall()
+            rows = connection.execute(
+                "SELECT observation_json FROM odds_observations "
+                "WHERE provider_timestamp_date = ? ORDER BY observation_id",
+                (observation_date,),
+            ).fetchall()
+        finally:
+            connection.close()
+        return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)
+
+    def all(self) -> tuple[OddsObservation, ...]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT observation_json FROM odds_observations "
+                "ORDER BY provider_timestamp_date, observation_id"
+            ).fetchall()
         finally:
             connection.close()
         return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)

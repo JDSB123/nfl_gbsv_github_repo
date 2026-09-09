@@ -1,0 +1,39 @@
+{
+  "ready": true,
+  "generated_at_utc": "2026-09-09T21:10:06.000176+00:00",
+  "quote_date_utc": "2026-09-09",
+  "blockers": [],
+  "evidence": {
+    "freshness": {
+      "last_observation_utc": "2026-09-09T21:06:54+00:00",
+      "observation_count": 17294,
+      "games_covered": 263,
+      "quoted_cell_count_distribution": {
+        "1": 1,
+        "2": 168,
+        "3": 638,
+        "4": 1,
+        "5": 5,
+        "6": 1,
+        "9": 11,
+        "10": 1,
+        "11": 6,
+        "13": 10,
+        "15": 5
+      },
+      "provider": "the_odds_api",
+      "date": "2026-09-09"
+    },
+    "coverage": {
+      "report_count": 847,
+      "full_15_count": 5
+    },
+    "predictions": {
+      "latest_count": 541,
+      "model_quality_values": [
+        "candidate_v1"
+      ],
+      "has_non_null_clv": true
+    }
+  }
+}

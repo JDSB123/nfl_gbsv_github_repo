@@ -4,10 +4,17 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import httpx
+
 from gbsv_nfl.canonical.teams import resolve_team
+from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.providers.normalization import normalize_event_odds
-from gbsv_nfl.providers.the_odds_api import DOCUMENTED_MARKET_KEYS, TheOddsApi
+from gbsv_nfl.providers.the_odds_api import (
+    DOCUMENTED_MARKET_KEYS,
+    DOCUMENTED_REQUEST_MARKET_KEYS,
+    TheOddsApi,
+)
 from gbsv_nfl.storage.observations import ObservationStore, ObservationWriteResult
 
 KICKOFF_MATCH_TOLERANCE = timedelta(minutes=10)
@@ -20,6 +27,19 @@ class OddsSnapshotIngestion:
     requested_market_keys: tuple[str, ...]
     observed_count: int
     write_result: ObservationWriteResult
+    provider_quote_dates: tuple[date, ...]
+    quota_header_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class OddsSnapshotBatchIngestion:
+    selected_event_count: int
+    matched_event_count: int
+    missing_odds_event_count: int
+    requested_market_keys: tuple[str, ...]
+    observed_count: int
+    inserted_count: int
+    duplicate_count: int
     provider_quote_dates: tuple[date, ...]
     quota_header_names: tuple[str, ...]
 
@@ -64,6 +84,136 @@ def capture_next_odds_snapshot(
     )
 
 
+def capture_upcoming_odds_snapshots(
+    adapter: TheOddsApi,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStore,
+    *,
+    max_events: int | None = None,
+    detail_event_limit: int = 5,
+    now_utc: datetime | None = None,
+) -> OddsSnapshotBatchIngestion:
+    """Persist directly quoted odds for upcoming matched events from one sport-wide snapshot."""
+    if max_events is not None and max_events < 1:
+        raise ValueError("max_events must be at least 1 when provided")
+    if detail_event_limit < 0:
+        raise ValueError("detail_event_limit must be non-negative")
+
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    events_response = adapter.list_events()
+    selected_events = _select_upcoming_matching_events(events_response.data, schedule_records, now)
+    if max_events is not None:
+        selected_events = selected_events[:max_events]
+    if not selected_events:
+        raise ValueError("no upcoming Odds API event matched the canonical schedule unambiguously")
+
+    requested_market_keys: tuple[str, ...] | None = None
+    sport_odds_response = None
+    last_market_error: Exception | None = None
+    for market_keys in _sport_market_key_fallbacks():
+        try:
+            sport_odds_response = adapter.fetch_sport_odds(market_keys)
+            requested_market_keys = market_keys
+            break
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code != 422:
+                raise
+            last_market_error = error
+
+    if sport_odds_response is None or requested_market_keys is None:
+        raise ValueError(
+            "no supported market-key set accepted by sport odds endpoint"
+        ) from last_market_error
+
+    if (
+        not isinstance(sport_odds_response.data, list)
+        or sport_odds_response.raw_payload_ref is None
+    ):
+        raise ValueError("sport odds response is missing list payload or immutable raw reference")
+
+    odds_by_event_id = {
+        _required_string(event_payload, "id"): event_payload
+        for event_payload in sport_odds_response.data
+        if isinstance(event_payload, dict)
+    }
+
+    total_observed = 0
+    total_inserted = 0
+    total_duplicates = 0
+    missing_odds_event_count = 0
+    quote_dates: set[date] = set()
+    quota_header_names = {name for name in events_response.quota}
+    quota_header_names.update(sport_odds_response.quota)
+    detail_budget = detail_event_limit
+    fallback_to_event_details = requested_market_keys == DOCUMENTED_MARKET_KEYS["FG"][:3]
+
+    for _, event_payload, record in selected_events:
+        provider_event_id = _required_string(event_payload, "id")
+        event_observations: list[OddsObservation] = []
+
+        odds_payload = odds_by_event_id.get(provider_event_id)
+        if odds_payload is not None:
+            event_observations.extend(
+                normalize_event_odds(
+                    odds_payload,
+                    game_id=record.game.game_id,
+                    raw_payload_ref=sport_odds_response.raw_payload_ref,
+                    ingested_at_utc=now,
+                )
+            )
+
+        if fallback_to_event_details and detail_budget > 0:
+            market_discovery = adapter.list_event_markets(provider_event_id)
+            detail_keys = _documented_returned_market_keys(market_discovery.data)
+            quota_header_names.update(market_discovery.quota)
+            if detail_keys:
+                detail_response = adapter.fetch_event_odds(provider_event_id, detail_keys)
+                quota_header_names.update(detail_response.quota)
+                if (
+                    isinstance(detail_response.data, dict)
+                    and detail_response.raw_payload_ref is not None
+                ):
+                    event_observations.extend(
+                        normalize_event_odds(
+                            detail_response.data,
+                            game_id=record.game.game_id,
+                            raw_payload_ref=detail_response.raw_payload_ref,
+                            ingested_at_utc=now,
+                        )
+                    )
+            detail_budget -= 1
+
+        if not event_observations:
+            missing_odds_event_count += 1
+            continue
+        write_result = observation_store.persist(event_observations)
+        total_observed += len(event_observations)
+        total_inserted += write_result.inserted_count
+        total_duplicates += write_result.duplicate_count
+        quote_dates.update(item.provider_timestamp_utc.date() for item in event_observations)
+
+    return OddsSnapshotBatchIngestion(
+        selected_event_count=len(selected_events),
+        matched_event_count=len(selected_events) - missing_odds_event_count,
+        missing_odds_event_count=missing_odds_event_count,
+        requested_market_keys=requested_market_keys,
+        observed_count=total_observed,
+        inserted_count=total_inserted,
+        duplicate_count=total_duplicates,
+        provider_quote_dates=tuple(sorted(quote_dates)),
+        quota_header_names=tuple(sorted(quota_header_names)),
+    )
+
+
+def _sport_market_key_fallbacks() -> tuple[tuple[str, ...], ...]:
+    """Try the broadest request first, then progressively narrower key sets."""
+    without_fg_team_totals = tuple(
+        key for key in DOCUMENTED_REQUEST_MARKET_KEYS if key != "team_totals"
+    )
+    fg_core = DOCUMENTED_MARKET_KEYS["FG"][:3]
+    return (DOCUMENTED_REQUEST_MARKET_KEYS, without_fg_team_totals, fg_core)
+
+
 def _select_next_matching_event(
     events_payload: Any,
     schedule_records: tuple[NflverseScheduleRecord, ...],
@@ -86,6 +236,28 @@ def _select_next_matching_event(
         raise ValueError("no upcoming Odds API event matched the canonical schedule unambiguously")
     _, event, record = min(candidates, key=lambda candidate: candidate[0])
     return event, record
+
+
+def _select_upcoming_matching_events(
+    events_payload: Any,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    now_utc: datetime,
+) -> list[tuple[datetime, dict[str, Any], NflverseScheduleRecord]]:
+    if not isinstance(events_payload, list):
+        raise ValueError("NFL events response must be a list")
+    candidates: list[tuple[datetime, dict[str, Any], NflverseScheduleRecord]] = []
+    for value in events_payload:
+        if not isinstance(value, dict):
+            continue
+        try:
+            kickoff = _parse_utc(_required_string(value, "commence_time"))
+            record = _match_event_to_schedule(value, schedule_records)
+        except ValueError:
+            continue
+        if kickoff >= now_utc:
+            candidates.append((kickoff, value, record))
+    candidates.sort(key=lambda candidate: candidate[0])
+    return candidates
 
 
 def _match_event_to_schedule(

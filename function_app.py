@@ -1,4 +1,4 @@
-"""Azure Functions HTTP surface. The only production fetch is /fetch/nfl."""
+"""Azure Functions HTTP surface for health and immutable NFL scope discovery."""
 
 import json
 import logging
@@ -13,17 +13,18 @@ from pydantic import SecretStr
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME
-from gbsv_nfl.logging_redact import install_log_redaction
-from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
+from gbsv_nfl.domain.models import (
+    AvailabilityStatus,
+    DecisionStatus,
+    MarketState,
+    complete_market_states,
+)
+from gbsv_nfl.evaluation.readiness import evaluate_readiness
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.blob_sync import hydrate_data_dir, hydrate_latest_board, persist_data_dir
+from gbsv_nfl.storage.observations import ObservationStore
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
-install_log_redaction()
-
-HOSTED_CAPTURE_LIMIT = 1
-PRODUCTION_FETCH_PATH = "/fetch/nfl"
 
 
 def _is_configured(secret: SecretStr | None) -> bool:
@@ -38,39 +39,7 @@ def _json_response(payload: dict[str, Any], status_code: int = 200) -> func.Http
     )
 
 
-def _unavailable_fetch(reason: str) -> dict[str, Any]:
-    return {
-        "status": "UNAVAILABLE",
-        "reason": reason,
-        "fetch": "nfl",
-        "production_fetch": PRODUCTION_FETCH_PATH,
-        "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
-        "staking_policy": "PASS",
-    }
-
-
-def _season(now: datetime) -> int:
-    return now.year if now.month >= 8 else now.year - 1
-
-
-def run_production_fetch(settings: Settings) -> dict[str, Any]:
-    """Paid Odds API capture + board persist. Call only from /fetch/nfl."""
-    hydrate_data_dir(settings.gbsv_nfl_data_dir)
-    now = datetime.now(UTC)
-    result = run_prediction_board(settings, _season(now), capture_limit=HOSTED_CAPTURE_LIMIT)
-    persist_data_dir(settings.gbsv_nfl_data_dir)
-    payload = load_latest_board(settings.gbsv_nfl_data_dir)
-    if payload is None:
-        body = _unavailable_fetch("board was not written")
-        body["run_id"] = result.run_id
-        return body
-    view = public_board_view(payload)
-    view["fetch"] = "nfl"
-    view["production_fetch"] = PRODUCTION_FETCH_PATH
-    return view
-
-
-@app.route(route="api/health", methods=["GET"])
+@app.route(route="health", methods=["GET"])
 def health(req: func.HttpRequest) -> func.HttpResponse:
     """Return a secret-safe readiness response without probing paid providers."""
     del req
@@ -90,13 +59,12 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
             "service": "gbsv-nfl",
             "environment": settings.gbsv_nfl_env,
             "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
-            "production_fetch": PRODUCTION_FETCH_PATH,
             "providers": providers,
         }
     )
 
 
-@app.route(route="api/scope", methods=["GET"])
+@app.route(route="scope", methods=["GET"])
 def scope(req: func.HttpRequest) -> func.HttpResponse:
     """Return all and only the immutable 15 segment-market cells."""
     del req
@@ -106,53 +74,102 @@ def scope(req: func.HttpRequest) -> func.HttpResponse:
     return _json_response({"league": "NFL", "count": len(cells), "cells": cells})
 
 
-@app.route(route="api/predictions", methods=["GET"])
-def predictions(req: func.HttpRequest) -> func.HttpResponse:
-    """Read the latest board. Never captures provider odds."""
-    del req
+@app.route(route="predict", methods=["GET"])
+def predict(req: func.HttpRequest) -> func.HttpResponse:
+    """Return fail-closed 15-cell states for a requested game based on readiness gates."""
     settings = Settings()
-    payload = load_latest_board(settings.gbsv_nfl_data_dir)
-    if payload is None:
-        hydrate_latest_board(settings.gbsv_nfl_data_dir)
-        payload = load_latest_board(settings.gbsv_nfl_data_dir)
-    if payload is None:
+    game_id = (req.params.get("game_id") or "").strip()
+    if not game_id:
+        return _json_response({"error": "game_id query parameter is required"}, status_code=400)
+
+    readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
+    if not readiness.ready:
+        states = complete_market_states(
+            game_id=game_id,
+            observed={},
+            unavailable_reason="readiness gates failed",
+            provenance=readiness.blockers,
+        )
         return _json_response(
             {
-                "status": "UNAVAILABLE",
-                "reason": "no board artifact in data dir",
-                "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
-                "staking_policy": "PASS",
-                "production_fetch": PRODUCTION_FETCH_PATH,
-            }
+                "game_id": game_id,
+                "ready": False,
+                "readiness": {
+                    "generated_at_utc": readiness.generated_at_utc,
+                    "quote_date_utc": readiness.quote_date_utc,
+                    "blockers": list(readiness.blockers),
+                    "evidence": readiness.evidence,
+                },
+                "market_states": [_serialize_market_state(state) for state in states],
+            },
+            status_code=503,
         )
-    view = public_board_view(payload)
-    view["production_fetch"] = PRODUCTION_FETCH_PATH
-    return _json_response(view)
 
-
-@app.route(route="fetch/nfl", methods=["GET", "POST"])
-def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
-    """The only production fetch. Captures one paid event and persists the board."""
-    del req
-    settings = Settings()
-    if not _is_configured(settings.the_odds_api_key):
-        return _json_response(_unavailable_fetch("THE_ODDS_API_KEY is not configured"))
-    logger.info("production fetch started path=%s", PRODUCTION_FETCH_PATH)
-    view = run_production_fetch(settings)
-    logger.info(
-        "production fetch completed status=%s run_id=%s",
-        view.get("status"),
-        view.get("run_id"),
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
+        readiness.quote_date_utc
     )
-    return _json_response(view)
+    observed_by_cell: dict[tuple[Any, Any], MarketState] = {}
+    for observation in observations:
+        if observation.game_id != game_id:
+            continue
+        key = (observation.segment, observation.market)
+        current = observed_by_cell.get(key)
+        if current is None or (
+            observation.provider_timestamp_utc > _parse_market_state_timestamp(current)
+        ):
+            observed_by_cell[key] = MarketState(
+                game_id=game_id,
+                segment=observation.segment,
+                market=observation.market,
+                availability=AvailabilityStatus.AVAILABLE,
+                decision=DecisionStatus.PASS,
+                provider=observation.provider,
+                bookmaker=observation.bookmaker,
+                reason="quote observed; decision model not enabled for betting actions",
+                provenance=(
+                    f"provider_timestamp_utc={observation.provider_timestamp_utc.isoformat()}",
+                    f"raw_payload_ref={observation.raw_payload_ref}",
+                ),
+            )
+
+    states = complete_market_states(
+        game_id=game_id,
+        observed=observed_by_cell,
+        unavailable_reason="no direct quote observed for this cell on quote date",
+        provenance=(f"quote_date_utc={readiness.quote_date_utc}",),
+    )
+    return _json_response(
+        {
+            "game_id": game_id,
+            "ready": True,
+            "readiness": {
+                "generated_at_utc": readiness.generated_at_utc,
+                "quote_date_utc": readiness.quote_date_utc,
+                "blockers": [],
+                "evidence": readiness.evidence,
+            },
+            "market_states": [_serialize_market_state(state) for state in states],
+        }
+    )
 
 
-@app.timer_trigger(
-    schedule="0 0 16 * * 2-0",
-    arg_name="timer",
-    run_on_startup=False,
-)
-def board_timer(timer: func.TimerRequest) -> None:
-    """Timer is not a production fetch. Paid capture lives only at /fetch/nfl."""
-    del timer
-    logger.info("board timer refuses capture; production fetch is %s", PRODUCTION_FETCH_PATH)
+def _serialize_market_state(state: MarketState) -> dict[str, Any]:
+    return {
+        "game_id": state.game_id,
+        "segment": state.segment.value,
+        "market": state.market.value,
+        "availability": state.availability.value,
+        "decision": state.decision.value,
+        "provider": state.provider,
+        "bookmaker": state.bookmaker,
+        "reason": state.reason,
+        "provenance": list(state.provenance),
+    }
+
+
+def _parse_market_state_timestamp(state: MarketState) -> datetime:
+    for value in state.provenance:
+        if value.startswith("provider_timestamp_utc="):
+            raw = value.split("=", maxsplit=1)[1]
+            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return datetime.fromtimestamp(0, UTC)
