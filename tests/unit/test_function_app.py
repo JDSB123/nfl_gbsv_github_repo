@@ -114,7 +114,7 @@ def test_upload_data_artifact_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GBSV_NFL_ENABLE_DATA_UPLOAD", raising=False)
     request = func.HttpRequest(
         method="POST",
-        url="https://localhost/admin/data/upload?blob_name=silver/odds_observations.sqlite3",
+        url="https://localhost/data/upload?blob_name=silver/odds_observations.sqlite3",
         params={"blob_name": "silver/odds_observations.sqlite3"},
         body=b"payload",
     )
@@ -130,7 +130,7 @@ def test_upload_data_artifact_rejects_unlisted_blob(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("GBSV_NFL_ENABLE_DATA_UPLOAD", "true")
     request = func.HttpRequest(
         method="POST",
-        url="https://localhost/admin/data/upload?blob_name=raw/secret.txt",
+        url="https://localhost/data/upload?blob_name=raw/secret.txt",
         params={"blob_name": "raw/secret.txt"},
         body=b"payload",
     )
@@ -151,7 +151,7 @@ def test_upload_data_artifact_uploads_allowlisted_blob(
     mock_open_container.return_value = container
     request = func.HttpRequest(
         method="POST",
-        url="https://localhost/admin/data/upload?blob_name=pipeline/2026-09-09/predictions.json",
+        url="https://localhost/data/upload?blob_name=pipeline/2026-09-09/predictions.json",
         params={"blob_name": "pipeline/2026-09-09/predictions.json"},
         body=b"[]",
     )

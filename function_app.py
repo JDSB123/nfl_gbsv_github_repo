@@ -160,7 +160,7 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     )
 
 
-@app.route(route="admin/data/upload", methods=["POST"])
+@app.route(route="data/upload", methods=["POST"])
 def upload_data_artifact(req: func.HttpRequest) -> func.HttpResponse:
     """Upload allowlisted readiness artifacts using the Function managed identity."""
     settings = Settings()
