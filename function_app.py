@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,10 +22,15 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.evaluation.readiness import evaluate_readiness
 from gbsv_nfl.settings import Settings
+from gbsv_nfl.storage.blob_sync import hydrate_data_dir, open_container
 from gbsv_nfl.storage.observations import ObservationStore
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
+_DATA_UPLOAD_BLOB_PATTERN = re.compile(
+    r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
+    r"(features|model_quality|predictions)\.json)$"
+)
 
 
 def _is_configured(secret: SecretStr | None) -> bool:
@@ -82,6 +88,7 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     if not game_id:
         return _json_response({"error": "game_id query parameter is required"}, status_code=400)
 
+    _hydrate_cloud_data(settings)
     readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
     if not readiness.ready:
         states = complete_market_states(
@@ -153,6 +160,28 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     )
 
 
+@app.route(route="admin/data/upload", methods=["POST"])
+def upload_data_artifact(req: func.HttpRequest) -> func.HttpResponse:
+    """Upload allowlisted readiness artifacts using the Function managed identity."""
+    settings = Settings()
+    if not settings.gbsv_nfl_enable_data_upload:
+        return _json_response({"error": "data upload is disabled"}, status_code=403)
+
+    blob_name = (req.params.get("blob_name") or "").strip()
+    if not _DATA_UPLOAD_BLOB_PATTERN.fullmatch(blob_name):
+        return _json_response({"error": "blob_name is not allowlisted"}, status_code=400)
+
+    payload = req.get_body()
+    if not payload:
+        return _json_response({"error": "request body is required"}, status_code=400)
+
+    container = open_container()
+    if container is None:
+        return _json_response({"error": "blob persistence is not configured"}, status_code=503)
+    container.upload_blob(blob_name, payload)
+    return _json_response({"uploaded": blob_name, "bytes": len(payload)})
+
+
 def _serialize_market_state(state: MarketState) -> dict[str, Any]:
     return {
         "game_id": state.game_id,
@@ -165,6 +194,16 @@ def _serialize_market_state(state: MarketState) -> dict[str, Any]:
         "reason": state.reason,
         "provenance": list(state.provenance),
     }
+
+
+def _hydrate_cloud_data(settings: Settings) -> None:
+    try:
+        hydrated = hydrate_data_dir(settings.gbsv_nfl_data_dir)
+    except Exception:
+        logger.exception("Cloud data hydration failed; predict will evaluate fail-closed")
+        return
+    if hydrated:
+        logger.info("Hydrated %d blob-backed data files", hydrated)
 
 
 def _parse_market_state_timestamp(state: MarketState) -> datetime:
