@@ -120,6 +120,90 @@ def test_models_evaluate_valid() -> None:
     assert result.exit_code == 0
 
 
+def test_reports_readiness_latest_artifact_passes() -> None:
+    artifact_dir = Path("docs/audits/readiness/2099-01-01")
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "readiness_report_000001.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "ready": True,
+                "generated_at_utc": datetime.now(UTC).isoformat(),
+                "quote_date_utc": datetime.now(UTC).date().isoformat(),
+                "blockers": [],
+                "evidence": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        app,
+        ["reports", "readiness", "--latest-artifact", "--fail-on-blockers"],
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["ready"] is True
+
+
+def test_reports_readiness_artifact_blocks_when_stale() -> None:
+    artifact = Path("readiness_report.json")
+    artifact.write_text(
+        json.dumps(
+            {
+                "ready": True,
+                "generated_at_utc": "2000-01-01T00:00:00+00:00",
+                "quote_date_utc": "2000-01-01",
+                "blockers": [],
+                "evidence": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "reports",
+            "readiness",
+            "--from-artifact",
+            str(artifact),
+            "--max-artifact-age-hours",
+            "1",
+            "--fail-on-blockers",
+        ],
+    )
+
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert payload["ready"] is False
+    assert any("readiness artifact is stale" in blocker for blocker in payload["blockers"])
+
+
+def test_reports_readiness_artifact_blocks_when_not_ready() -> None:
+    artifact = Path("readiness_report.json")
+    artifact.write_text(
+        json.dumps(
+            {
+                "ready": False,
+                "generated_at_utc": datetime.now(UTC).isoformat(),
+                "quote_date_utc": datetime.now(UTC).date().isoformat(),
+                "blockers": ["test blocker"],
+                "evidence": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        app,
+        ["reports", "readiness", "--from-artifact", str(artifact), "--fail-on-blockers"],
+    )
+
+    assert result.exit_code == 1
+    assert "test blocker" in result.stdout
+
+
 @patch("gbsv_nfl.cli.NflverseSchedules")
 @patch("gbsv_nfl.cli.TheOddsApi")
 @patch("gbsv_nfl.cli.capture_upcoming_odds_snapshots")

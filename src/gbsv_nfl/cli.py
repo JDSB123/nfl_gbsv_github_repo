@@ -428,7 +428,33 @@ def readiness_report(
             help="Exit non-zero when not ready.",
         ),
     ] = False,
+    from_artifact: Annotated[
+        Path | None,
+        typer.Option(
+            "--from-artifact",
+            help="Validate readiness from a machine-readable readiness artifact.",
+        ),
+    ] = None,
+    latest_artifact: Annotated[
+        bool,
+        typer.Option(
+            "--latest-artifact/--no-latest-artifact",
+            help="Validate the newest docs/audits/readiness/readiness_report artifact.",
+        ),
+    ] = False,
+    max_artifact_age_hours: Annotated[
+        int,
+        typer.Option(min=1, help="Maximum allowed age for artifact-backed readiness."),
+    ] = 24,
 ) -> None:
+    if from_artifact is not None or latest_artifact:
+        artifact_path = from_artifact or _latest_readiness_artifact()
+        payload = _load_readiness_artifact(artifact_path, max_artifact_age_hours)
+        typer.echo(json.dumps(payload, indent=2))
+        if fail_on_blockers and not payload.get("ready"):
+            raise typer.Exit(1)
+        return
+
     settings = get_settings()
     report = evaluate_readiness(
         settings.gbsv_nfl_data_dir,
@@ -449,6 +475,44 @@ def readiness_report(
     typer.echo(json.dumps(payload, indent=2))
     if fail_on_blockers and not report.ready:
         raise typer.Exit(1)
+
+
+def _latest_readiness_artifact() -> Path:
+    artifacts = sorted(Path("docs/audits/readiness").glob("*/readiness_report_*.json"))
+    if not artifacts:
+        raise typer.BadParameter("no readiness_report artifacts found")
+    return artifacts[-1]
+
+
+def _load_readiness_artifact(path: Path, max_age_hours: int) -> dict[str, object]:
+    if not path.exists():
+        raise typer.BadParameter(f"readiness artifact does not exist: {path}")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"readiness artifact is not valid JSON: {path}") from exc
+    if not isinstance(payload, dict):
+        raise typer.BadParameter("readiness artifact must contain a JSON object")
+
+    blockers = payload.get("blockers")
+    ready = payload.get("ready")
+    generated_at = payload.get("generated_at_utc")
+    if not isinstance(ready, bool):
+        raise typer.BadParameter("readiness artifact ready field must be boolean")
+    if not isinstance(blockers, list):
+        raise typer.BadParameter("readiness artifact blockers field must be a list")
+    if not isinstance(generated_at, str):
+        raise typer.BadParameter("readiness artifact generated_at_utc field must be a string")
+
+    generated_dt = _parse_utc(generated_at)
+    age_hours = (datetime.now(UTC) - generated_dt).total_seconds() / 3600
+    if age_hours > max_age_hours:
+        payload = {**payload, "ready": False}
+        payload["blockers"] = [
+            *[str(blocker) for blocker in blockers],
+            f"readiness artifact is stale: {age_hours:.2f}h > {max_age_hours}h",
+        ]
+    return payload
 
 
 app.add_typer(models_app, name="models")
