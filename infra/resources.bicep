@@ -265,7 +265,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
       GBSV_NFL_DATA_DIR: '/tmp/gbsv-nfl-data'
       GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
       GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
-      GBSV_NFL_ENABLE_DATA_UPLOAD: 'true'
+      GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
       KEY_VAULT_NAME: keyVault.name
       THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
       VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
