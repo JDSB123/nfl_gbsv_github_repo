@@ -33,6 +33,33 @@ stages:
               pythonVersion: $(pythonVersion)
               uvVersion: $(uvVersion)
 
+  - stage: readiness_gate
+    displayName: Readiness Gate
+    dependsOn: validate
+    condition: eq(variables['enforceReadiness'], 'true')
+    jobs:
+      - job: readiness_gate
+        displayName: Evaluate local readiness blockers
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion)
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
+            displayName: Install pinned uv
+          - bash: uv sync --frozen --all-groups
+            displayName: Restore locked dependencies
+          - bash: |
+              uv run gbsv-nfl reports readiness --fail-on-blockers
+            displayName: Fail closed when readiness blockers exist
+
   - stage: deploy_dev
     displayName: Deploy Non-Production
     dependsOn:
@@ -105,33 +132,6 @@ stages:
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                 export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                 scripts/ado/verify_postdeploy.sh
-
-  - stage: readiness_gate
-    displayName: Readiness Gate
-    dependsOn: validate
-    condition: eq(variables['enforceReadiness'], 'true')
-    jobs:
-      - job: readiness_gate
-        displayName: Evaluate local readiness blockers
-        pool:
-          vmImage: ubuntu-latest
-        steps:
-          - checkout: self
-            clean: true
-            fetchDepth: 1
-            persistCredentials: false
-          - task: UsePythonVersion@0
-            displayName: Use Python $(pythonVersion)
-            inputs:
-              versionSpec: $(pythonVersion)
-              architecture: x64
-          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
-            displayName: Install pinned uv
-          - bash: uv sync --frozen --all-groups
-            displayName: Restore locked dependencies
-          - bash: |
-              uv run gbsv-nfl reports readiness --fail-on-blockers
-            displayName: Fail closed when readiness blockers exist
 
   - stage: rollback_gate
     displayName: Rollback Gate
