@@ -6,7 +6,7 @@ Activated the deployed NFL Function App to read validated readiness data from Az
 
 ## Changes
 
-- Added `/data/upload` as a function-key-protected, allowlisted data artifact upload route.
+- Added `/data/upload` as a function-key-protected, approved-path data artifact upload route.
 - Added `/predict` hydration from `GBSV_NFL_BLOB_CONTAINER` before readiness evaluation.
 - Seeded only validated local artifacts into `gbsv-nfl-data`:
   - `silver/odds_observations.sqlite3`
@@ -17,7 +17,7 @@ Activated the deployed NFL Function App to read validated readiness data from Az
 
 ## Proof
 
-- Local gates before seeding: Ruff pass, mypy pass, pytest `176 passed`, secret scan `0 findings`.
+- Local gates before seeding: Ruff pass, type check pass, test suite `176 passed`, secret scan `0 findings`.
 - Direct storage data-plane upload from the container identity failed with HTTP 403, so seeding used the Function's managed identity through the guarded route.
 - Seeded artifact upload results:
   - `silver/odds_observations.sqlite3`: `16601088` bytes, HTTP 200
