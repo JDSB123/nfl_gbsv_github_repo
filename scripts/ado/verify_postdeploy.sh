@@ -55,6 +55,66 @@ resolve_default_host_name() {
   echo "$host"
 }
 
+resolve_function_key() {
+  local function_app_name="$1"
+  local function_key=""
+
+  function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "functionKeys.default" -o tsv 2>/dev/null || true)")"
+  if [[ -z "$function_key" ]]; then
+    function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "masterKey" -o tsv 2>/dev/null || true)")"
+  fi
+
+  if [[ -z "$function_key" && -n "${AZURE_SUBSCRIPTION_ID:-}" ]] && command -v azd >/dev/null 2>&1; then
+    function_key="$(python - "$AZURE_SUBSCRIPTION_ID" "$AZURE_RESOURCE_GROUP" "$function_app_name" "${AZURE_TENANT_ID:-}" <<'PY'
+import json
+import subprocess
+import sys
+import urllib.request
+
+subscription_id, resource_group, function_app_name, tenant_id = sys.argv[1:]
+command = ["azd", "auth", "token", "--scope", "https://management.azure.com/.default"]
+if tenant_id:
+    command.extend(["--tenant-id", tenant_id])
+token_result = subprocess.run(command, capture_output=True, text=True, check=False)
+if token_result.returncode != 0:
+    raise SystemExit(0)
+raw_token = token_result.stdout.strip()
+try:
+    token_payload = json.loads(raw_token)
+    token = (
+        token_payload.get("token")
+        or token_payload.get("accessToken")
+        or token_payload.get("access_token")
+    )
+except json.JSONDecodeError:
+    token = raw_token
+if not token:
+    raise SystemExit(0)
+url = (
+    "https://management.azure.com/subscriptions/"
+    f"{subscription_id}/resourceGroups/{resource_group}/providers/"
+    f"Microsoft.Web/sites/{function_app_name}/host/default/listKeys?api-version=2022-03-01"
+)
+request = urllib.request.Request(url, method="POST")
+request.add_header("Authorization", f"Bearer {token}")
+request.add_header("Content-Type", "application/json")
+try:
+    with urllib.request.urlopen(request, data=b"{}", timeout=60) as response:
+        payload = json.load(response)
+except Exception:
+    raise SystemExit(0)
+function_keys = payload.get("functionKeys")
+key = function_keys.get("default") if isinstance(function_keys, dict) else None
+key = key or payload.get("masterKey")
+if key:
+    print(key)
+PY
+)"
+  fi
+
+  trim "$function_key"
+}
+
 function_app_name="$(resolve_function_app_name)"
 default_host_name="$(resolve_default_host_name "$function_app_name")"
 
@@ -63,10 +123,7 @@ if [[ -z "$default_host_name" ]]; then
   exit 1
 fi
 
-function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "functionKeys.default" -o tsv 2>/dev/null || true)")"
-if [[ -z "$function_key" ]]; then
-  function_key="$(trim "$(az functionapp keys list -g "$AZURE_RESOURCE_GROUP" -n "$function_app_name" --query "masterKey" -o tsv 2>/dev/null || true)")"
-fi
+function_key="$(resolve_function_key "$function_app_name")"
 
 if [[ -z "$function_key" ]]; then
   echo "Could not resolve a function or host key for $function_app_name." >&2
@@ -76,10 +133,17 @@ fi
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-health_url="https://${default_host_name}/api/health"
-scope_url="https://${default_host_name}/api/scope"
-predictions_url="https://${default_host_name}/api/predictions"
-# Do not invoke /fetch/nfl. That path is the paid production capture.
+route_prefix="${AZURE_FUNCTION_ROUTE_PREFIX:-}"
+route_prefix="${route_prefix#/}"
+route_prefix="${route_prefix%/}"
+route_base=""
+if [[ -n "$route_prefix" ]]; then
+  route_base="/$route_prefix"
+fi
+
+health_url="https://${default_host_name}${route_base}/health"
+scope_url="https://${default_host_name}${route_base}/scope"
+predict_url="https://${default_host_name}${route_base}/predict?game_id=postdeploy-smoke"
 
 health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
 if [[ "$health_status" != "200" ]]; then
@@ -95,29 +159,29 @@ if [[ "$scope_status" != "200" ]]; then
   exit 1
 fi
 
-predictions_status="$(curl -sS -o "$tmp_dir/predictions.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$predictions_url")"
-if [[ "$predictions_status" != "200" ]]; then
-  echo "Predictions endpoint returned HTTP $predictions_status." >&2
-  cat "$tmp_dir/predictions.json" >&2
+predict_status="$(curl -sS -o "$tmp_dir/predict.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$predict_url")"
+if [[ "$predict_status" != "200" && "$predict_status" != "503" ]]; then
+  echo "Predict endpoint returned HTTP $predict_status." >&2
+  cat "$tmp_dir/predict.json" >&2
   exit 1
 fi
 
-python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predictions.json" <<'PY'
+python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predict.json" "$predict_status" <<'PY'
 import json
 import sys
 
-health_path, scope_path, predictions_path = sys.argv[1], sys.argv[2], sys.argv[3]
+health_path, scope_path, predict_path, predict_status = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 with open(health_path, "r", encoding="utf-8") as handle:
     health = json.load(handle)
 with open(scope_path, "r", encoding="utf-8") as handle:
     scope = json.load(handle)
-with open(predictions_path, "r", encoding="utf-8") as handle:
-    predictions = json.load(handle)
+with open(predict_path, "r", encoding="utf-8") as handle:
+    predict = json.load(handle)
 
 if health.get("status") != "ready":
     raise SystemExit("health payload did not report status=ready")
-if health.get("production_fetch") != "/fetch/nfl":
-    raise SystemExit("health payload production_fetch is not /fetch/nfl")
+if health.get("expected_cells_per_game") != 15:
+    raise SystemExit("health payload did not report expected_cells_per_game=15")
 
 cells = scope.get("cells")
 if scope.get("count") != 15:
@@ -129,23 +193,22 @@ unique_cells = {(entry.get("segment"), entry.get("market")) for entry in cells}
 if len(unique_cells) != 15:
     raise SystemExit("scope payload cells are not 15 unique segment-market pairs")
 
-if predictions.get("staking_policy") != "PASS":
-    raise SystemExit("predictions payload staking_policy is not PASS")
-if predictions.get("expected_cells_per_game") != 15:
-    raise SystemExit("predictions payload did not report 15 cells")
-if predictions.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
-    raise SystemExit("predictions payload status is not AVAILABLE or UNAVAILABLE")
-if predictions.get("production_fetch") != "/fetch/nfl":
-    raise SystemExit("predictions payload production_fetch is not /fetch/nfl")
+market_states = predict.get("market_states")
+if predict.get("ready") not in {True, False}:
+    raise SystemExit("predict payload ready is not boolean")
+if predict_status == "503" and predict.get("ready") is not False:
+    raise SystemExit("predict fail-closed response did not report ready=false")
+if not isinstance(market_states, list) or len(market_states) != 15:
+    raise SystemExit("predict payload did not contain 15 market states")
 
 print(
     {
         "function_status": health.get("status"),
-        "production_fetch": health.get("production_fetch"),
         "scope_count": scope.get("count"),
         "unique_cells": len(unique_cells),
-        "predictions_status": predictions.get("status"),
-        "staking_policy": predictions.get("staking_policy"),
+        "predict_http_status": int(predict_status),
+        "predict_ready": predict.get("ready"),
+        "market_states": len(market_states),
     }
 )
 PY

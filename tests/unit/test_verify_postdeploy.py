@@ -7,12 +7,13 @@ def test_verify_script_falls_back_when_arm_hostname_is_empty() -> None:
     assert "azurewebsites.net" in script
     assert "AZURE_FUNCTION_NAME" in script
     assert "Unable to resolve default hostname" in script
-    assert "/api/predictions" in script
-    assert "staking_policy" in script
-    assert "Do not invoke /fetch/nfl" in script
+    assert "AZURE_FUNCTION_ROUTE_PREFIX" in script
+    assert "/predict?game_id=postdeploy-smoke" in script
+    assert "market_states" in script
+    assert '["azd", "auth", "token"' in script
     assert 'curl -sS -o "$tmp_dir/fetch' not in script
-    assert 'health.get("production_fetch") != "/fetch/nfl"' in script
-    assert 'predictions.get("production_fetch") != "/fetch/nfl"' in script
+    assert 'predict_status" != "200" && "$predict_status" != "503"' in script
+    assert 'health.get("expected_cells_per_game") != 15' in script
 
 
 def test_bicep_disables_board_timer() -> None:

@@ -107,8 +107,9 @@ Both production endpoints require a Function host or function key. Retrieve a
 key directly into a local shell variable with Azure CLI and send it in the
 `x-functions-key` header; never print, persist, or commit the key.
 
-- Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/health`
-- Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/scope`
+- Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/health`
+- Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
+- Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
 
 Provider settings are configured in Azure via Key Vault references (no secret
 values in source control). Authenticated health reports both providers as
