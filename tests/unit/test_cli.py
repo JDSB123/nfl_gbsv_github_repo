@@ -18,6 +18,8 @@ from gbsv_nfl.domain.models import (
     OddsObservation,
     ProviderEventMapping,
 )
+from gbsv_nfl.pipeline.board import BoardRunResult
+from gbsv_nfl.pipeline.live import LiveDryRunResult
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.settings import get_settings
@@ -242,6 +244,59 @@ def test_reports_picks_today_can_write_artifact(mock_write_card: MagicMock) -> N
     payload = json.loads(result.stdout)
     assert payload["artifact_path"] == "data/picks/card.json"
     mock_write_card.assert_called_once()
+
+
+@patch("gbsv_nfl.pipeline.live.run_live_dry_run")
+def test_pipeline_live_dry_run_command_outputs_result(mock_live_run: MagicMock) -> None:
+    mock_live_run.return_value = LiveDryRunResult(
+        run_id="20260910T120000Z",
+        season=2026,
+        game_count=16,
+        quoted_cell_games=4,
+        full_15_count=1,
+        capture=None,
+        output_dir="data/pipeline/2026-09-10",
+    )
+
+    result = runner.invoke(
+        app,
+        ["pipeline", "live-dry-run", "--season", "2026", "--capture-limit", "0"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["run_id"] == "20260910T120000Z"
+    assert payload["full_15_count"] == 1
+    mock_live_run.assert_called_once()
+    assert mock_live_run.call_args.args[1] == 2026
+    assert mock_live_run.call_args.kwargs["capture_limit"] == 0
+
+
+@patch("gbsv_nfl.pipeline.board.run_prediction_board")
+def test_pipeline_board_command_defaults_to_no_capture(mock_board_run: MagicMock) -> None:
+    mock_board_run.return_value = BoardRunResult(
+        run_id="20260910T120000Z",
+        model_version="test-model",
+        season=2026,
+        game_count=16,
+        cell_count=240,
+        quoted_cell_games=4,
+        full_15_union_count=1,
+        full_15_book_game_count=0,
+        capture=None,
+        output_dir="data/predictions/model=test/run=20260910T120000Z",
+        board_sha256="a" * 64,
+    )
+
+    result = runner.invoke(app, ["pipeline", "board", "--season", "2026"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["cell_count"] == 240
+    assert payload["capture"] is None
+    mock_board_run.assert_called_once()
+    assert mock_board_run.call_args.args[1] == 2026
+    assert mock_board_run.call_args.kwargs["capture_limit"] == 0
 
 
 @patch("gbsv_nfl.cli.NflverseSchedules")

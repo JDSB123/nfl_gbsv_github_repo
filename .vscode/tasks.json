@@ -8,7 +8,7 @@
             "args": [
                 "-NoProfile",
                 "-File",
-                "${workspaceFolder}\\scripts\\bootstrap_local.ps1"
+                "${workspaceFolder}/scripts/bootstrap_local.ps1"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -18,10 +18,10 @@
         {
             "label": "local: azurite start",
             "type": "process",
-            "command": "${workspaceFolder}\\.tools\\functions-core-tools\\node_modules\\.bin\\azurite.cmd",
+            "command": "${workspaceFolder}/.tools/functions-core-tools/node_modules/.bin/azurite",
             "args": [
                 "--location",
-                "${workspaceFolder}\\.azurite"
+                "${workspaceFolder}/.azurite"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -46,7 +46,7 @@
             "args": [
                 "-NoProfile",
                 "-File",
-                "${workspaceFolder}\\scripts\\stop_local.ps1"
+                "${workspaceFolder}/scripts/stop_local.ps1"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -67,8 +67,8 @@
             "options": {
                 "cwd": "${workspaceFolder}",
                 "env": {
-                    "VIRTUAL_ENV": "${workspaceFolder}\\.venv",
-                    "PATH": "${workspaceFolder}\\.venv\\Scripts;${env:PATH}"
+                    "VIRTUAL_ENV": "${workspaceFolder}/.venv",
+                    "PATH": "${workspaceFolder}/.venv/bin:${workspaceFolder}/.tools/functions-core-tools/node_modules/.bin:${env:PATH}"
                 }
             }
         },

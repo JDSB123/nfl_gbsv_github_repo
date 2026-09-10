@@ -1,6 +1,7 @@
 """Discoverable command-line entry point."""
 
 import json
+from dataclasses import asdict
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -551,6 +552,44 @@ def _load_readiness_artifact(path: Path, max_age_hours: int) -> dict[str, object
 
 
 app.add_typer(models_app, name="models")
+
+
+@pipeline.command("live-dry-run")
+def live_dry_run(
+    season: Annotated[int, typer.Option(min=1920, help="Season to dry-run")],
+    capture_limit: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Maximum paid current-odds captures; 0 runs from stored observations only.",
+        ),
+    ] = 1,
+) -> None:
+    """Write local live-board JSON, CSV, and HTML artifacts."""
+    from gbsv_nfl.pipeline.live import result_dict, run_live_dry_run
+
+    settings = get_settings()
+    result = run_live_dry_run(settings, season, capture_limit=capture_limit)
+    typer.echo(json.dumps(result_dict(result), indent=2, allow_nan=False))
+
+
+@pipeline.command("board")
+def prediction_board(
+    season: Annotated[int, typer.Option(min=1920, help="Season for the prediction board")],
+    capture_limit: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Maximum paid current-odds captures; 0 runs from stored observations only.",
+        ),
+    ] = 0,
+) -> None:
+    """Build the versioned 15-cell prediction board. Official staking remains PASS."""
+    from gbsv_nfl.pipeline.board import run_prediction_board
+
+    settings = get_settings()
+    result = run_prediction_board(settings, season, capture_limit=capture_limit)
+    typer.echo(json.dumps(asdict(result), indent=2, allow_nan=False))
 
 
 @pipeline.command("weekly-dry-run")

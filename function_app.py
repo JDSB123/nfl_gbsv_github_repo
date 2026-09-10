@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sys
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,14 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.evaluation.picks import build_today_pick_card
 from gbsv_nfl.evaluation.readiness import evaluate_readiness
+from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.blob_sync import hydrate_data_dir, open_container
+from gbsv_nfl.storage.blob_sync import (
+    hydrate_data_dir,
+    hydrate_latest_board,
+    open_container,
+    persist_data_dir,
+)
 from gbsv_nfl.storage.observations import ObservationStore
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
@@ -46,7 +53,7 @@ def _json_response(payload: dict[str, Any], status_code: int = 200) -> func.Http
     )
 
 
-@app.route(route="health", methods=["GET"])
+@app.route(route="api/health", methods=["GET"])
 def health(req: func.HttpRequest) -> func.HttpResponse:
     """Return a secret-safe readiness response without probing paid providers."""
     del req
@@ -66,12 +73,13 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
             "service": "gbsv-nfl",
             "environment": settings.gbsv_nfl_env,
             "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
+            "production_fetch": "/fetch/nfl",
             "providers": providers,
         }
     )
 
 
-@app.route(route="scope", methods=["GET"])
+@app.route(route="api/scope", methods=["GET"])
 def scope(req: func.HttpRequest) -> func.HttpResponse:
     """Return all and only the immutable 15 segment-market cells."""
     del req
@@ -79,6 +87,88 @@ def scope(req: func.HttpRequest) -> func.HttpResponse:
         {"segment": cell.segment.value, "market": cell.market.value} for cell in EXPECTED_CELLS
     ]
     return _json_response({"league": "NFL", "count": len(cells), "cells": cells})
+
+
+@app.route(route="api/predictions", methods=["GET"])
+def predictions(req: func.HttpRequest) -> func.HttpResponse:
+    """Return the latest hosted board view without capturing paid odds."""
+    del req
+    settings = Settings()
+    try:
+        hydrate_latest_board(settings.gbsv_nfl_data_dir)
+        board = load_latest_board(settings.gbsv_nfl_data_dir)
+    except Exception:
+        logger.exception("Hosted prediction board hydration failed")
+        return _json_response(
+            {
+                "status": "UNAVAILABLE",
+                "staking_policy": "PASS",
+                "production_fetch": "/fetch/nfl",
+                "reason": "latest board hydration failed",
+            },
+            status_code=503,
+        )
+
+    if board is None:
+        return _json_response(
+            {
+                "status": "UNAVAILABLE",
+                "staking_policy": "PASS",
+                "production_fetch": "/fetch/nfl",
+                "reason": "latest board artifact not found",
+            }
+        )
+
+    view = public_board_view(board)
+    return _json_response({"production_fetch": "/fetch/nfl", **view})
+
+
+@app.route(route="fetch/nfl", methods=["GET", "POST"])
+def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
+    """Operator-authorized paid capture path for NFL board refreshes."""
+    settings = Settings()
+    if not _is_configured(settings.the_odds_api_key):
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": "PASS",
+                "production_fetch": "/fetch/nfl",
+                "blockers": ["THE_ODDS_API_KEY is not configured"],
+            },
+            status_code=503,
+        )
+
+    try:
+        season = _season_from_request(req)
+        capture_limit = _int_param(req, "capture_limit", settings.hosted_capture_limit)
+    except ValueError as error:
+        return _json_response({"error": str(error)}, status_code=400)
+
+    try:
+        result = run_prediction_board(settings, season, capture_limit=capture_limit)
+        persisted_blob_count = persist_data_dir(settings.gbsv_nfl_data_dir)
+    except Exception as error:
+        logger.exception("Paid NFL fetch failed")
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": "PASS",
+                "production_fetch": "/fetch/nfl",
+                "blockers": [f"paid NFL fetch failed: {type(error).__name__}"],
+            },
+            status_code=503,
+        )
+
+    return _json_response(
+        {
+            "ready": True,
+            "staking_policy": "PASS",
+            "production_fetch": "/fetch/nfl",
+            "capture_limit": capture_limit,
+            "persisted_blob_count": persisted_blob_count,
+            **asdict(result),
+        }
+    )
 
 
 @app.route(route="predict", methods=["GET"])

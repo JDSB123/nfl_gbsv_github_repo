@@ -13,7 +13,7 @@
     "azureFunctions.projectLanguageModel": 2,
     "azureFunctions.projectRuntime": "~4",
     "azureFunctions.pythonVenv": ".venv",
-    "azureFunctions.funcCliPath": "func",
+    "azureFunctions.funcCliPath": "/workspace/.tools/functions-core-tools/node_modules/.bin/func",
     "azureFunctions.deploySubpath": ".",
     "azureFunctions.scmDoBuildDuringDeployment": true,
     "debug.internalConsoleOptions": "neverOpen",

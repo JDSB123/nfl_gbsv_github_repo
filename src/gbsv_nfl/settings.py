@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     gbsv_nfl_enable_board_timer: bool = False
     gbsv_nfl_blob_container: str | None = None
     gbsv_nfl_enable_data_upload: bool = False
+    hosted_capture_limit: int = 1
 
 
 @lru_cache

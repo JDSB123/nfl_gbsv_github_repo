@@ -5,8 +5,17 @@ from unittest.mock import MagicMock, patch
 import azure.functions as func
 import pytest
 
-from function_app import health, picks_today, predict, scope, upload_data_artifact
+from function_app import (
+    fetch_nfl,
+    health,
+    picks_today,
+    predict,
+    predictions,
+    scope,
+    upload_data_artifact,
+)
 from gbsv_nfl.evaluation.readiness import ReadinessReport
+from gbsv_nfl.pipeline.board import BoardRunResult
 
 
 def _request(route: str) -> func.HttpRequest:
@@ -31,6 +40,7 @@ def test_health_is_secret_safe_and_reports_invariant(
         "service": "gbsv-nfl",
         "environment": "dev",
         "expected_cells_per_game": 15,
+        "production_fetch": "/fetch/nfl",
         "providers": {
             "the_odds_api": "not_configured",
             "virtual_crossing": "not_configured",
@@ -46,6 +56,120 @@ def test_scope_returns_exactly_15_unique_nfl_cells() -> None:
     assert body["league"] == "NFL"
     assert body["count"] == 15
     assert len(cells) == 15
+
+
+@patch("function_app.load_latest_board")
+@patch("function_app.hydrate_latest_board")
+def test_predictions_returns_unavailable_without_latest_board(
+    mock_hydrate: MagicMock,
+    mock_load_board: MagicMock,
+) -> None:
+    mock_hydrate.return_value = False
+    mock_load_board.return_value = None
+
+    response = predictions(_request("predictions"))
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body == {
+        "status": "UNAVAILABLE",
+        "staking_policy": "PASS",
+        "production_fetch": "/fetch/nfl",
+        "reason": "latest board artifact not found",
+    }
+    mock_hydrate.assert_called_once()
+    mock_load_board.assert_called_once()
+
+
+@patch("function_app.public_board_view")
+@patch("function_app.load_latest_board")
+@patch("function_app.hydrate_latest_board")
+def test_predictions_returns_public_board_without_capture(
+    mock_hydrate: MagicMock,
+    mock_load_board: MagicMock,
+    mock_public_view: MagicMock,
+) -> None:
+    board = {"run_id": "board-1"}
+    mock_hydrate.return_value = True
+    mock_load_board.return_value = board
+    mock_public_view.return_value = {
+        "status": "AVAILABLE",
+        "staking_policy": "PASS",
+        "run_id": "board-1",
+    }
+
+    response = predictions(_request("predictions"))
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["status"] == "AVAILABLE"
+    assert body["staking_policy"] == "PASS"
+    assert body["production_fetch"] == "/fetch/nfl"
+    mock_public_view.assert_called_once_with(board)
+
+
+def test_fetch_nfl_requires_odds_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+
+    response = fetch_nfl(_request("fetch/nfl"))
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 503
+    assert body["ready"] is False
+    assert body["staking_policy"] == "PASS"
+    assert body["production_fetch"] == "/fetch/nfl"
+    assert body["blockers"] == ["THE_ODDS_API_KEY is not configured"]
+
+
+@patch("function_app.persist_data_dir")
+@patch("function_app.run_prediction_board")
+def test_fetch_nfl_runs_paid_capture_when_configured(
+    mock_board: MagicMock,
+    mock_persist: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
+    mock_board.return_value = BoardRunResult(
+        run_id="20260910T120000Z",
+        model_version="test-model",
+        season=2026,
+        game_count=1,
+        cell_count=15,
+        quoted_cell_games=1,
+        full_15_union_count=1,
+        full_15_book_game_count=1,
+        capture={"observed_count": 15},
+        output_dir="data/predictions/model=test/run=20260910T120000Z",
+        board_sha256="b" * 64,
+    )
+    mock_persist.return_value = 3
+
+    request = func.HttpRequest(
+        method="POST",
+        url="https://localhost/fetch/nfl?season=2026&capture_limit=1",
+        params={"season": "2026", "capture_limit": "1"},
+        body=b"",
+    )
+    response = fetch_nfl(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["staking_policy"] == "PASS"
+    assert body["production_fetch"] == "/fetch/nfl"
+    assert body["capture_limit"] == 1
+    assert body["persisted_blob_count"] == 3
+    assert body["capture"] == {"observed_count": 15}
+    mock_board.assert_called_once()
+    assert mock_board.call_args.args[1] == 2026
+    assert mock_board.call_args.kwargs["capture_limit"] == 1
+    mock_persist.assert_called_once()
 
 
 def test_predict_requires_game_id_query_param() -> None:
