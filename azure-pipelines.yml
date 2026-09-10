@@ -34,40 +34,15 @@ stages:
             parameters:
               pythonVersion: $(pythonVersion)
               uvVersion: $(uvVersion)
-
-  - stage: readiness_gate
-    displayName: Readiness Gate
-    dependsOn: validate
-    condition: eq(variables['enforceReadiness'], 'true')
-    jobs:
-      - job: readiness_gate
-        displayName: Evaluate local readiness blockers
-        pool:
-          vmImage: ubuntu-latest
-        steps:
-          - checkout: self
-            clean: true
-            fetchDepth: 1
-            persistCredentials: false
-          - task: UsePythonVersion@0
-            displayName: Use Python $(pythonVersion)
-            inputs:
-              versionSpec: $(pythonVersion)
-              architecture: x64
-          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
-            displayName: Install pinned uv
-          - bash: uv sync --frozen --all-groups
-            displayName: Restore locked dependencies
           - bash: |
               uv run gbsv-nfl reports readiness --latest-artifact --fail-on-blockers
             displayName: Fail closed when committed readiness evidence has blockers
+            condition: eq(variables['enforceReadiness'], 'true')
 
   - stage: deploy_dev
     displayName: Deploy Non-Production
-    dependsOn:
-      - validate
-      - readiness_gate
-    condition: and(succeeded('validate'), or(eq(variables['enforceReadiness'], 'false'), succeeded('readiness_gate')), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
+    dependsOn: validate
+    condition: and(succeeded('validate'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
     jobs:
       - deployment: deploy_dev
         displayName: Provision and deploy with azd
