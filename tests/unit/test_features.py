@@ -12,6 +12,7 @@ from gbsv_nfl.domain.models import (
 from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa
 from gbsv_nfl.features.models import TeamGameStats
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
+from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow
 
 
 def test_compute_rolling_epa_strictly_prior_weeks() -> None:
@@ -249,3 +250,64 @@ def test_feature_row_computes_moneyline_consensus_from_team_name_sides() -> None
 
     assert row.consensus_home_ml is not None
     assert row.consensus_away_ml is not None
+
+
+def test_feature_row_adds_prior_week_injury_features() -> None:
+    kickoff = datetime(2026, 9, 17, 20, 20, tzinfo=UTC)
+    game = CanonicalGame(
+        game_id="game-1",
+        season=2026,
+        season_type="REG",
+        week=2,
+        scheduled_start_utc=kickoff,
+        home_team_id="SEA",
+        away_team_id="NE",
+        status=GameStatus.SCHEDULED,
+        created_at_utc=kickoff,
+        updated_at_utc=kickoff,
+    )
+    record = NflverseScheduleRecord(
+        game=game,
+        provider_mapping=ProviderEventMapping(
+            provider="test",
+            provider_event_id="test-1",
+            game_id="game-1",
+            first_seen_at_utc=kickoff,
+            last_seen_at_utc=kickoff,
+            method="test",
+            confidence=1.0,
+        ),
+        venue_observation=VenueRoofObservation(
+            "venue-1", "test", "test", "test", RoofType.OUTDOORS, "game-1", kickoff
+        ),
+        source_gameday="2026-09-17",
+        source_gametime="20:20",
+        source_timezone="America/New_York",
+        is_neutral_site=False,
+        home_rest=7,
+        away_rest=7,
+        div_game=False,
+        surface="Turf",
+        home_score=None,
+        away_score=None,
+        home_moneyline=None,
+        away_moneyline=None,
+        spread_line=None,
+        total_line=None,
+        source_row_sha256="",
+        raw_payload_ref="",
+        source_quality_flags=(),
+    )
+    injuries = (
+        InjuryReportRow(2026, 1, "SEA", "QB", "Out"),
+        InjuryReportRow(2026, 1, "SEA", "WR", "Out"),
+        InjuryReportRow(2026, 1, "NE", "RB", "Out"),
+        InjuryReportRow(2026, 2, "NE", "QB", "Out"),
+    )
+
+    row = build_game_feature_row(record, [], [], [], injuries)
+
+    assert row.home_skill_out_prior == 2
+    assert row.home_qb_out_prior == 1
+    assert row.away_skill_out_prior == 1
+    assert row.away_qb_out_prior == 0

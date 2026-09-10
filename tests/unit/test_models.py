@@ -31,6 +31,18 @@ def _build_frame(over_mode: str = "mixed", with_quotes: bool = True) -> pd.DataF
                         "rest_diff": 0,
                         "div_game": False,
                         "short_week": False,
+                        "consensus_home_ml": None if game_idx % 3 == 0 else 0.45 + game_idx / 100,
+                        "consensus_away_ml": None if game_idx % 3 == 0 else 0.55 - game_idx / 100,
+                        "consensus_spread": -3.0,
+                        "consensus_total": 45.0,
+                        "home_off_epa_roll_3": None if week == 1 else 0.1,
+                        "away_off_epa_roll_3": None if week == 1 else -0.1,
+                        "home_skill_out_prior": None if week == 1 else game_idx % 3,
+                        "away_skill_out_prior": None if week == 1 else game_idx % 2,
+                        "home_qb_out_prior": None if week == 1 else 0,
+                        "away_qb_out_prior": None if week == 1 else 0,
+                        "home_h2h_win_pct_prior": None,
+                        "home_h2h_games_prior": 0,
                     }
                 )
     return pd.DataFrame(data)
@@ -43,6 +55,12 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
     assert len(predictions) == 45
+    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v2"
+    all_feature_columns = {
+        column for prediction in predictions for column in prediction["model_feature_columns"]
+    }
+    assert "consensus_home_ml_missing" in all_feature_columns
+    assert "home_skill_out_prior_missing" in all_feature_columns
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
@@ -114,5 +132,5 @@ def test_promote_model_quality_candidate_when_thresholds_met() -> None:
         for i in range(220)
     ]
     quality, blockers = promote_model_quality(predictions)
-    assert quality == "candidate_v1"
+    assert quality == "candidate_v2_context_market_injury_h2h"
     assert blockers == ()

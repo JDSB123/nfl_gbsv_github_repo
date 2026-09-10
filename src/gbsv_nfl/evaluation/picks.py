@@ -185,6 +185,8 @@ def _build_pick_row(
         "home_moneyline": _json_safe(feature.get("home_moneyline")),
         "away_moneyline": _json_safe(feature.get("away_moneyline")),
         "model_quality": model_quality,
+        "model_feature_family": _json_safe(prediction.get("model_feature_family")),
+        "model_feature_count": _json_safe(prediction.get("model_feature_count")),
         "clv": _json_safe(prediction.get("clv")),
         "staking_policy": "PASS",
     }

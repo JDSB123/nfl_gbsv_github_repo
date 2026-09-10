@@ -20,6 +20,37 @@ from gbsv_nfl.storage.raw import RawObjectStore
 
 logger = logging.getLogger(__name__)
 
+CORE_FEATURE_COLS = ("rest_diff", "div_game", "short_week")
+RICH_OPTIONAL_FEATURE_COLS = (
+    "consensus_home_ml",
+    "consensus_away_ml",
+    "consensus_spread",
+    "consensus_total",
+    "home_off_epa_roll_3",
+    "home_off_epa_roll_5",
+    "home_off_epa_roll_8",
+    "home_def_epa_roll_3",
+    "home_def_epa_roll_5",
+    "home_def_epa_roll_8",
+    "away_off_epa_roll_3",
+    "away_off_epa_roll_5",
+    "away_off_epa_roll_8",
+    "away_def_epa_roll_3",
+    "away_def_epa_roll_5",
+    "away_def_epa_roll_8",
+    "home_cpoe_roll_5",
+    "away_cpoe_roll_5",
+    "temp",
+    "wind",
+    "home_skill_out_prior",
+    "away_skill_out_prior",
+    "home_qb_out_prior",
+    "away_qb_out_prior",
+    "home_h2h_win_pct_prior",
+    "home_h2h_games_prior",
+)
+MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v2"
+
 
 def promote_model_quality(
     predictions: list[dict[str, Any]],
@@ -57,7 +88,7 @@ def promote_model_quality(
 
     if blockers:
         return "walk_forward_logistic_stub", tuple(blockers)
-    return "candidate_v1", ()
+    return "candidate_v2_context_market_injury_h2h", ()
 
 
 def _binary_home_win(home_score: int | None, away_score: int | None) -> int | None:
@@ -110,12 +141,20 @@ def build_dataset(data_dir: Path, max_season: int, *, min_season: int = 2025) ->
     stats_provider = NflverseTeamWeekStats(raw_store)
     injuries_provider = NflverseInjuries(raw_store)
 
-    start_season = min(min_season, 2025)
+    start_season = min_season
     for season in range(start_season, max_season + 1):
         try:
             ingestion = nflverse.fetch(season)
-            team_stats = stats_provider.fetch(season)
-            injuries_provider.fetch(season)
+            try:
+                team_stats = stats_provider.fetch(season)
+            except Exception as error:
+                logger.warning("Could not load team stats for season %s: %s", season, error)
+                team_stats = ()
+            try:
+                injuries = injuries_provider.fetch(season)
+            except Exception as error:
+                logger.warning("Could not load injuries for season %s: %s", season, error)
+                injuries = ()
             for record in ingestion.records:
                 # For features, we just use empty observations for now unless they exist
                 # In this phase, we rely on the builder working perfectly with empty lists
@@ -123,7 +162,7 @@ def build_dataset(data_dir: Path, max_season: int, *, min_season: int = 2025) ->
                 # The model will use the `schedule` lines instead if available for naive baseline
 
                 # To make it a robust baseline, we'll use rest diff and div game, and schedule odds.
-                features = build_game_feature_row(record, observations, [], team_stats)
+                features = build_game_feature_row(record, observations, [], team_stats, injuries)
                 open_ml_decimal, close_ml_decimal = _home_moneyline_open_close_decimal(
                     record,
                     observations,
@@ -149,6 +188,13 @@ def build_dataset(data_dir: Path, max_season: int, *, min_season: int = 2025) ->
                     "over": over,
                     "home_ml_open_decimal": open_ml_decimal,
                     "home_ml_close_decimal": close_ml_decimal,
+                    "is_neutral_site": record.is_neutral_site,
+                    "source_timezone": record.source_timezone,
+                    "home_h2h_win_pct_prior": _home_h2h_win_pct_prior(
+                        record,
+                        ingestion.records,
+                    ),
+                    "home_h2h_games_prior": _h2h_games_prior(record, ingestion.records),
                 }
                 import dataclasses
 
@@ -160,6 +206,46 @@ def build_dataset(data_dir: Path, max_season: int, *, min_season: int = 2025) ->
 
     df = pd.DataFrame(rows)
     return df
+
+
+def _prior_h2h_records(record: Any, records: tuple[Any, ...]) -> list[Any]:
+    game = record.game
+    prior = []
+    teams = {game.home_team_id, game.away_team_id}
+    for candidate in records:
+        candidate_game = candidate.game
+        if candidate_game.game_id == game.game_id:
+            continue
+        if candidate_game.scheduled_start_utc >= game.scheduled_start_utc:
+            continue
+        if {candidate_game.home_team_id, candidate_game.away_team_id} != teams:
+            continue
+        if candidate.home_score is None or candidate.away_score is None:
+            continue
+        prior.append(candidate)
+    return prior
+
+
+def _home_h2h_win_pct_prior(record: Any, records: tuple[Any, ...]) -> float | None:
+    prior = _prior_h2h_records(record, records)
+    if not prior:
+        return None
+    home_team_id = record.game.home_team_id
+    wins = 0
+    for candidate in prior:
+        if candidate.home_score == candidate.away_score:
+            continue
+        candidate_home_won = candidate.home_score > candidate.away_score
+        if (
+            (candidate.game.home_team_id == home_team_id and candidate_home_won)
+            or (candidate.game.away_team_id == home_team_id and not candidate_home_won)
+        ):
+            wins += 1
+    return wins / len(prior)
+
+
+def _h2h_games_prior(record: Any, records: tuple[Any, ...]) -> int:
+    return len(_prior_h2h_records(record, records))
 
 
 def _home_moneyline_open_close_decimal(
@@ -204,9 +290,8 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
     if df.empty:
         return []
 
-    # Features: just some simple ones that are always present
-    feature_cols = ["rest_diff", "div_game", "short_week"]
-    df = df.dropna(subset=feature_cols).copy()
+    feature_cols = _available_feature_columns(df)
+    df = df.dropna(subset=list(CORE_FEATURE_COLS)).copy()
 
     if df.empty:
         return []
@@ -234,15 +319,18 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
         if len(train_df) < 10 or test_df.empty:
             continue
 
-        X_train = train_df[feature_cols].astype(float)
+        X_train, X_test, model_feature_cols = _prepare_feature_frames(
+            train_df,
+            test_df,
+            feature_cols,
+        )
         y_train = train_df[target]
-        X_test = test_df[feature_cols].astype(float)
 
         # Train base model
-        base_model = LogisticRegression(random_state=42)
+        base_model = LogisticRegression(random_state=42, max_iter=1000, C=0.25)
 
         # Calibrate out of fold
-        calibrated = CalibratedClassifierCV(estimator=base_model, method="isotonic", cv=3)
+        calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
 
         try:
             # Need at least 2 classes in all folds
@@ -266,6 +354,9 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
                     "side": "home" if p_calibrated[i] > 0.5 else "away",
                     "fold_id": f"{s}_W{w}",
                     "actual": row[target],
+                    "model_feature_family": MODEL_FEATURE_FAMILY,
+                    "model_feature_count": len(model_feature_cols),
+                    "model_feature_columns": model_feature_cols,
                 }
 
                 # CLV logic
@@ -319,6 +410,57 @@ def walk_forward_train_predict(df: pd.DataFrame, target: str) -> list[dict[str, 
             continue
 
     return all_predictions
+
+
+def _available_feature_columns(df: pd.DataFrame) -> list[str]:
+    return [column for column in (*CORE_FEATURE_COLS, *RICH_OPTIONAL_FEATURE_COLS) if column in df]
+
+
+def _prepare_feature_frames(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    feature_cols: list[str],
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    train_features = train_df[feature_cols].copy()
+    test_features = test_df[feature_cols].copy()
+    transformed_train: dict[str, pd.Series] = {}
+    transformed_test: dict[str, pd.Series] = {}
+
+    for column in feature_cols:
+        train_values = pd.to_numeric(train_features[column], errors="coerce")
+        test_values = pd.to_numeric(test_features[column], errors="coerce")
+        if column in RICH_OPTIONAL_FEATURE_COLS:
+            non_null_count = int(train_values.notna().sum())
+            unique_count = int(train_values.dropna().nunique())
+            if non_null_count < 20 or unique_count < 2:
+                continue
+            transformed_train[f"{column}_missing"] = train_values.isna().astype(float)
+            transformed_test[f"{column}_missing"] = test_values.isna().astype(float)
+        fill_value = train_values.median()
+        if pd.isna(fill_value):
+            fill_value = 0.0
+        transformed_train[column] = train_values.fillna(float(fill_value)).astype(float)
+        transformed_test[column] = test_values.fillna(float(fill_value)).astype(float)
+
+    train_out = pd.DataFrame(transformed_train, index=train_df.index)
+    test_out = pd.DataFrame(transformed_test, index=test_df.index)
+    return (*_standardize_feature_frames(train_out, test_out), list(transformed_train))
+
+
+def _standardize_feature_frames(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    train_out = train_df.copy()
+    test_out = test_df.copy()
+    for column in train_out.columns:
+        mean = float(train_out[column].mean())
+        std = float(train_out[column].std(ddof=0))
+        if math.isnan(std) or std == 0.0:
+            std = 1.0
+        train_out[column] = (train_out[column] - mean) / std
+        test_out[column] = (test_out[column] - mean) / std
+    return train_out, test_out
 
 
 def train_baseline(data_dir: Path, target: str, through_season: int) -> None:

@@ -38,6 +38,11 @@ class GameFeatureRow:
     home_cpoe_roll_5: float | None
     away_cpoe_roll_5: float | None
 
+    home_skill_out_prior: int | None
+    away_skill_out_prior: int | None
+    home_qb_out_prior: int | None
+    away_qb_out_prior: int | None
+
     temp: float | None
     wind: float | None
 

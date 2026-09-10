@@ -8,6 +8,7 @@ from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
 from gbsv_nfl.features.models import GameFeatureRow, TeamGameStats
 from gbsv_nfl.pricing.odds import proportional_no_vig
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
+from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, prior_week_out_counts
 
 
 def compute_rolling_epa(
@@ -209,6 +210,7 @@ def build_game_feature_row(
     observations: Sequence[OddsObservation],
     weather_observations: Sequence[WeatherObservation],
     team_stats: Sequence[TeamGameStats],
+    injury_rows: Sequence[InjuryReportRow] = (),
 ) -> GameFeatureRow:
     kickoff = record.game.scheduled_start_utc
     if record.game.week is None:
@@ -239,6 +241,18 @@ def build_game_feature_row(
     valid_weather.sort(key=lambda w: w.observed_at_utc, reverse=True)
     temp = valid_weather[0].temp if valid_weather else None
     wind = valid_weather[0].wind if valid_weather else None
+    home_skill_out, home_qb_out = prior_week_out_counts(
+        tuple(injury_rows),
+        team_id=record.game.home_team_id,
+        season=record.game.season,
+        week=record.game.week,
+    )
+    away_skill_out, away_qb_out = prior_week_out_counts(
+        tuple(injury_rows),
+        team_id=record.game.away_team_id,
+        season=record.game.season,
+        week=record.game.week,
+    )
 
     return GameFeatureRow(
         game_id=record.game.game_id,
@@ -307,6 +321,10 @@ def build_game_feature_row(
             team_stats,
             5,
         ),
+        home_skill_out_prior=home_skill_out,
+        away_skill_out_prior=away_skill_out,
+        home_qb_out_prior=home_qb_out,
+        away_qb_out_prior=away_qb_out,
         temp=temp,
         wind=wind,
     )

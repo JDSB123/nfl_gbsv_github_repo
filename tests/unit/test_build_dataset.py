@@ -104,10 +104,77 @@ def test_build_dataset(
 
     df = build_dataset(tmp_path, 2026, min_season=2026)
 
-    assert len(df) == 4
+    assert len(df) == 2
     assert df.iloc[0]["home_win"] == 1
     assert df.iloc[0]["home_cover"] == 1
     assert df.iloc[0]["over"] == 0
+
+
+@patch("gbsv_nfl.models.baseline.NflverseInjuries")
+@patch("gbsv_nfl.models.baseline.NflverseTeamWeekStats")
+@patch("gbsv_nfl.models.baseline.NflverseSchedules")
+def test_build_dataset_keeps_schedule_when_stats_or_injuries_are_unavailable(
+    mock_nflverse: MagicMock, mock_stats: MagicMock, mock_injuries: MagicMock, tmp_path: Path
+) -> None:
+    mock_stats.return_value.fetch.side_effect = RuntimeError("stats unavailable")
+    mock_injuries.return_value.fetch.side_effect = RuntimeError("injuries unavailable")
+    mock_ingestion = MagicMock()
+
+    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
+    game = CanonicalGame(
+        game_id="game-1",
+        season=2026,
+        season_type="REG",
+        week=1,
+        scheduled_start_utc=kickoff,
+        home_team_id="SEA",
+        away_team_id="NE",
+        status=GameStatus.SCHEDULED,
+        created_at_utc=kickoff,
+        updated_at_utc=kickoff,
+    )
+    mock_ingestion.records = [
+        NflverseScheduleRecord(
+            game=game,
+            provider_mapping=ProviderEventMapping(
+                provider="test",
+                provider_event_id="test-1",
+                game_id="game-1",
+                first_seen_at_utc=kickoff,
+                last_seen_at_utc=kickoff,
+                method="test",
+                confidence=1.0,
+            ),
+            venue_observation=VenueRoofObservation(
+                "venue-1", "test", "test", "test", RoofType.OUTDOORS, "game-1", kickoff
+            ),
+            source_gameday="2026-09-10",
+            source_gametime="20:20",
+            source_timezone="America/New_York",
+            is_neutral_site=False,
+            home_rest=7,
+            away_rest=7,
+            div_game=False,
+            surface="Turf",
+            home_score=None,
+            away_score=None,
+            home_moneyline=None,
+            away_moneyline=None,
+            spread_line=None,
+            total_line=None,
+            source_row_sha256="",
+            raw_payload_ref="",
+            source_quality_flags=(),
+        )
+    ]
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
+
+    df = build_dataset(tmp_path, 2026, min_season=2026)
+
+    assert len(df) == 1
+    assert df.iloc[0]["game_id"] == "game-1"
+    assert pd.isna(df.iloc[0]["home_skill_out_prior"])
+    assert pd.isna(df.iloc[0]["home_off_epa_roll_3"])
 
 
 def test_walk_forward_empty() -> None:

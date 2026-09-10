@@ -54,6 +54,8 @@ def _write_artifacts(data_dir: Path, *, edge_case: str = "lean") -> None:
             "target": "home_win",
             "p_calibrated": p_home,
             "model_quality": "candidate_v1",
+            "model_feature_family": "context_market_injury_h2h_v2",
+            "model_feature_count": 12,
             "clv": float("nan"),
         }
     ]
@@ -78,6 +80,9 @@ def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_p
     assert result.payload["tracking_lean_count"] == 1
     assert result.payload["tracking_leans"][0]["decision"] == "LEAN"
     assert result.payload["tracking_leans"][0]["pick_team_id"] == "IND"
+    assert result.payload["tracking_leans"][0]["model_feature_family"] == (
+        "context_market_injury_h2h_v2"
+    )
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
