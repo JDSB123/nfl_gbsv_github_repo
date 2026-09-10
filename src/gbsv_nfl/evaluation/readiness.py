@@ -34,9 +34,15 @@ def evaluate_readiness(
 ) -> ReadinessReport:
     ts = thresholds or ReadinessThresholds()
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-    quote_date = now.date().isoformat()
+    current_quote_date = now.date().isoformat()
+    quote_date = current_quote_date
 
     observations = _load_observations_for_date(data_dir, quote_date)
+    if not observations:
+        latest_quote_date = _latest_observation_date(data_dir)
+        if latest_quote_date is not None:
+            quote_date = latest_quote_date
+            observations = _load_observations_for_date(data_dir, quote_date)
     freshness = generate_freshness_report(
         observations,
         provider="the_odds_api",
@@ -95,6 +101,10 @@ def evaluate_readiness(
             "model_quality_values": sorted(model_quality_values),
             "has_non_null_clv": any(value is not None for value in clv_values),
         },
+        "quote_date_selection": {
+            "current_utc_date": current_quote_date,
+            "selected_quote_date": quote_date,
+        },
     }
     return ReadinessReport(
         ready=not blockers,
@@ -109,6 +119,17 @@ def _load_observations_for_date(data_dir: Path, quote_date: str) -> tuple[OddsOb
     from gbsv_nfl.storage.observations import ObservationStore
 
     return ObservationStore(data_dir).for_provider_timestamp_date(quote_date)
+
+
+def _latest_observation_date(data_dir: Path) -> str | None:
+    from gbsv_nfl.storage.observations import ObservationStore
+
+    observations = ObservationStore(data_dir).all()
+    if not observations:
+        return None
+    return max(
+        observation.provider_timestamp_utc.date().isoformat() for observation in observations
+    )
 
 
 def _load_latest_predictions(data_dir: Path) -> list[dict[str, Any]]:
