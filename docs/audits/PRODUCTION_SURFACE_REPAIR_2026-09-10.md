@@ -41,6 +41,25 @@ Observed results:
 - Local readiness after no-paid run: `ready=false` only because latest stored observation was stale for the 8-hour serving window.
 - 24-hour research card: staking policy `PASS`, official bet count `0`, tracking lean count `0`.
 
-## Production Note
+## Production Activation
 
-Azure CLI was not authenticated in the local container, so deployed endpoint verification was not run locally in this repair pass. Production deployment and post-deploy verification remain Azure DevOps or authenticated Azure CLI actions.
+Commands run after pushing to Azure DevOps:
+
+```text
+AZD_ENV_NAME=nfl-gbsv-v126-dev AZURE_LOCATION=centralus AZURE_RESOURCE_GROUP=nfl_gbsv_v1.26_az_rg AZD_PREVIEW=false AZD_SKIP_PROVISION=true bash scripts/ado/deploy_nonprod.sh
+AZURE_RESOURCE_GROUP=nfl_gbsv_v1.26_az_rg AZURE_FUNCTION_NAME=azfnw4mvyt43ca5us bash scripts/ado/verify_postdeploy.sh
+POST https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1
+GET https://azfnw4mvyt43ca5us.azurewebsites.net/api/predictions
+```
+
+Observed results:
+
+- Code-only `azd deploy api` succeeded in 1 minute 36 seconds.
+- Read-only post-deploy verification passed without calling `/fetch/nfl`.
+- One operator-authorized production `/fetch/nfl` call returned HTTP 200.
+- Production capture inserted 198 new observations and reported 4 duplicates for SF at LAR.
+- Production board run `20260910T195737Z` produced 32 games and 480 cells.
+- Hosted `/api/predictions` returned `status=AVAILABLE`, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
+- Hosted prediction coverage after capture: 198 observations, 11 books, 1 full-15 bookmaker/game group, max quoted cells by book 15, max quoted cells union 15.
+
+Azure CLI remained unauthenticated, but Azure Developer CLI (`azd`) authentication was available and was used for deployment and transient function-key retrieval. No secret values were printed or committed.
