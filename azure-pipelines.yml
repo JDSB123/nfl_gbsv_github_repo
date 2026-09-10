@@ -1,9 +1,11 @@
 trigger:
+  batch: true
   branches:
     include:
       - main
 
 pr:
+  autoCancel: true
   branches:
     include:
       - main
@@ -110,7 +112,7 @@ stages:
     condition: succeeded('deploy_dev')
     jobs:
       - job: verify_dev
-        displayName: Authenticated health and scope checks
+        displayName: Authenticated health, scope, predict, and picks checks
         pool:
           vmImage: ubuntu-latest
         steps:
