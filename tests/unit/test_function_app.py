@@ -8,6 +8,7 @@ import pytest
 from function_app import (
     fetch_nfl,
     health,
+    nfl_api,
     picks_today,
     predict,
     predictions,
@@ -105,6 +106,38 @@ def test_predictions_returns_public_board_without_capture(
     assert body["status"] == "AVAILABLE"
     assert body["staking_policy"] == "PASS"
     assert body["production_fetch"] == "/fetch/nfl"
+    mock_public_view.assert_called_once_with(board)
+
+
+@patch("function_app.public_board_view")
+@patch("function_app.load_latest_board")
+@patch("function_app.hydrate_latest_board")
+def test_api_nfl_returns_same_read_only_board_contract(
+    mock_hydrate: MagicMock,
+    mock_load_board: MagicMock,
+    mock_public_view: MagicMock,
+) -> None:
+    board = {"run_id": "board-1"}
+    mock_hydrate.return_value = True
+    mock_load_board.return_value = board
+    mock_public_view.return_value = {
+        "status": "AVAILABLE",
+        "staking_policy": "PASS",
+        "run_id": "board-1",
+    }
+
+    response = nfl_api(_request("nfl"))
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body == {
+        "production_fetch": "/fetch/nfl",
+        "status": "AVAILABLE",
+        "staking_policy": "PASS",
+        "run_id": "board-1",
+    }
+    mock_hydrate.assert_called_once()
+    mock_load_board.assert_called_once()
     mock_public_view.assert_called_once_with(board)
 
 

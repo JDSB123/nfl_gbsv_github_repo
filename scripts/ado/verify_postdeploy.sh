@@ -144,6 +144,7 @@ fi
 health_url="https://${default_host_name}${route_base}/api/health"
 scope_url="https://${default_host_name}${route_base}/api/scope"
 predictions_url="https://${default_host_name}${route_base}/api/predictions"
+nfl_api_url="https://${default_host_name}${route_base}/api/nfl"
 
 health_status="$(curl -sS -o "$tmp_dir/health.json" -w "%{http_code}" -H "x-functions-key: $function_key" "$health_url")"
 if [[ "$health_status" != "200" ]]; then
@@ -166,17 +167,26 @@ if [[ "$predictions_status" != "200" ]]; then
   exit 1
 fi
 
-python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predictions.json" <<'PY'
+nfl_api_status="$(curl -sS -o "$tmp_dir/api_nfl.json" -w "%{http_code}" "$nfl_api_url")"
+if [[ "$nfl_api_status" != "200" ]]; then
+  echo "Anonymous NFL API endpoint returned HTTP $nfl_api_status." >&2
+  cat "$tmp_dir/api_nfl.json" >&2
+  exit 1
+fi
+
+python - "$tmp_dir/health.json" "$tmp_dir/scope.json" "$tmp_dir/predictions.json" "$tmp_dir/api_nfl.json" <<'PY'
 import json
 import sys
 
-health_path, scope_path, predictions_path = sys.argv[1:]
+health_path, scope_path, predictions_path, nfl_api_path = sys.argv[1:]
 with open(health_path, "r", encoding="utf-8") as handle:
     health = json.load(handle)
 with open(scope_path, "r", encoding="utf-8") as handle:
     scope = json.load(handle)
 with open(predictions_path, "r", encoding="utf-8") as handle:
     predictions = json.load(handle)
+with open(nfl_api_path, "r", encoding="utf-8") as handle:
+  nfl_api = json.load(handle)
 
 if health.get("status") != "ready":
     raise SystemExit("health payload did not report status=ready")
@@ -201,6 +211,12 @@ if predictions.get("staking_policy") != "PASS":
     raise SystemExit("predictions payload staking_policy is not PASS")
 if predictions.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
     raise SystemExit("predictions payload status is not AVAILABLE or UNAVAILABLE")
+if nfl_api.get("production_fetch") != "/fetch/nfl":
+  raise SystemExit("api/nfl payload did not report production_fetch=/fetch/nfl")
+if nfl_api.get("staking_policy") != "PASS":
+  raise SystemExit("api/nfl payload staking_policy is not PASS")
+if nfl_api.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
+  raise SystemExit("api/nfl payload status is not AVAILABLE or UNAVAILABLE")
 
 print(
     {
@@ -209,6 +225,7 @@ print(
         "scope_count": scope.get("count"),
         "unique_cells": len(unique_cells),
         "predictions_status": predictions.get("status"),
+        "api_nfl_status": nfl_api.get("status"),
         "staking_policy": predictions.get("staking_policy"),
     }
 )

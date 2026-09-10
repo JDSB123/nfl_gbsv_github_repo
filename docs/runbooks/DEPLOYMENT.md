@@ -1,6 +1,6 @@
 # DEPLOYMENT RUNBOOK
 
-Updated: 2026-09-08 UTC
+Updated: 2026-09-09 UTC
 
 ## Purpose
 
@@ -18,31 +18,27 @@ Deploy the Azure Functions service safely to the dedicated non-production enviro
   - `azureFunctionName` (optional; required when multiple Function Apps exist in the target resource group)
   - `runDeploy` (`true` to enable deploy stage)
 
-## Production fetch contract
-
-The only paid production capture is `GET`/`POST` `/fetch/nfl`.
-
-Do **not** invoke `/fetch/nfl` from CI, verify, health, scope, predictions, or the timer. That path spends Odds API quota (`HOSTED_CAPTURE_LIMIT=1`).
-
-Read-only surface:
-
-- `GET /api/health` — `status=ready`, `production_fetch=/fetch/nfl`, no paid call
-- `GET /api/scope` — 15 NFL cells, no paid call
-- `GET /api/predictions` — latest board or explicit `UNAVAILABLE`, no paid call
-
-`GBSV_NFL_ENABLE_BOARD_TIMER` is `false`. The timer function, if it fires, refuses capture.
-
-Staking remains `PASS`.
-
 ## Azure DevOps execution
+
+The only paid production capture is `GET`/`POST` `/fetch/nfl`. Browser dashboards
+must read `/api/nfl` and must not ship Function keys. Server-side/internal clients
+may read `/api/predictions` with a Function key. Dashboards must not poll `/fetch/nfl`
+because that path spends Odds API quota (`HOSTED_CAPTURE_LIMIT=1`).
+
+Read-only hosted surface:
+
+- `GET /api/health` returns `status=ready`, `production_fetch=/fetch/nfl`, and no paid call.
+- `GET /api/scope` returns the 15 NFL cells and no paid call.
+- `GET /api/predictions` returns the latest board or explicit `UNAVAILABLE` with Function-key auth and no paid call.
+- `GET /api/nfl` is the anonymous dashboard-safe latest NFL board alias and no paid call.
 
 Pipeline file: `azure-pipelines.yml`
 
 1. Start pipeline on `main` or merge a PR to `main`.
 2. Confirm `Validate` stage passes.
 3. Approve `Deploy Non-Production` environment checks if prompted.
-4. Confirm deploy stage completes. Current CD uses `AZD_SKIP_PROVISION=true` (code deploy only; Bicep is not reapplied).
-5. Confirm `Verify Non-Production Deployment` passes authenticated health/scope/predictions checks and does **not** call `/fetch/nfl`.
+4. Confirm deploy stage completes `azd provision --preview`, `azd provision`, and `azd deploy api`.
+5. Confirm `Verify Non-Production Deployment` passes authenticated health, scope, predictions, and `/api/nfl` checks without calling `/fetch/nfl`.
 6. If either deployment or verification fails, use the `Rollback Gate` stage to capture a manual rollback decision and operator evidence.
 
 ## Local fallback deployment
@@ -59,15 +55,15 @@ azd show
 
 ## Post-deployment verification
 
-1. Check function app status and indexed functions. `fetch_nfl` must be indexed at `/fetch/nfl`, not `/api/fetch/nfl`.
+1. Check function app status and indexed functions.
 2. Validate authenticated endpoints:
 - `GET /api/health` returns HTTP 200, `status=ready`, `production_fetch=/fetch/nfl`.
 - `GET /api/scope` returns HTTP 200 and `count=15`.
 - `GET /api/predictions` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
+- `GET /api/nfl` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
 3. Do not call `/fetch/nfl` unless an operator explicitly authorizes a paid capture.
-4. Confirm `GBSV_NFL_ENABLE_BOARD_TIMER=false`.
-5. Confirm provider settings remain Key Vault references.
-6. Confirm no resources outside `nfl_gbsv_v1.26_az_rg` were changed.
+4. Confirm provider settings remain Key Vault references.
+5. Confirm no resources outside `nfl_gbsv_v1.26_az_rg` were changed.
 
 ## Rollback guidance
 

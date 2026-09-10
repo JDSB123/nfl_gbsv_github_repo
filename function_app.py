@@ -93,6 +93,17 @@ def scope(req: func.HttpRequest) -> func.HttpResponse:
 def predictions(req: func.HttpRequest) -> func.HttpResponse:
     """Return the latest hosted board view without capturing paid odds."""
     del req
+    return _prediction_board_response()
+
+
+@app.route(route="api/nfl", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def nfl_api(req: func.HttpRequest) -> func.HttpResponse:
+    """Dashboard-safe NFL board alias. Does not capture paid odds."""
+    del req
+    return _prediction_board_response()
+
+
+def _prediction_board_response() -> func.HttpResponse:
     settings = Settings()
     try:
         hydrate_latest_board(settings.gbsv_nfl_data_dir)
