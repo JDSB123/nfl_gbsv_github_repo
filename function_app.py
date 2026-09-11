@@ -21,8 +21,8 @@ from gbsv_nfl.domain.models import (
     MarketState,
     complete_market_states,
 )
-from gbsv_nfl.evaluation.picks import build_today_pick_card
-from gbsv_nfl.evaluation.readiness import evaluate_readiness
+from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS, build_today_pick_card
+from gbsv_nfl.evaluation.readiness import ReadinessThresholds, evaluate_readiness
 from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import (
@@ -268,17 +268,26 @@ def picks_today(req: func.HttpRequest) -> func.HttpResponse:
     settings = Settings()
     try:
         season = _season_from_request(req)
-        lookahead_hours = _int_param(req, "lookahead_hours", 36)
+        lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
         return _json_response({"error": str(error)}, status_code=400)
     _hydrate_cloud_data(settings)
-    readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
+    readiness = evaluate_readiness(
+        settings.gbsv_nfl_data_dir,
+        thresholds=ReadinessThresholds(
+            min_games_covered_today=settings.hosted_picks_min_games_covered,
+            min_full_15_groups_today=settings.hosted_picks_min_full_15_groups,
+            max_observation_age_hours=settings.hosted_picks_max_observation_age_hours,
+        ),
+    )
     if not readiness.ready:
         return _json_response(
             {
                 "ready": False,
                 "staking_policy": "PASS",
                 "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
                 "blockers": list(readiness.blockers),
             },
             status_code=503,
@@ -296,6 +305,8 @@ def picks_today(req: func.HttpRequest) -> func.HttpResponse:
                 "ready": False,
                 "staking_policy": "PASS",
                 "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
                 "blockers": [f"pick-card generation failed: {type(error).__name__}"],
             },
             status_code=503,

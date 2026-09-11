@@ -344,6 +344,8 @@ def test_picks_today_returns_fail_closed_when_readiness_fails() -> None:
     assert body["ready"] is False
     assert body["staking_policy"] == "PASS"
     assert body["official_bet_count"] == 0
+    assert body["pick_count"] == 0
+    assert body["picks"] == []
     assert body["blockers"] == ["test blocker"]
 
 
@@ -365,6 +367,8 @@ def test_picks_today_returns_research_card(
     mock_card.return_value.payload = {
         "staking_policy": "PASS",
         "official_bet_count": 0,
+        "pick_count": 0,
+        "picks": [],
         "tracking_leans": [],
         "games": [],
     }
@@ -382,5 +386,7 @@ def test_picks_today_returns_research_card(
     assert body["ready"] is True
     assert body["staking_policy"] == "PASS"
     assert body["official_bet_count"] == 0
+    assert body["pick_count"] == 0
+    assert body["picks"] == []
     mock_hydrate.assert_called_once()
     mock_card.assert_called_once()

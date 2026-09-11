@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     gbsv_nfl_blob_container: str | None = None
     gbsv_nfl_enable_data_upload: bool = False
     hosted_capture_limit: int = 1
+    hosted_picks_min_games_covered: int = 1
+    hosted_picks_min_full_15_groups: int = 1
+    hosted_picks_max_observation_age_hours: int = 8
 
 
 @lru_cache

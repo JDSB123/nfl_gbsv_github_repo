@@ -211,6 +211,8 @@ def test_reports_picks_today_outputs_research_card(mock_build_card: MagicMock) -
     mock_build_card.return_value.payload = {
         "staking_policy": "PASS",
         "official_bet_count": 0,
+        "pick_count": 0,
+        "picks": [],
         "tracking_leans": [],
         "games": [],
     }
@@ -222,6 +224,8 @@ def test_reports_picks_today_outputs_research_card(mock_build_card: MagicMock) -
     payload = json.loads(result.stdout)
     assert payload["staking_policy"] == "PASS"
     assert payload["official_bet_count"] == 0
+    assert payload["pick_count"] == 0
+    assert payload["picks"] == []
     mock_build_card.assert_called_once()
 
 
@@ -230,6 +234,8 @@ def test_reports_picks_today_can_write_artifact(mock_write_card: MagicMock) -> N
     mock_write_card.return_value.payload = {
         "staking_policy": "PASS",
         "official_bet_count": 0,
+        "pick_count": 0,
+        "picks": [],
         "tracking_leans": [],
         "games": [],
     }

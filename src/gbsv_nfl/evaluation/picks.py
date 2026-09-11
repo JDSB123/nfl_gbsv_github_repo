@@ -15,7 +15,9 @@ from gbsv_nfl.storage.raw import RawObjectStore
 
 MIN_TRACKING_EDGE = 0.03
 MIN_PICK_PROBABILITY = 0.52
-DEFAULT_LOOKAHEAD_HOURS = 36
+DEFAULT_LOOKAHEAD_HOURS = 120
+MIN_FALLBACK_LOOKAHEAD_HOURS = 72
+MAX_CANDIDATE_GAMES = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,46 +48,49 @@ def build_today_pick_card(
         and row.get("target") == "home_win"
     }
     schedule = NflverseSchedules(RawObjectStore(data_dir)).fetch(season)
-    cutoff = now + timedelta(hours=lookahead_hours)
-    candidate_records = [
-        record
-        for record in schedule.records
-        if record.game.status is GameStatus.SCHEDULED
-        and now <= record.game.scheduled_start_utc <= cutoff
-    ]
-    if not candidate_records:
-        candidate_records = [
-            record
-            for record in schedule.records
-            if record.game.status is GameStatus.SCHEDULED
-            and record.game.scheduled_start_utc >= now
-        ][:16]
+    candidate_records = _candidate_records(schedule.records, now, lookahead_hours)
+    game_rows, tracking_leans, blocked_rows = _evaluate_candidates(
+        candidate_records,
+        feature_by_id,
+        prediction_by_id,
+        now,
+    )
 
-    game_rows = []
-    tracking_leans = []
-    blocked_rows = []
-    for record in candidate_records:
-        game = record.game
-        feature = feature_by_id.get(game.game_id)
-        prediction = prediction_by_id.get(game.game_id)
-        row = _build_pick_row(record, feature, prediction, now)
-        game_rows.append(row)
-        if row["decision"] == "LEAN":
-            tracking_leans.append(row)
-        elif row["decision"] == "DATA_QUALITY_BLOCK":
-            blocked_rows.append(row)
+    effective_lookahead_hours = lookahead_hours
+    fallback_applied = False
+    if not tracking_leans and lookahead_hours < MIN_FALLBACK_LOOKAHEAD_HOURS:
+        fallback_lookahead = MIN_FALLBACK_LOOKAHEAD_HOURS
+        fallback_candidates = _candidate_records(schedule.records, now, fallback_lookahead)
+        fallback_rows, fallback_leans, fallback_blocked = _evaluate_candidates(
+            fallback_candidates,
+            feature_by_id,
+            prediction_by_id,
+            now,
+        )
+        if fallback_leans:
+            candidate_records = fallback_candidates
+            game_rows = fallback_rows
+            tracking_leans = fallback_leans
+            blocked_rows = fallback_blocked
+            effective_lookahead_hours = fallback_lookahead
+            fallback_applied = True
 
     tracking_leans.sort(key=lambda row: float(row.get("edge") or 0.0), reverse=True)
+    picks = tracking_leans[:10]
     payload = _json_safe(
         {
             "generated_at_utc": now.isoformat(),
             "season": season,
             "lookahead_hours": lookahead_hours,
+            "effective_lookahead_hours": effective_lookahead_hours,
+            "lookahead_fallback_applied": fallback_applied,
             "staking_policy": "PASS",
             "official_bet_count": 0,
             "official_bets": [],
             "tracking_lean_count": len(tracking_leans),
-            "tracking_leans": tracking_leans[:10],
+            "tracking_leans": picks,
+            "pick_count": len(picks),
+            "picks": picks,
             "blocked_count": len(blocked_rows),
             "games": game_rows,
             "source_artifacts": {
@@ -100,6 +105,50 @@ def build_today_pick_card(
         }
     )
     return PickCardResult(payload=payload)
+
+
+def _candidate_records(
+    records: tuple[NflverseScheduleRecord, ...],
+    now: datetime,
+    lookahead_hours: int,
+) -> list[NflverseScheduleRecord]:
+    cutoff = now + timedelta(hours=lookahead_hours)
+    candidate_records = [
+        record
+        for record in records
+        if record.game.status is GameStatus.SCHEDULED
+        and now <= record.game.scheduled_start_utc <= cutoff
+    ]
+    if candidate_records:
+        return candidate_records[:MAX_CANDIDATE_GAMES]
+
+    return [
+        record
+        for record in records
+        if record.game.status is GameStatus.SCHEDULED and record.game.scheduled_start_utc >= now
+    ][:MAX_CANDIDATE_GAMES]
+
+
+def _evaluate_candidates(
+    records: list[NflverseScheduleRecord],
+    feature_by_id: dict[str, dict[str, Any]],
+    prediction_by_id: dict[str, dict[str, Any]],
+    now: datetime,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    game_rows: list[dict[str, Any]] = []
+    tracking_leans: list[dict[str, Any]] = []
+    blocked_rows: list[dict[str, Any]] = []
+    for record in records:
+        game = record.game
+        feature = feature_by_id.get(game.game_id)
+        prediction = prediction_by_id.get(game.game_id)
+        row = _build_pick_row(record, feature, prediction, now)
+        game_rows.append(row)
+        if row["decision"] == "LEAN":
+            tracking_leans.append(row)
+        elif row["decision"] == "DATA_QUALITY_BLOCK":
+            blocked_rows.append(row)
+    return game_rows, tracking_leans, blocked_rows
 
 
 def write_today_pick_card(

@@ -13,7 +13,11 @@ from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.cli_models import models_app
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
-from gbsv_nfl.evaluation.picks import build_today_pick_card, write_today_pick_card
+from gbsv_nfl.evaluation.picks import (
+    DEFAULT_LOOKAHEAD_HOURS,
+    build_today_pick_card,
+    write_today_pick_card,
+)
 from gbsv_nfl.evaluation.readiness import ReadinessThresholds, evaluate_readiness
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
@@ -416,7 +420,7 @@ def picks_today_report(
     season: Annotated[int, typer.Option(min=1920, help="NFL season to evaluate")],
     lookahead_hours: Annotated[
         int, typer.Option(min=1, help="Hours ahead from now to include on the card")
-    ] = 36,
+    ] = DEFAULT_LOOKAHEAD_HOURS,
     write_artifact: Annotated[
         bool,
         typer.Option(
