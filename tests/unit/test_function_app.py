@@ -485,6 +485,27 @@ def test_upload_data_artifact_uploads_allowlisted_blob(
     container.upload_blob.assert_called_once_with("pipeline/2026-09-09/predictions.json", b"[]")
 
 
+@patch("function_app.open_container")
+def test_upload_data_artifact_allows_strict_pipeline_manifest(
+    mock_open_container: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GBSV_NFL_ENABLE_DATA_UPLOAD", "true")
+    container = MagicMock()
+    mock_open_container.return_value = container
+    blob_name = "pipeline/2026-09-21/pipeline_run.json"
+    request = func.HttpRequest(
+        method="POST",
+        url=f"https://localhost/data/upload?blob_name={blob_name}",
+        params={"blob_name": blob_name},
+        body=b"{}",
+    )
+
+    response = upload_data_artifact(request)
+
+    assert response.status_code == 200
+    container.upload_blob.assert_called_once_with(blob_name, b"{}")
+
+
 def test_picks_today_returns_fail_closed_when_readiness_fails() -> None:
     with patch("function_app.evaluate_readiness") as mock_readiness:
         mock_readiness.return_value = ReadinessReport(

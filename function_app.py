@@ -45,7 +45,7 @@ app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
-    r"(features|model_quality|predictions)\.json)$"
+    r"(features|model_quality|predictions|pipeline_run)\.json)$"
 )
 
 
