@@ -167,11 +167,11 @@ def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
 
 @app.route(
     route="api/nfl/fetch",
-    methods=["GET"],
+    methods=["GET", "POST"],
     auth_level=func.AuthLevel.ANONYMOUS,
 )
 def api_nfl_fetch(req: func.HttpRequest) -> func.HttpResponse:
-    """Dashboard-safe read of stored picks; never captures paid provider data."""
+    """Dashboard-safe GET/POST read of stored picks; never captures paid provider data."""
     return _picks_response(req, dashboard_safe=True)
 
 

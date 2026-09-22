@@ -34,7 +34,7 @@ Read-only hosted surface:
 - `GET /api/nfl` is the anonymous dashboard-safe latest NFL board alias and no paid call.
 - `GET|POST /fetch/nfl` is the paid capture path and returns versioned `nfl-fetch-v2`
   with strict readiness plus a nested `nfl-pick-card-v2`.
-- `GET /api/nfl/fetch` is an anonymous, read-only dashboard alias for stored picks. It never
+- `GET|POST /api/nfl/fetch` is an anonymous, read-only dashboard alias for stored picks. It never
   captures provider data. Authenticated `GET|POST /fetch/nfl` remains the only paid refresh path.
 
 Pipeline file: `azure-pipelines.yml`
@@ -70,7 +70,7 @@ azd show
 - `GET|POST /fetch/nfl` returns HTTP 200 after a successful board refresh. Model gates are
   represented separately: `ready=true, serving_status=READY` or
   `ready=false, serving_status=DEGRADED_RESEARCH_ONLY` with explicit blockers and PASS-only card.
-- `GET /api/nfl/fetch` returns the dashboard-safe stored research card without a Function key.
+- `GET|POST /api/nfl/fetch` returns the dashboard-safe stored research card without a Function key.
 3. Do not call `/fetch/nfl` unless an operator explicitly authorizes a paid capture.
 4. Confirm provider settings remain Key Vault references.
 5. Confirm no resources outside `nfl_gbsv_v1.26_az_rg` were changed.

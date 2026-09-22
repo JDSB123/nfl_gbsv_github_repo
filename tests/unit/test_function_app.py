@@ -328,7 +328,7 @@ def test_api_nfl_fetch_is_dashboard_safe_and_never_runs_paid_capture(
         mimetype="application/json",
     )
     request = func.HttpRequest(
-        method="GET",
+        method="POST",
         url="https://localhost/api/nfl/fetch?season=2026&lookahead_hours=120",
         params={"season": "2026", "lookahead_hours": "120"},
         body=b"",

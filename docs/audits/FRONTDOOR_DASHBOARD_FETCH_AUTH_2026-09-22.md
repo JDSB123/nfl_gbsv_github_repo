@@ -23,7 +23,7 @@ capture anonymous would allow unauthenticated callers to spend provider quota.
 Routes are now intentionally split:
 
 - `GET|POST /fetch/nfl` — Function-key protected, operator-authorized paid capture.
-- `GET /api/nfl/fetch` — anonymous, read-only dashboard fetch of stored picks; delegates to the
+- `GET|POST /api/nfl/fetch` — anonymous, read-only dashboard fetch of stored picks; delegates to the
   same fail-closed/degraded research-card path as `/api/nfl/picks` and never invokes capture.
 
 The existing Front Door route `/api/nfl` and `/api/nfl/*` already targets the NFL Function origin,

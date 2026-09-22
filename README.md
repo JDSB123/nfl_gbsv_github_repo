@@ -136,7 +136,7 @@ promotion, same-book CLV, book completeness, sizing, exposure, or kill-switch ev
 top-level pick fields, and nested `nfl-pick-card-v2`. If one or more target families fail
 promotion, it returns HTTP 200 with `ready=false`, `serving_status=DEGRADED_RESEARCH_ONLY`,
 explicit blockers, all 15 cell rows, and only research leans. Public `/api/nfl/fetch` is a
-read-only dashboard alias for the stored pick card; it never performs paid capture. Paid refresh
+read-only GET/POST dashboard alias for the stored pick card; it never performs paid capture. Paid refresh
 remains authenticated at `/fetch/nfl` only.
 
 The weekly pipeline emits exactly 15 prediction targets per game: moneyline classifiers plus
