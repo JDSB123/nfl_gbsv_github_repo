@@ -318,61 +318,28 @@ def test_fetch_nfl_uses_unlock_staking_when_configured(
     mock_persist.assert_called_once()
 
 
-@patch("function_app.build_today_pick_card")
-@patch("function_app.persist_data_dir")
-@patch("function_app.run_prediction_board")
-@patch("function_app.evaluate_readiness")
-def test_api_nfl_fetch_alias_returns_same_contract(
-    mock_readiness: MagicMock,
-    mock_board: MagicMock,
-    mock_persist: MagicMock,
-    mock_pick_card: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@patch("function_app._picks_response")
+def test_api_nfl_fetch_is_dashboard_safe_and_never_runs_paid_capture(
+    mock_picks_response: MagicMock,
 ) -> None:
-    mock_readiness.return_value = _ready_report()
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
-    mock_board.return_value = BoardRunResult(
-        run_id="20260910T120000Z",
-        model_version="test-model",
-        season=2026,
-        game_count=1,
-        cell_count=15,
-        quoted_cell_games=1,
-        full_15_union_count=1,
-        full_15_book_game_count=1,
-        capture={"observed_count": 15},
-        output_dir="data/predictions/model=test/run=20260910T120000Z",
-        board_sha256="b" * 64,
+    mock_picks_response.return_value = func.HttpResponse(
+        json.dumps({"ready": False, "staking_policy": "PASS", "picks": []}),
+        status_code=200,
+        mimetype="application/json",
     )
-    mock_persist.return_value = 3
-    mock_pick_card.return_value.payload = {
-        "ready": True,
-        "staking_policy": "PASS",
-        "official_bet_count": 0,
-        "official_bets": [],
-        "tracking_lean_count": 0,
-        "tracking_leans": [],
-        "pick_count": 0,
-        "picks": [],
-    }
-
     request = func.HttpRequest(
-        method="POST",
-        url="https://localhost/api/nfl/fetch?season=2026&capture_limit=1",
-        params={"season": "2026", "capture_limit": "1"},
+        method="GET",
+        url="https://localhost/api/nfl/fetch?season=2026&lookahead_hours=120",
+        params={"season": "2026", "lookahead_hours": "120"},
         body=b"",
     )
+
     response = api_nfl_fetch(request)
     body = json.loads(response.get_body())
 
     assert response.status_code == 200
-    assert body["ready"] is True
-    assert body["production_fetch"] == "/fetch/nfl"
-    assert body["pick_card"]["ready"] is True
-    assert body["pick_card_ready"] is True
-    assert body["pick_count"] == 0
+    assert body == {"ready": False, "staking_policy": "PASS", "picks": []}
+    mock_picks_response.assert_called_once_with(request, dashboard_safe=True)
 
 
 def test_predict_requires_game_id_query_param() -> None:

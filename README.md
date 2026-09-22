@@ -112,7 +112,7 @@ key directly into a local shell variable with Azure CLI and send it in the
 - Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
 - Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
 - Paid fetch + picks payload: `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
-- Shared-route fetch alias: `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&capture_limit=1`
+- Dashboard-safe read: `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&lookahead_hours=120`
 - Read-only research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
 
 Provider settings are configured in Azure via Key Vault references (no secret
@@ -135,8 +135,9 @@ promotion, same-book CLV, book completeness, sizing, exposure, or kill-switch ev
 `/fetch/nfl` returns versioned schema `nfl-fetch-v2`, board-capture evidence, strict readiness,
 top-level pick fields, and nested `nfl-pick-card-v2`. If one or more target families fail
 promotion, it returns HTTP 200 with `ready=false`, `serving_status=DEGRADED_RESEARCH_ONLY`,
-explicit blockers, all 15 cell rows, and only research leans. The `/api/nfl/fetch` alias exposes
-the same contract on the shared route prefix.
+explicit blockers, all 15 cell rows, and only research leans. Public `/api/nfl/fetch` is a
+read-only dashboard alias for the stored pick card; it never performs paid capture. Paid refresh
+remains authenticated at `/fetch/nfl` only.
 
 The weekly pipeline emits exactly 15 prediction targets per game: moneyline classifiers plus
 continuous score/margin models for spread, total, away team total, and home team total in each

@@ -165,10 +165,14 @@ def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     return _fetch_nfl_response(req)
 
 
-@app.route(route="api/nfl/fetch", methods=["GET", "POST"])
+@app.route(
+    route="api/nfl/fetch",
+    methods=["GET"],
+    auth_level=func.AuthLevel.ANONYMOUS,
+)
 def api_nfl_fetch(req: func.HttpRequest) -> func.HttpResponse:
-    """Function-key alias for fetch on the shared /api/nfl route prefix."""
-    return _fetch_nfl_response(req)
+    """Dashboard-safe read of stored picks; never captures paid provider data."""
+    return _picks_response(req, dashboard_safe=True)
 
 
 def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
