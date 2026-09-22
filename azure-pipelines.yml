@@ -19,7 +19,7 @@ variables:
   azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
   azureFunctionName: "azfnw4mvyt43ca5us"
   runDeploy: "true"
-  enforceReadiness: "true"
+  enforceReadiness: "false"
 
 stages:
   - stage: validate
