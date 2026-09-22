@@ -5,6 +5,13 @@
     "FUNCTIONS_WORKER_RUNTIME": "python",
     "PYTHONPATH": "./src",
     "GBSV_NFL_ENV": "dev",
-    "GBSV_NFL_DATA_DIR": "./data"
+    "GBSV_NFL_DATA_DIR": "./data",
+    "GBSV_NFL_UNLOCK_STAKING": "false",
+    "GBSV_NFL_HOSTED_PICKS_MIN_ROWS_PER_REQUIRED_TARGET": "100",
+    "GBSV_NFL_HOSTED_PICKS_MIN_DISTINCT_GAMES_PER_REQUIRED_TARGET": "100",
+    "GBSV_NFL_HOSTED_PICKS_MAX_PREDICTION_AGE_HOURS": "168",
+    "GBSV_NFL_HOSTED_PICKS_REQUIRED_FG_TARGETS": "home_win,home_cover,over,away_team_total,home_team_total",
+    "GBSV_NFL_HOSTED_PICKS_REQUIRED_1H_TARGETS": "home_win_1h,home_cover_1h,over_1h,away_team_total_1h,home_team_total_1h",
+    "GBSV_NFL_HOSTED_PICKS_REQUIRED_1Q_TARGETS": "home_win_1q,home_cover_1q,over_1q,away_team_total_1q,home_team_total_1q"
   }
 }

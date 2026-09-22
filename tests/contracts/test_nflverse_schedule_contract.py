@@ -9,7 +9,6 @@ import respx
 
 from gbsv_nfl.domain.models import GameStatus
 from gbsv_nfl.providers.nflverse import (
-    BRANCH_SOURCE_URL,
     COMMIT_API_URL,
     EXPECTED_COLUMNS,
     NflverseArtifact,
@@ -96,19 +95,12 @@ def test_fetch_resolves_commit_then_preserves_exact_immutable_csv(tmp_path: Path
 
 
 @respx.mock
-def test_fetch_falls_back_to_raw_master_when_github_api_is_rate_limited(
+def test_fetch_fails_when_immutable_commit_resolution_is_rate_limited(
     tmp_path: Path,
 ) -> None:
-    payload = _csv_payload(_row())
     respx.get(COMMIT_API_URL).mock(return_value=httpx.Response(403, text="rate limit exceeded"))
-    csv_route = respx.get(BRANCH_SOURCE_URL).mock(
-        return_value=httpx.Response(200, content=payload)
-    )
-    result = NflverseSchedules(RawObjectStore(tmp_path)).fetch(2026)
-    assert csv_route.called
-    assert result.artifact.commit_sha == "raw-master-unresolved"
-    assert result.artifact.immutable_url == BRANCH_SOURCE_URL
-    assert len(result.records) == 1
+    with pytest.raises(httpx.HTTPStatusError, match="403 Forbidden"):
+        NflverseSchedules(RawObjectStore(tmp_path)).fetch(2026)
 
 
 def test_normalization_preserves_source_time_and_converts_eastern_to_utc(

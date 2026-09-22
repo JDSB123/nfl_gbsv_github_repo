@@ -188,8 +188,10 @@ with open(predictions_path, "r", encoding="utf-8") as handle:
 with open(nfl_api_path, "r", encoding="utf-8") as handle:
   nfl_api = json.load(handle)
 
-if health.get("status") != "ready":
-    raise SystemExit("health payload did not report status=ready")
+if health.get("status") != "alive":
+  raise SystemExit("health payload did not report status=alive")
+if health.get("serving_readiness") != "not_evaluated":
+  raise SystemExit("health payload incorrectly claimed serving readiness")
 if health.get("expected_cells_per_game") != 15:
     raise SystemExit("health payload did not report expected_cells_per_game=15")
 if health.get("production_fetch") != "/fetch/nfl":

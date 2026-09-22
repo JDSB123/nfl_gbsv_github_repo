@@ -66,3 +66,38 @@ def test_observation_store_all_returns_all_rows(tmp_path: Path) -> None:
     store.persist((august, september))
 
     assert store.all() == (august, september)
+
+
+def test_observation_store_between_utc_uses_explicit_bounds_across_dates(tmp_path: Path) -> None:
+    import pytest
+
+    store = ObservationStore(tmp_path)
+    late_aug_13 = _observation(observation_id="o-aug13").model_copy(
+        update={"provider_timestamp_utc": datetime(2026, 8, 13, 23, 30, tzinfo=UTC)}
+    )
+    early_aug_14 = _observation(observation_id="o-aug14-early").model_copy(
+        update={"provider_timestamp_utc": datetime(2026, 8, 14, 0, 30, tzinfo=UTC)}
+    )
+    late_aug_14 = _observation(observation_id="o-aug14-late")  # 20:00 UTC
+    store.persist((late_aug_13, early_aug_14, late_aug_14))
+
+    window = store.between_utc(
+        datetime(2026, 8, 13, 23, 0, tzinfo=UTC),
+        datetime(2026, 8, 14, 1, 0, tzinfo=UTC),
+    )
+    assert {obs.observation_id for obs in window} == {"o-aug13", "o-aug14-early"}
+
+    # Bounds are inclusive and exact; nothing outside is returned.
+    exact = store.between_utc(
+        datetime(2026, 8, 14, 20, 0, tzinfo=UTC),
+        datetime(2026, 8, 14, 20, 0, tzinfo=UTC),
+    )
+    assert [obs.observation_id for obs in exact] == ["o-aug14-late"]
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.between_utc(datetime(2026, 8, 13), datetime(2026, 8, 14, tzinfo=UTC))
+    with pytest.raises(ValueError, match="start_utc <= end_utc"):
+        store.between_utc(
+            datetime(2026, 8, 15, tzinfo=UTC),
+            datetime(2026, 8, 14, tzinfo=UTC),
+        )

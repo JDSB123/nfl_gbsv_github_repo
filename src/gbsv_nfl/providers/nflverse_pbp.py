@@ -119,6 +119,8 @@ def normalize_pbp_csv(
             },
         )
         end_flag = _is_quarter_end(row.get("quarter_end")) if has_quarter_end else False
+        if not end_flag:
+            continue
         key = "q1" if quarter == 1 else "q2"
         current = bucket[key]
         candidate = (play_id, home_score, away_score, end_flag)
@@ -146,11 +148,13 @@ def normalize_pbp_csv(
             continue
         q1 = item["q1"]
         q2 = item["q2"]
-        flags = ["period_scores_from_pbp_only", "full_game_scores_never_substituted"]
+        flags = [
+            "period_scores_from_pbp_only",
+            "full_game_scores_never_substituted",
+            "explicit_quarter_end_required",
+        ]
         if item["used_quarter_end"]:
-            flags.append("preferred_quarter_end_row")
-        else:
-            flags.append("last_play_of_quarter_fallback")
+            flags.append("quarter_end_row")
         records.append(
             PeriodBoxScore(
                 provider_game_id=game_id,

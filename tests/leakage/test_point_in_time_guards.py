@@ -107,6 +107,7 @@ def test_features_use_only_pre_kickoff_odds_and_weather() -> None:
         WeatherObservation(
             venue_id="venue-1",
             observed_at_utc=kickoff - timedelta(minutes=30),
+            ingested_at_utc=kickoff - timedelta(hours=1),
             temp=65.0,
             wind=5.0,
             precip=0.0,
@@ -116,6 +117,7 @@ def test_features_use_only_pre_kickoff_odds_and_weather() -> None:
         WeatherObservation(
             venue_id="venue-1",
             observed_at_utc=kickoff + timedelta(minutes=30),
+            ingested_at_utc=kickoff + timedelta(minutes=1),
             temp=90.0,
             wind=25.0,
             precip=0.0,

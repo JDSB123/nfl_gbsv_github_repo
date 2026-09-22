@@ -27,11 +27,14 @@ class FrozenModel(BaseModel):
 class WeatherObservation(FrozenModel):
     venue_id: str
     observed_at_utc: datetime
+    ingested_at_utc: UtcDatetime
     temp: float | None
     wind: float | None
     precip: float | None
     conditions: str | None
     source_ref: str
+
+    _weather_ingested_is_utc = field_validator("ingested_at_utc")(_require_utc)
 
 
 class GameStatus(StrEnum):

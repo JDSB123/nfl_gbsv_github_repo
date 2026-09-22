@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from math import asin, cos, radians, sin, sqrt
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd  # type: ignore[import-untyped]
 
@@ -81,7 +83,10 @@ def _attach_travel(frame: pd.DataFrame) -> pd.DataFrame:
     away_miles: list[float | None] = []
     home_miles: list[float | None] = []
     tz_shift: list[float | None] = []
-    ordered = list(out.sort_values(["season", "week", "game_id"]).index)
+    sort_columns = ["season", "week", "game_id"]
+    if "kickoff_utc" in out.columns:
+        sort_columns = ["kickoff_utc", "game_id"]
+    ordered = list(out.sort_values(sort_columns).index)
     by_index: dict[object, tuple[float | None, float | None, float | None]] = {}
     for idx in ordered:
         row = out.loc[idx]
@@ -93,7 +98,7 @@ def _attach_travel(frame: pd.DataFrame) -> pd.DataFrame:
         by_index[idx] = (
             _travel_from(previous.get(away_id), lat, lon),
             _travel_from(previous.get(home_id), lat, lon),
-            _tz_shift(previous.get(away_id), tz),
+            _tz_shift(previous.get(away_id), tz, row.get("kickoff_utc")),
         )
         here = {"lat": lat, "lon": lon, "tz": tz}
         previous[home_id] = here
@@ -127,26 +132,28 @@ def _travel_from(
     return round(haversine_miles(origin_lat, origin_lon, dest_lat, dest_lon), 1)
 
 
-def _tz_shift(prior: dict[str, object] | None, dest_tz: object) -> float | None:
-    if prior is None or not dest_tz or pd.isna(dest_tz):
+def _tz_shift(
+    prior: dict[str, object] | None,
+    dest_tz: object,
+    kickoff_utc: object,
+) -> float | None:
+    if prior is None or not dest_tz or pd.isna(dest_tz) or not kickoff_utc:
         return None
     origin = prior.get("tz")
     if not origin or pd.isna(origin):
         return None
-    offsets = {
-        "America/New_York": -5.0,
-        "America/Chicago": -6.0,
-        "America/Denver": -7.0,
-        "America/Phoenix": -7.0,
-        "America/Los_Angeles": -8.0,
-        "Pacific/Honolulu": -10.0,
-        "America/Anchorage": -9.0,
-    }
-    dest_off = offsets.get(str(dest_tz))
-    origin_off = offsets.get(str(origin))
-    if dest_off is None or origin_off is None:
+    try:
+        kickoff = datetime.fromisoformat(str(kickoff_utc).replace("Z", "+00:00"))
+        if kickoff.utcoffset() is None:
+            return None
+        instant = kickoff.astimezone(UTC)
+        origin_offset = instant.astimezone(ZoneInfo(str(origin))).utcoffset()
+        destination_offset = instant.astimezone(ZoneInfo(str(dest_tz))).utcoffset()
+    except (ValueError, ZoneInfoNotFoundError):
         return None
-    return dest_off - origin_off
+    if origin_offset is None or destination_offset is None:
+        return None
+    return (destination_offset - origin_offset).total_seconds() / 3600.0
 
 
 def _attach_injuries(frame: pd.DataFrame, rows: tuple[InjuryReportRow, ...]) -> pd.DataFrame:

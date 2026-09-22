@@ -9,24 +9,25 @@ from gbsv_nfl.settings import get_settings
 models_app = typer.Typer(help="Train and evaluate baseline models.")
 _FAMILIES = {"auto", "context", "combined", "market_implied", "blend"}
 _FG_TARGETS = {"ml", "spread", "total"}
-_PERIOD_TARGETS = {"1h_ml", "1h_spread", "1h_total"}
+_PERIOD_TARGETS = {"1q_ml", "1q_spread", "1q_total", "1h_ml", "1h_spread", "1h_total"}
 _TARGETS = _FG_TARGETS | _PERIOD_TARGETS
 
 
 @models_app.command("train")
 def train_model(
     target: Annotated[
-        str, typer.Option(help="Target: ml, spread, total, 1h_ml, 1h_spread, 1h_total")
+        str,
+        typer.Option(
+            help="Target: ml, spread, total, 1q_ml, 1q_spread, 1q_total, 1h_ml, 1h_spread, 1h_total"
+        ),
     ],
     through_season: Annotated[int, typer.Option(help="Inclusive maximum season to train on")],
 ) -> None:
     lowered = target.lower()
-    if "1q" in lowered:
-        typer.echo("out of scope — 1Q labels exist only after a 1H bake-off lock")
-        raise typer.Exit(0)
     if lowered not in _TARGETS:
         raise typer.BadParameter(
-            "target must be ml, spread, total, 1h_ml, 1h_spread, or 1h_total"
+            "target must be ml, spread, total, 1q_ml, 1q_spread, 1q_total, "
+            "1h_ml, 1h_spread, or 1h_total"
         )
     target = lowered
 
@@ -39,19 +40,20 @@ def train_model(
 def evaluate_model(
     season: Annotated[int, typer.Option(help="Season to evaluate on")],
     target: Annotated[
-        str, typer.Option(help="Target: ml, spread, total, 1h_ml, 1h_spread, 1h_total")
+        str,
+        typer.Option(
+            help="Target: ml, spread, total, 1q_ml, 1q_spread, 1q_total, 1h_ml, 1h_spread, 1h_total"
+        ),
     ],
     family: Annotated[
         str, typer.Option(help="auto, context, combined, market_implied, or blend")
     ] = "auto",
 ) -> None:
     lowered = target.lower()
-    if "1q" in lowered:
-        typer.echo("out of scope — 1Q labels exist only after a 1H bake-off lock")
-        raise typer.Exit(0)
     if lowered not in _TARGETS:
         raise typer.BadParameter(
-            "target must be ml, spread, total, 1h_ml, 1h_spread, or 1h_total"
+            "target must be ml, spread, total, 1q_ml, 1q_spread, 1q_total, "
+            "1h_ml, 1h_spread, or 1h_total"
         )
     target = lowered
     if family not in _FAMILIES:

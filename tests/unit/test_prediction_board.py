@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,3 +177,22 @@ def test_board_job_writes_hashed_artifact(tmp_path: Path) -> None:
     assert (out / "board.json").is_file()
     assert (tmp_path / "predictions" / "latest.json").is_file()
     assert len(result.board_sha256) == 64
+
+
+def test_board_job_rejects_unapproved_staking_override(tmp_path: Path) -> None:
+    game = _game()
+    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None)
+    with patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules:
+        mock_schedules.return_value.fetch.return_value = SimpleNamespace(records=(_record(game),))
+        result = run_prediction_board(
+            settings,
+            2026,
+            capture_limit=0,
+            now_utc=datetime(2026, 8, 31, 16, tzinfo=UTC),
+            unlock_staking=True,
+        )
+
+    board = json.loads((Path(result.output_dir) / "board.json").read_text(encoding="utf-8"))
+    assert board["staking_policy"] == "PASS"
+    assert board["staking_override_requested"] is True
+    assert board["staking_override_status"] == ("REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE")

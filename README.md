@@ -30,9 +30,10 @@ immutable commit URL, stores exact compressed source bytes and commit metadata u
 ignored data directory, verifies the exact schema, and converts the documented Eastern
 kickoff time to UTC.
 
-The schedule artifact's aggregate odds columns are deliberately excluded from direct
-bookmaker quote models. Venue coordinates and venue-local timezones are also not supplied
-by this source and remain an explicit enrichment gap. See the
+Schedule odds are retained only as explicitly sourced historical close-time market anchors;
+direct pick pricing always uses stored, timestamped two-sided sportsbook observations. Active
+2025–2026 venues, including international sites, are canonicalized with coordinates, IANA
+timezones, source URLs, and retrieval timestamps. See the
 [schedule data contract](docs/data_contracts/NFLVERSE_SCHEDULE_INGESTION.md) and
 [verification audit](docs/audits/NFLVERSE_SCHEDULE_INGESTION_AUDIT.md).
 
@@ -110,7 +111,9 @@ key directly into a local shell variable with Azure CLI and send it in the
 - Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/health`
 - Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
 - Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
-- Research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
+- Paid fetch + picks payload: `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
+- Shared-route fetch alias: `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&capture_limit=1`
+- Read-only research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
 
 Provider settings are configured in Azure via Key Vault references (no secret
 values in source control). Authenticated health reports both providers as
@@ -124,9 +127,49 @@ immutable content-addressed raw payloads, UTC persisted timestamps, direct quote
 only, and explicit unavailability provenance. Current bookmaker availability is
 not asserted until authenticated provider responses are captured.
 
-The pick-card endpoint may emit research `LEAN` rows, but official staking remains
-`PASS` and `official_bet_count` must be `0` until a separate operator-approved
-betting policy is enabled.
+The pick-card may emit research `LEAN` rows, but staking is always `PASS`. The legacy
+`GBSV_NFL_UNLOCK_STAKING=true` request is recorded as
+`REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE`; a configuration flag cannot bypass model
+promotion, same-book CLV, book completeness, sizing, exposure, or kill-switch evidence.
+
+`/fetch/nfl` returns versioned schema `nfl-fetch-v2`, board-capture evidence, strict readiness,
+top-level pick fields, and nested `nfl-pick-card-v2`. If one or more target families fail
+promotion, it returns HTTP 200 with `ready=false`, `serving_status=DEGRADED_RESEARCH_ONLY`,
+explicit blockers, all 15 cell rows, and only research leans. The `/api/nfl/fetch` alias exposes
+the same contract on the shared route prefix.
+
+The weekly pipeline emits exactly 15 prediction targets per game: moneyline classifiers plus
+continuous score/margin models for spread, total, away team total, and home team total in each
+of 1Q, 1H, and FG. Each non-moneyline model is priced at the current direct sportsbook line;
+team totals are never derived from game spread/total quotes.
+
+## No silent failures, assumptions, or fallbacks
+
+Every stage either produces a value with provenance or reports exactly why it could not.
+See [docs/audits/NO_SILENT_FAILURES_2026-09-21.md](docs/audits/NO_SILENT_FAILURES_2026-09-21.md).
+
+- `gbsv-nfl pipeline weekly-dry-run` aborts (exit 2) on any provider ingestion error unless
+  `--continue-on-ingestion-error` is passed, in which case the error is echoed to stderr and
+  recorded. It always writes `data/pipeline/<date>/pipeline_run.json` with `ingestion_errors`,
+  `ingestion_skips`, `source_gaps`, `fold_skips_by_target`, and `dataset_row_count`.
+- Pick cards never widen the requested lookahead window and never invent a market baseline.
+  Each cell needs a two-sided, pre-kickoff, non-live bookmaker quote at the model's line
+  (`market_probability_method=consensus_no_vig`, `market_book_count`, `market_books`,
+  `market_quote_asof_utc`); otherwise the cell is `DATA_QUALITY_BLOCK` with a specific
+  `blocked_reason`, and the payload's `blocked_reasons` histogram, `candidate_window`, and
+  `quote_window` explain the result.
+- Strict readiness evaluates an explicit quote window, a maximum prediction-manifest age,
+  ingestion/source gaps, artifact structure, and independent promotion for all 15 target
+  families. It never guesses a quote date.
+- Weather features use only Virtual Crossing forecasts whose ingestion timestamp existed by the
+  row's as-of timestamp. Untimestamped schedule weather is not substituted.
+- Period labels require explicit PBP `quarter_end` markers; last-play and full-game-score
+  substitution are prohibited.
+- Signed CLV is available only from two complete, same-book, two-sided pre-kickoff snapshots at
+  the same line. Cross-book average price movement and changed-line equivalence are not called CLV.
+- Spread lines are always labelled by convention: nflverse `spread_line` is the expected home
+  margin (`spread_line_convention=nflverse_home_margin`); model/CLV/pick spreads use the
+  sportsbook home handicap (`line_convention=home_handicap`, negative when home is favoured).
 
 See `START_HERE.md`, `AGENTS.md`, and `docs/ROADMAP.md` for governing constraints
 and delivery status.

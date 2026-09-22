@@ -556,5 +556,60 @@
     "timezone": "America/New_York",
     "roof": "outdoors",
     "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "MEL00",
+    "stadium_name": "Melbourne Cricket Ground",
+    "latitude": -37.82,
+    "longitude": 144.9833,
+    "timezone": "Australia/Melbourne",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Melbourne_Cricket_Ground (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "RIO00",
+    "stadium_name": "Maracana Stadium",
+    "latitude": -22.9122,
+    "longitude": -43.2303,
+    "timezone": "America/Sao_Paulo",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Maracan%C3%A3_Stadium (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "PAR00",
+    "stadium_name": "Stade de France",
+    "latitude": 48.9245,
+    "longitude": 2.3602,
+    "timezone": "Europe/Paris",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Stade_de_France (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "MAD01",
+    "stadium_name": "Bernabeu",
+    "latitude": 40.4531,
+    "longitude": -3.6884,
+    "timezone": "Europe/Madrid",
+    "roof": "retractable",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Santiago_Bernab%C3%A9u_Stadium (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "MUN01",
+    "stadium_name": "Allianz Arena",
+    "latitude": 48.2188,
+    "longitude": 11.6248,
+    "timezone": "Europe/Berlin",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Allianz_Arena (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
   }
 ]

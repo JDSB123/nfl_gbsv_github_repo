@@ -1,0 +1,193 @@
+"""Two-sided sportsbook consensus for a single segment-market cell.
+
+This module never invents a market probability. A consensus is only produced when at
+least one bookmaker quotes *both* sides of the cell, at the requested line, from a
+pre-kickoff, non-live observation inside the allowed quote age window. Otherwise an
+explicit ``MarketQuoteUnavailable`` with a human-readable reason is returned.
+"""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.pricing.odds import proportional_no_vig
+from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
+
+LINE_TOLERANCE = 1e-9
+
+
+@dataclass(frozen=True, slots=True)
+class TwoSidedConsensus:
+    p_primary: float
+    p_secondary: float
+    primary_side: SideKey
+    secondary_side: SideKey
+    line: float | None
+    book_count: int
+    books: tuple[str, ...]
+    quote_asof_utc: datetime
+    method: str = "consensus_no_vig"
+
+
+@dataclass(frozen=True, slots=True)
+class MarketQuoteUnavailable:
+    reason: str
+    observed_lines: tuple[float, ...] = ()
+    candidate_book_count: int = 0
+
+
+def _sides_for_market(market: Market) -> tuple[SideKey, SideKey]:
+    if market in {Market.MONEYLINE, Market.SPREAD}:
+        return "home", "away"
+    return "over", "under"
+
+
+def _line_matches(observation_line: float | None, requested: float | None, side: SideKey) -> bool:
+    if requested is None:
+        return True
+    if observation_line is None:
+        return False
+    expected = -requested if side == "away" else requested
+    return abs(observation_line - expected) <= LINE_TOLERANCE
+
+
+def consensus_for_cell(
+    observations: tuple[OddsObservation, ...],
+    *,
+    game_id: str,
+    segment: Segment,
+    market: Market,
+    home_team_id: str,
+    away_team_id: str,
+    as_of_utc: datetime,
+    kickoff_utc: datetime,
+    max_quote_age_hours: int,
+    line: float | None,
+) -> TwoSidedConsensus | MarketQuoteUnavailable:
+    """Median no-vig probabilities across books quoting both sides at ``line``.
+
+    ``line`` is expressed from the primary side's perspective: for spreads it is the home
+    handicap (negative when home is favoured); for totals it is the total. Away spread
+    quotes must equal ``-line``. Pass ``None`` for moneyline. For spread/total, ``None``
+    selects the line quoted two-sided by the most books (ties -> the line closest to the
+    median of candidate lines); the chosen line is returned on the consensus so callers
+    price the model at exactly that line.
+    """
+    primary_side, secondary_side = _sides_for_market(market)
+    window_start = as_of_utc - timedelta(hours=max_quote_age_hours)
+
+    latest_by_book_side: dict[tuple[str, SideKey], OddsObservation] = {}
+    observed_lines: set[float] = set()
+    for observation in observations:
+        if observation.game_id != game_id:
+            continue
+        if observation.segment is not segment or observation.market is not market:
+            continue
+        if observation.is_live:
+            continue
+        ts = observation.provider_timestamp_utc
+        if ts > as_of_utc or ts >= kickoff_utc or ts < window_start:
+            continue
+        side = classify_quote_side(
+            observation, home_team_id=home_team_id, away_team_id=away_team_id
+        )
+        if side is None:
+            continue
+        if side == primary_side and observation.line is not None:
+            observed_lines.add(float(observation.line))
+        key = (observation.bookmaker, side)
+        current = latest_by_book_side.get(key)
+        if current is None or ts > current.provider_timestamp_utc:
+            latest_by_book_side[key] = observation
+
+    books = sorted({book for book, _ in latest_by_book_side})
+    if not books:
+        return MarketQuoteUnavailable(
+            reason=(
+                f"no pre-kickoff non-live quotes for {segment.value}/{market.value} "
+                f"within {max_quote_age_hours}h"
+            )
+        )
+
+    if line is None and market is not Market.MONEYLINE:
+        line = _modal_two_sided_line(latest_by_book_side, books, primary_side, secondary_side)
+        if line is None:
+            return MarketQuoteUnavailable(
+                reason=(
+                    f"no bookmaker quotes both sides of {segment.value}/{market.value} at "
+                    "a consistent line"
+                ),
+                observed_lines=tuple(sorted(observed_lines)),
+                candidate_book_count=len(books),
+            )
+
+    primary_probs: list[float] = []
+    secondary_probs: list[float] = []
+    used_books: list[str] = []
+    latest_ts: datetime | None = None
+    for book in books:
+        primary = latest_by_book_side.get((book, primary_side))
+        secondary = latest_by_book_side.get((book, secondary_side))
+        if primary is None or secondary is None:
+            continue
+        if not _line_matches(primary.line, line, primary_side):
+            continue
+        if not _line_matches(secondary.line, line, secondary_side):
+            continue
+        p_primary, p_secondary = proportional_no_vig(
+            (primary.decimal_price, secondary.decimal_price)
+        )
+        primary_probs.append(p_primary)
+        secondary_probs.append(p_secondary)
+        used_books.append(book)
+        book_ts = max(primary.provider_timestamp_utc, secondary.provider_timestamp_utc)
+        latest_ts = book_ts if latest_ts is None else max(latest_ts, book_ts)
+
+    if not used_books or latest_ts is None:
+        line_text = "any line" if line is None else f"line={line}"
+        return MarketQuoteUnavailable(
+            reason=(
+                f"no bookmaker quotes both sides of {segment.value}/{market.value} at "
+                f"{line_text}"
+            ),
+            observed_lines=tuple(sorted(observed_lines)),
+            candidate_book_count=len(books),
+        )
+
+    return TwoSidedConsensus(
+        p_primary=statistics.median(primary_probs),
+        p_secondary=statistics.median(secondary_probs),
+        primary_side=primary_side,
+        secondary_side=secondary_side,
+        line=line,
+        book_count=len(used_books),
+        books=tuple(used_books),
+        quote_asof_utc=latest_ts,
+    )
+
+
+def _modal_two_sided_line(
+    latest_by_book_side: dict[tuple[str, SideKey], OddsObservation],
+    books: list[str],
+    primary_side: SideKey,
+    secondary_side: SideKey,
+) -> float | None:
+    """Line (primary-side convention) quoted two-sided by the most books."""
+    counts: dict[float, int] = {}
+    for book in books:
+        primary = latest_by_book_side.get((book, primary_side))
+        secondary = latest_by_book_side.get((book, secondary_side))
+        if primary is None or secondary is None or primary.line is None:
+            continue
+        candidate = float(primary.line)
+        if not _line_matches(secondary.line, candidate, secondary_side):
+            continue
+        counts[candidate] = counts.get(candidate, 0) + 1
+    if not counts:
+        return None
+    median_line = statistics.median(counts)
+    return max(counts, key=lambda value: (counts[value], -abs(value - median_line)))

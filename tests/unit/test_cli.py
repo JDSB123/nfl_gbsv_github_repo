@@ -9,7 +9,7 @@ import pandas as pd  # type: ignore[import-untyped]
 import pytest
 from typer.testing import CliRunner
 
-from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
+from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation, canonical_venue_id
 from gbsv_nfl.cli import app
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import (
@@ -18,12 +18,14 @@ from gbsv_nfl.domain.models import (
     OddsObservation,
     ProviderEventMapping,
 )
+from gbsv_nfl.models.baseline import DEFAULT_TRAIN_MIN_SEASON
 from gbsv_nfl.pipeline.board import BoardRunResult
 from gbsv_nfl.pipeline.live import LiveDryRunResult
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.settings import get_settings
 from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.weather import WeatherStore
 
 runner = CliRunner()
 
@@ -100,7 +102,8 @@ def test_models_evaluate_missing() -> None:
 
 def test_models_train() -> None:
     result = runner.invoke(app, ["models", "train", "--target", "ml", "--through-season", "2025"])
-    assert result.exit_code == 0
+    assert result.exit_code != 0
+    assert "standalone training is disabled" in str(result.exception)
 
 
 def test_models_train_invalid() -> None:
@@ -111,10 +114,17 @@ def test_models_train_invalid() -> None:
     assert result.exit_code != 0
 
 
-def test_models_1q_out_of_scope() -> None:
+def test_models_plain_1q_target_is_invalid() -> None:
     result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "1q"])
+    assert result.exit_code != 0
+
+
+def test_models_1q_ml_target_is_valid() -> None:
+    result = runner.invoke(
+        app,
+        ["models", "evaluate", "--season", "2025", "--target", "1q_ml"],
+    )
     assert result.exit_code == 0
-    assert "out of scope" in result.stdout
 
 
 def test_models_evaluate_valid() -> None:
@@ -493,10 +503,12 @@ def _make_schedule_record(game_id: str, venue_id: str, kickoff: datetime) -> Nfl
             confidence=1.0,
         ),
         venue_observation=VenueRoofObservation(
-            venue_id=venue_id,
+            # Mirror production: venue_id is the canonical UUID, the nflverse stadium_id is
+            # the *source* key. The weather stage must resolve by the source key.
+            venue_id=canonical_venue_id(venue_id),
             source="test",
-            source_venue_id="test",
-            source_venue_name="test",
+            source_venue_id=venue_id,
+            source_venue_name=f"stadium {venue_id}",
             roof=RoofType.OUTDOORS,
             observed_for_game_id=game_id,
             observed_at_utc=kickoff,
@@ -521,6 +533,80 @@ def _make_schedule_record(game_id: str, venue_id: str, kickoff: datetime) -> Nfl
     )
 
 
+_WEEKLY_TARGETS = [
+    "home_win",
+    "home_cover",
+    "over",
+    "home_win_1h",
+    "home_cover_1h",
+    "over_1h",
+    "home_win_1q",
+    "home_cover_1q",
+    "over_1q",
+    "away_team_total_1q",
+    "home_team_total_1q",
+    "away_team_total_1h",
+    "home_team_total_1h",
+    "away_team_total",
+    "home_team_total",
+]
+
+_CLASSIFICATION_WEEKLY_TARGETS = ["home_win", "home_win_1h", "home_win_1q"]
+_REGRESSION_WEEKLY_TARGETS = [
+    target for target in _WEEKLY_TARGETS if target not in _CLASSIFICATION_WEEKLY_TARGETS
+]
+
+# Segment spread/total targets go through the regression walk-forward; patched for every
+# test in this module so the CLI never trains on the tiny mocked frame.
+_REGRESS_MOCK = MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def _patch_walk_forward_regress() -> Iterator[MagicMock]:
+    _REGRESS_MOCK.reset_mock(return_value=True, side_effect=True)
+    with patch("gbsv_nfl.models.baseline.walk_forward_regress_predict", new=_REGRESS_MOCK):
+        yield _REGRESS_MOCK
+
+
+def _weekly_rows(*, with_clv: bool = True) -> list[list[dict[str, object]]]:
+    rows: list[list[dict[str, object]]] = []
+    for target in _WEEKLY_TARGETS:
+        row: dict[str, object] = {"game_id": "game-1", "target": target}
+        if target in _REGRESSION_WEEKLY_TARGETS:
+            row.update({"model_kind": "regression", "mu": 3.0, "sigma": 7.0})
+        if with_clv:
+            row["clv"] = None
+        rows.append([row])
+    return rows
+
+
+def _weekly_frame() -> pd.DataFrame:
+    return pd.DataFrame({"game_id": ["game-1"], "season": [2026]})
+
+
+def _arm_weekly_mocks(
+    mock_nflverse: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_walk_forward: MagicMock,
+    *,
+    dataset: pd.DataFrame | None = None,
+    with_clv: bool = True,
+) -> list[list[dict[str, object]]]:
+    kickoff = datetime(2099, 9, 10, 20, 20, tzinfo=UTC)  # future: weather is pre-kickoff
+    record1 = _make_schedule_record("game-1", "SEA00", kickoff)
+    record2 = _make_schedule_record("game-2", "FAKE_UNRESOLVED", kickoff)
+    mock_ingestion = MagicMock()
+    mock_ingestion.records = [record1, record2]
+    mock_nflverse.return_value.fetch.return_value = mock_ingestion
+    frame = _weekly_frame() if dataset is None else dataset
+    mock_build_dataset.return_value = frame
+    rows = _weekly_rows(with_clv=with_clv)
+    by_target = {str(target_rows[0]["target"]): target_rows for target_rows in rows}
+    mock_walk_forward.side_effect = [by_target[t] for t in _CLASSIFICATION_WEEKLY_TARGETS]
+    _REGRESS_MOCK.side_effect = [by_target[t] for t in _REGRESSION_WEEKLY_TARGETS]
+    return rows
+
+
 @patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
 @patch("gbsv_nfl.providers.the_odds_api.TheOddsApi")
 @patch("gbsv_nfl.ingestion.odds_snapshot.capture_upcoming_odds_snapshots")
@@ -539,23 +625,261 @@ def test_pipeline_weekly_dry_run_mocked(
     monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
     monkeypatch.setenv("VIRTUAL_CROSSING_API_KEY", "test-vc")
     get_settings.cache_clear()
-
-    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
-    record1 = _make_schedule_record("game-1", "SEA00", kickoff)
-    record2 = _make_schedule_record("game-2", "FAKE_UNRESOLVED", kickoff)
-
-    mock_ingestion = MagicMock()
-    mock_ingestion.records = [record1, record2]
-    mock_nflverse.return_value.fetch.return_value = mock_ingestion
-
-    mock_build_dataset.return_value = pd.DataFrame()
-    mock_walk_forward.return_value = [{"game_id": "game-1"}]
+    rows = _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward)
+    weather_hour = datetime(2099, 9, 10, 19, 20, tzinfo=UTC)
+    mock_vc.return_value.fetch_hourly.return_value = ProviderResponse(
+        200,
+        {
+            "days": [
+                {
+                    "hours": [
+                        {
+                            "datetimeEpoch": int(weather_hour.timestamp()),
+                            "temp": 61.0,
+                            "windspeed": 7.0,
+                            "precip": 0.0,
+                            "conditions": "Clear",
+                        }
+                    ]
+                }
+            ]
+        },
+        {},
+        raw_payload_ref="raw/provider=virtual_crossing/test.json.gz",
+    )
 
     result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
     assert mock_nflverse.return_value.fetch.call_count == 1
     assert mock_capture.call_count == 1
     assert mock_vc.return_value.fetch_hourly.call_count == 1
-    assert mock_walk_forward.return_value[0]["model_quality"] == "walk_forward_logistic_stub"
-    assert mock_walk_forward.return_value[0]["clv"] is None
+    assert mock_walk_forward.call_count == 3
+    called_targets = [call.args[1] for call in mock_walk_forward.call_args_list]
+    assert called_targets == _CLASSIFICATION_WEEKLY_TARGETS
+    assert all("fold_skips" in call.kwargs for call in mock_walk_forward.call_args_list)
+    assert _REGRESS_MOCK.call_count == 12
+    regress_targets = [call.args[1] for call in _REGRESS_MOCK.call_args_list]
+    assert regress_targets == _REGRESSION_WEEKLY_TARGETS
+
+    fg_row = rows[0][0]
+    assert fg_row["model_quality"] == "walk_forward_logistic_stub"
+    assert "ingestion_errors=0" in result.stdout
+
+    run_dir = sorted(Path("data/pipeline").iterdir())[-1]
+    manifest = json.loads((run_dir / "pipeline_run.json").read_text(encoding="utf-8"))
+    assert manifest["season"] == 2026
+    assert manifest["continue_on_ingestion_error"] is False
+    assert manifest["ingestion_errors"] == []
+    assert manifest["dataset_row_count"] == 1
+    assert manifest["source_gaps"] == []
+    assert set(manifest["fold_skips_by_target"]) == set(_WEEKLY_TARGETS)
+    # The unresolved venue is recorded, not skipped silently.
+    unresolved = [
+        skip for skip in manifest["ingestion_skips"] if skip["stage"] == "virtual_crossing"
+    ]
+    assert len(unresolved) == 1
+    assert "game-2" in unresolved[0]["reason"]
+    assert "FAKE_UNRESOLVED (stadium FAKE_UNRESOLVED)" in unresolved[0]["reason"]
+    # The resolved venue (SEA00) was fetched with its registry coordinates.
+    lat, lon = mock_vc.return_value.fetch_hourly.call_args.args[:2]
+    assert lat == pytest.approx(47.5952, abs=0.01)
+    assert lon == pytest.approx(-122.3316, abs=0.01)
+    # ...and the hourly rows were normalized into the silver weather store.
+    assert manifest["weather_venue_limit"] == 3
+    assert manifest["train_min_season"] == DEFAULT_TRAIN_MIN_SEASON
+    assert manifest["dataset_seasons"] == [2026]
+    assert manifest["weather_rows_persisted"] == 1
+    stored = WeatherStore(Path("data")).all()
+    assert len(stored) == 1
+    assert stored[0].venue_id == canonical_venue_id("SEA00")
+    assert stored[0].observed_at_utc == weather_hour
+    assert stored[0].temp == 61.0
+    assert stored[0].source_ref == "raw/provider=virtual_crossing/test.json.gz"
+    quality = json.loads((run_dir / "model_quality.json").read_text(encoding="utf-8"))
+    assert quality["target_quality"]["home_win"]["fold_skip_count"] == 0
+    assert quality["target_quality"]["home_win"]["model_kind"] == "classification"
+    over_1h = quality["target_quality"]["over_1h"]
+    assert over_1h["model_kind"] == "regression"
+    assert over_1h["model_quality"] == "walk_forward_ridgecv_stub"
+    assert any("insufficient prediction rows" in b for b in over_1h["quality_blockers"])
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.providers.virtual_crossing.VirtualCrossing")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_records_weather_venue_limit_skips(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_vc: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VIRTUAL_CROSSING_API_KEY", "test-vc")
+    get_settings.cache_clear()
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward)
+
+    result = runner.invoke(
+        app, ["pipeline", "weekly-dry-run", "--season", "2026", "--weather-venue-limit", "0"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert mock_vc.return_value.fetch_hourly.call_count == 0
+    run_dir = sorted(Path("data/pipeline").iterdir())[-1]
+    manifest = json.loads((run_dir / "pipeline_run.json").read_text(encoding="utf-8"))
+    weather_skips = [s for s in manifest["ingestion_skips"] if s["stage"] == "virtual_crossing"]
+    assert len(weather_skips) == 2
+    assert all("weather venue limit 0 reached" in s["reason"] for s in weather_skips)
+    assert manifest["weather_rows_persisted"] == 0
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_records_unconfigured_providers(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_nflverse: MagicMock,
+) -> None:
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward)
+
+    result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
+
+    assert result.exit_code == 0, result.output
+    run_dir = sorted(Path("data/pipeline").iterdir())[-1]
+    manifest = json.loads((run_dir / "pipeline_run.json").read_text(encoding="utf-8"))
+    assert {skip["stage"] for skip in manifest["ingestion_skips"]} == {
+        "the_odds_api",
+        "virtual_crossing",
+    }
+    assert all("not configured" in skip["reason"] for skip in manifest["ingestion_skips"])
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.providers.the_odds_api.TheOddsApi")
+@patch("gbsv_nfl.ingestion.odds_snapshot.capture_upcoming_odds_snapshots")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_aborts_on_ingestion_error_by_default(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_capture: MagicMock,
+    mock_odds: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
+    get_settings.cache_clear()
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward)
+    mock_capture.side_effect = RuntimeError("provider quota exhausted")
+
+    result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
+
+    assert result.exit_code == 2
+    assert "INGESTION ERROR [the_odds_api.capture_upcoming_odds_snapshots]" in result.output
+    assert "provider quota exhausted" in result.output
+    assert mock_walk_forward.call_count == 0
+    assert _REGRESS_MOCK.call_count == 0
+    assert not Path("data/pipeline").exists()
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.providers.the_odds_api.TheOddsApi")
+@patch("gbsv_nfl.ingestion.odds_snapshot.capture_upcoming_odds_snapshots")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_records_ingestion_error_when_continuing(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_capture: MagicMock,
+    mock_odds: MagicMock,
+    mock_nflverse: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-odds")
+    get_settings.cache_clear()
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward)
+    mock_capture.side_effect = RuntimeError("provider quota exhausted")
+
+    result = runner.invoke(
+        app,
+        ["pipeline", "weekly-dry-run", "--season", "2026", "--continue-on-ingestion-error"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "INGESTION ERROR" in result.output
+    assert "ingestion_errors=1" in result.stdout
+    run_dir = sorted(Path("data/pipeline").iterdir())[-1]
+    manifest = json.loads((run_dir / "pipeline_run.json").read_text(encoding="utf-8"))
+    assert manifest["continue_on_ingestion_error"] is True
+    assert manifest["ingestion_errors"] == [
+        {
+            "stage": "the_odds_api.capture_upcoming_odds_snapshots",
+            "error_type": "RuntimeError",
+            "error": "provider quota exhausted",
+        }
+    ]
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_refuses_empty_dataset(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_nflverse: MagicMock,
+) -> None:
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward, dataset=pd.DataFrame())
+
+    result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
+
+    assert result.exit_code == 2
+    assert "Dataset is empty" in result.output
+    assert mock_walk_forward.call_count == 0
+    assert not Path("data/pipeline").exists()
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_echoes_source_gaps(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_nflverse: MagicMock,
+) -> None:
+    frame = _weekly_frame()
+    frame.attrs["source_gaps"] = [
+        {
+            "season": 2025,
+            "source": "nflverse_pbp",
+            "error_type": "HTTPStatusError",
+            "error": "404 Not Found",
+        }
+    ]
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward, dataset=frame)
+
+    result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
+
+    assert result.exit_code == 0, result.output
+    assert "SOURCE GAP season=2025 source=nflverse_pbp: 404 Not Found" in result.output
+    run_dir = sorted(Path("data/pipeline").iterdir())[-1]
+    manifest = json.loads((run_dir / "pipeline_run.json").read_text(encoding="utf-8"))
+    assert manifest["source_gaps"] == frame.attrs["source_gaps"]
+
+
+@patch("gbsv_nfl.providers.nflverse.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.build_dataset")
+@patch("gbsv_nfl.models.baseline.walk_forward_train_predict")
+def test_pipeline_weekly_dry_run_rejects_prediction_without_clv(
+    mock_walk_forward: MagicMock,
+    mock_build_dataset: MagicMock,
+    mock_nflverse: MagicMock,
+) -> None:
+    _arm_weekly_mocks(mock_nflverse, mock_build_dataset, mock_walk_forward, with_clv=False)
+
+    result = runner.invoke(app, ["pipeline", "weekly-dry-run", "--season", "2026"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert "missing the clv field" in str(result.exception)

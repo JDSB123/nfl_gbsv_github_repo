@@ -1,5 +1,12 @@
 # PICKS_ENDPOINT_REPAIR_2026-09-11
 
+> **Superseded in part (2026-09-21).** The lookahead-widening fallback and the payload fields
+> `effective_lookahead_hours` / `lookahead_fallback_applied` described below were removed by
+> [NO_SILENT_FAILURES_2026-09-21.md](NO_SILENT_FAILURES_2026-09-21.md). The pick card now reports
+> `candidate_window`, `quote_window`, and `blocked_reasons` instead, and never widens the window.
+> The readiness blocker text changed from `insufficient games covered today` to
+> `insufficient games covered in serving window`.
+
 ## Summary
 
 Hosted picks were returning fail-closed responses despite valid model artifacts. The endpoint now returns non-empty research picks when readiness and market conditions are satisfied.

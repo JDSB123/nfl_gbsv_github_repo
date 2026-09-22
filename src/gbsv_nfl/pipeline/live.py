@@ -69,7 +69,7 @@ def run_live_dry_run(
         for record in schedule.records
         if record.game.status is GameStatus.SCHEDULED and record.game.scheduled_start_utc >= now
     )
-    selected: tuple[NflverseScheduleRecord, ...] = upcoming[:32] or schedule.records[:16]
+    selected: tuple[NflverseScheduleRecord, ...] = upcoming[:32]
     rows: list[tuple[CanonicalGame, tuple[MarketState, ...]]] = []
     for record in selected:
         cells = build_game_cells(record.game, observations, as_of_utc=now)

@@ -2,17 +2,31 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
-from gbsv_nfl.domain.models import CanonicalGame, GameStatus
-from gbsv_nfl.evaluation.picks import build_today_pick_card, write_today_pick_card
+import pytest
+
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation
+from gbsv_nfl.evaluation.picks import (
+    PickArtifactError,
+    build_today_pick_card,
+    write_today_pick_card,
+)
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
+from gbsv_nfl.storage.observations import ObservationStore
+
+NOW = datetime(2026, 9, 9, 23, 0, tzinfo=UTC)
+KICKOFF = datetime(2026, 9, 10, 0, 20, tzinfo=UTC)
+QUOTE_TS = datetime(2026, 9, 9, 22, 0, tzinfo=UTC)
+HOME = "Indianapolis Colts"
+AWAY = "Baltimore Ravens"
 
 
 def _record(
     game_id: str = "game-1",
-    scheduled_start_utc: datetime = datetime(2026, 9, 10, 0, 20, tzinfo=UTC),
+    scheduled_start_utc: datetime = KICKOFF,
 ) -> NflverseScheduleRecord:
     game = CanonicalGame(
         game_id=game_id,
@@ -29,183 +43,576 @@ def _record(
     return cast(NflverseScheduleRecord, SimpleNamespace(game=game))
 
 
-def _write_artifacts(data_dir: Path, *, edge_case: str = "lean") -> None:
-    pipeline_dir = data_dir / "pipeline" / "2026-09-09"
-    pipeline_dir.mkdir(parents=True)
-    if edge_case == "lean":
-        consensus_home = 0.38
-        p_home = 0.53
+def _obs(
+    *,
+    game_id: str = "game-1",
+    segment: Segment,
+    market: Market,
+    side: str,
+    decimal_price: float,
+    line: float | None = None,
+    bookmaker: str = "draftkings",
+    ts: datetime = QUOTE_TS,
+    is_live: bool = False,
+) -> OddsObservation:
+    return OddsObservation(
+        observation_id=f"{game_id}:{bookmaker}:{segment.value}:{market.value}:{side}:{ts.isoformat()}",
+        game_id=game_id,
+        provider="the_odds_api",
+        provider_event_id="evt-1",
+        bookmaker=bookmaker,
+        segment=segment,
+        market=market,
+        side=side,
+        line=line,
+        american_price=None,
+        decimal_price=decimal_price,
+        implied_probability_raw=1.0 / decimal_price,
+        provider_timestamp_utc=ts,
+        ingested_at_utc=ts,
+        is_live=is_live,
+        raw_payload_ref="raw/test",
+    )
+
+
+def _two_sided(
+    *,
+    segment: Segment,
+    market: Market,
+    p_home: float,
+    line: float | None = None,
+    game_id: str = "game-1",
+    bookmaker: str = "draftkings",
+) -> list[OddsObservation]:
+    """Fair (vig-free) two-sided quote so the no-vig consensus equals ``p_home``."""
+    if market in {Market.MONEYLINE, Market.SPREAD}:
+        primary, secondary = HOME, AWAY
+        primary_line, secondary_line = line, (-line if line is not None else None)
     else:
-        consensus_home = 0.61
-        p_home = 0.53
-    features = [
+        primary, secondary = "Over", "Under"
+        primary_line, secondary_line = line, line
+    return [
+        _obs(
+            game_id=game_id,
+            segment=segment,
+            market=market,
+            side=primary,
+            line=primary_line,
+            decimal_price=1.0 / p_home,
+            bookmaker=bookmaker,
+        ),
+        _obs(
+            game_id=game_id,
+            segment=segment,
+            market=market,
+            side=secondary,
+            line=secondary_line,
+            decimal_price=1.0 / (1.0 - p_home),
+            bookmaker=bookmaker,
+        ),
+    ]
+
+
+def _prediction(target: str, p: float, **extra: Any) -> dict[str, Any]:
+    return {
+        "game_id": "game-1",
+        "target": target,
+        "p_calibrated": p,
+        "model_quality": "candidate_v1",
+        "model_feature_family": "context_market_injury_h2h_v2",
+        "model_feature_count": 12,
+        "clv": None,
+        **extra,
+    }
+
+
+def _write_artifacts(
+    data_dir: Path,
+    predictions: list[dict[str, Any]],
+    *,
+    features: list[dict[str, Any]] | None = None,
+) -> None:
+    pipeline_dir = data_dir / "pipeline" / "2026-09-09"
+    pipeline_dir.mkdir(parents=True, exist_ok=True)
+    features = features or [
         {
             "game_id": "game-1",
             "season": 2026,
             "week": 1,
             "home_team_id": "IND",
             "away_team_id": "BAL",
-            "consensus_home_ml": consensus_home,
-            "consensus_away_ml": 1 - consensus_home,
             "home_moneyline": 145,
             "away_moneyline": -175,
-        }
-    ]
-    predictions = [
-        {
-            "game_id": "game-1",
-            "target": "home_win",
-            "p_calibrated": p_home,
-            "model_quality": "candidate_v1",
-            "model_feature_family": "context_market_injury_h2h_v2",
-            "model_feature_count": 12,
-            "clv": float("nan"),
         }
     ]
     (pipeline_dir / "features.json").write_text(json.dumps(features), encoding="utf-8")
     (pipeline_dir / "predictions.json").write_text(json.dumps(predictions), encoding="utf-8")
 
 
+def _cell(payload: dict[str, Any], segment: str, market: str) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = [
+        row for row in payload["games"] if row["segment"] == segment and row["market"] == market
+    ]
+    assert len(rows) == 1
+    return rows[0]
+
+
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_path: Path) -> None:
-    _write_artifacts(tmp_path, edge_case="lean")
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    result = build_today_pick_card(
-        tmp_path,
-        season=2026,
-        now_utc=datetime(2026, 9, 9, 23, 0, tzinfo=UTC),
-        lookahead_hours=24,
-    )
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
 
     assert result.payload["staking_policy"] == "PASS"
     assert result.payload["official_bet_count"] == 0
     assert result.payload["tracking_lean_count"] == 1
     assert result.payload["pick_count"] == 1
-    assert result.payload["tracking_leans"][0]["decision"] == "LEAN"
+    lean = result.payload["tracking_leans"][0]
+    assert lean["decision"] == "LEAN"
+    assert lean["pick_team_id"] == "IND"
+    assert lean["market_probability_method"] == "consensus_no_vig"
+    assert lean["market_book_count"] == 1
+    assert lean["market_books"] == ["draftkings"]
+    assert lean["market_quote_asof_utc"] == QUOTE_TS.isoformat()
+    assert lean["p_market_home_no_vig"] == pytest.approx(0.38, abs=1e-6)
+    assert lean["model_feature_family"] == "context_market_injury_h2h_v2"
+    assert result.payload["candidate_window"]["candidate_game_count"] == 1
+    assert result.payload["quote_window"]["max_quote_age_hours"] == 8
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_rejects_unapproved_staking_override(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(
+        tmp_path, season=2026, now_utc=NOW, lookahead_hours=24, unlock_staking=True
+    )
+
+    assert result.payload["staking_policy"] == "PASS"
+    assert result.payload["staking_override_requested"] is True
+    assert result.payload["staking_override_status"] == (
+        "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE"
+    )
+    assert result.payload["official_bet_count"] == 0
+    assert result.payload["tracking_lean_count"] == 1
     assert result.payload["picks"][0]["decision"] == "LEAN"
-    assert result.payload["tracking_leans"][0]["pick_team_id"] == "IND"
-    assert result.payload["tracking_leans"][0]["model_feature_family"] == (
-        "context_market_injury_h2h_v2"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_passes_when_edge_is_below_threshold(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.51)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    assert result.payload["tracking_lean_count"] == 0
+    assert result.payload["picks"] == []
+    row = _cell(result.payload, "FG", "moneyline")
+    assert row["decision"] == "PASS"
+    assert row["edge"] < 0.03
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_selects_away_when_away_has_better_edge(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.61)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    assert result.payload["tracking_lean_count"] == 1
+    assert result.payload["picks"][0]["side"] == "away"
+    assert result.payload["picks"][0]["pick_team_id"] == "BAL"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_emits_multi_segment_picks(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [
+            _prediction("home_win", 0.52),
+            _prediction("home_win_1h", 0.62, line_used=2.20, close_line=2.15, clv=0.01),
+            _prediction("home_win_1q", 0.30, line_used=2.50, close_line=2.40, clv=0.02),
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.51),
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.MONEYLINE, p_home=0.50),
+            *_two_sided(segment=Segment.FIRST_QUARTER, market=Market.MONEYLINE, p_home=0.50),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    assert result.payload["tracking_lean_count"] == 2
+    assert {row["segment"] for row in result.payload["picks"]} == {"1H", "1Q"}
+    assert any(row["segment"] == "1Q" and row["side"] == "away" for row in result.payload["picks"])
+    assert _cell(result.payload, "FG", "moneyline")["decision"] == "PASS"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_prices_spread_and_total_from_two_sided_quotes(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [
+            _prediction("home_win", 0.58),
+            _prediction("home_cover", 0.56, line_used=-2.5, close_line=-2.5),
+            _prediction("over", 0.59, line_used=45.5, close_line=45.5),
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.52),
+            *_two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=-2.5),
+            *_two_sided(segment=Segment.FULL_GAME, market=Market.TOTAL, p_home=0.50, line=45.5),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    assert len(result.payload["games"]) == 15
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "home"
+    assert spread["market_probability_method"] == "consensus_no_vig"
+    total = _cell(result.payload, "FG", "total")
+    assert total["decision"] == "LEAN"
+    assert total["side"] == "over"
+    away_tt = _cell(result.payload, "FG", "away_team_total")
+    assert away_tt["decision"] == "DATA_QUALITY_BLOCK"
+    assert "missing prediction row for target=away_team_total" in away_tt["reason"]
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_line_mismatch_blocks_instead_of_assuming_even_prior(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.56, line_used=-2.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=-3.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    assert "quotes both sides" in spread["reason"]
+    assert spread["observed_lines"] == [-3.5]
+    assert spread["candidate_book_count"] == 1
+    assert result.payload["tracking_lean_count"] == 0
+    assert (
+        result.payload["blocked_reasons"][
+            "market baseline unavailable: no bookmaker quotes both sides of FG/spread at line=-2.5"
+        ]
+        == 1
     )
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_build_today_pick_card_passes_when_edge_is_negative(
-    mock_schedules: object, tmp_path: Path
-) -> None:
-    _write_artifacts(tmp_path, edge_case="pass")
+def test_missing_line_used_blocks_spread_cell(mock_schedules: object, tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.56)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=-2.5)
+    )
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    result = build_today_pick_card(
-        tmp_path,
-        season=2026,
-        now_utc=datetime(2026, 9, 9, 23, 0, tzinfo=UTC),
-        lookahead_hours=24,
-    )
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
 
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    assert "no line_used" in spread["reason"]
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_single_sided_quote_never_yields_market_probability(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
+    ObservationStore(tmp_path).persist(
+        [
+            _obs(
+                segment=Segment.FULL_GAME,
+                market=Market.MONEYLINE,
+                side=HOME,
+                decimal_price=2.6,
+            )
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    row = _cell(result.payload, "FG", "moneyline")
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert "quotes both sides" in row["reason"]
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_stale_and_live_quotes_are_excluded(mock_schedules: object, tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
+    stale_ts = datetime(2026, 9, 9, 10, 0, tzinfo=UTC)  # 13h before NOW
+    ObservationStore(tmp_path).persist(
+        [
+            _obs(
+                segment=Segment.FULL_GAME,
+                market=Market.MONEYLINE,
+                side=HOME,
+                decimal_price=1 / 0.38,
+                ts=stale_ts,
+            ),
+            _obs(
+                segment=Segment.FULL_GAME,
+                market=Market.MONEYLINE,
+                side=AWAY,
+                decimal_price=1 / 0.62,
+                ts=stale_ts,
+            ),
+            _obs(
+                segment=Segment.FULL_GAME,
+                market=Market.MONEYLINE,
+                side=HOME,
+                decimal_price=1 / 0.38,
+                is_live=True,
+            ),
+            _obs(
+                segment=Segment.FULL_GAME,
+                market=Market.MONEYLINE,
+                side=AWAY,
+                decimal_price=1 / 0.62,
+                is_live=True,
+            ),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    row = _cell(result.payload, "FG", "moneyline")
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert "no pre-kickoff non-live quotes" in row["reason"]
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_empty_lookahead_window_is_not_widened(mock_schedules: object, tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.56)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.40)
+    )
+    weekend = _record(scheduled_start_utc=datetime(2026, 9, 12, 20, 20, tzinfo=UTC))
+    mock_schedules.return_value.fetch.return_value.records = (weekend,)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    assert result.payload["lookahead_hours"] == 24
+    assert "effective_lookahead_hours" not in result.payload
+    assert "lookahead_fallback_applied" not in result.payload
+    assert result.payload["candidate_window"]["candidate_game_count"] == 0
+    assert "window not widened" in result.payload["candidate_window"]["note"]
+    assert "2026-09-12T20:20:00+00:00" in result.payload["candidate_window"]["note"]
+    assert result.payload["games"] == []
     assert result.payload["tracking_lean_count"] == 0
-    assert result.payload["pick_count"] == 0
-    assert result.payload["picks"] == []
-    assert result.payload["games"][0]["decision"] == "PASS"
-    assert result.payload["games"][0]["edge"] < 0
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_unknown_prediction_target_raises(mock_schedules: object, tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, [_prediction("mystery_target", 0.56)])
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    with pytest.raises(PickArtifactError, match="unknown target"):
+        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_non_object_artifact_row_raises(mock_schedules: object, tmp_path: Path) -> None:
+    pipeline_dir = tmp_path / "pipeline" / "2026-09-09"
+    pipeline_dir.mkdir(parents=True)
+    (pipeline_dir / "features.json").write_text(json.dumps([{"game_id": "game-1"}]))
+    (pipeline_dir / "predictions.json").write_text(json.dumps([{"game_id": "game-1"}, 7]))
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    with pytest.raises(PickArtifactError, match="not an object"):
+        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_duplicate_prediction_row_raises(mock_schedules: object, tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.56), _prediction("home_win", 0.57)])
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    with pytest.raises(PickArtifactError, match="duplicate rows"):
+        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+
+def test_missing_pipeline_root_raises(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="pipeline artifact root missing"):
+        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+
+def test_non_positive_windows_raise(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="lookahead_hours"):
+        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=0)
+    with pytest.raises(ValueError, match="max_quote_age_hours"):
+        build_today_pick_card(
+            tmp_path, season=2026, now_utc=NOW, lookahead_hours=24, max_quote_age_hours=0
+        )
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_write_today_pick_card_writes_strict_json(mock_schedules: object, tmp_path: Path) -> None:
-    _write_artifacts(tmp_path, edge_case="lean")
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    result = write_today_pick_card(
-        tmp_path,
-        season=2026,
-        now_utc=datetime(2026, 9, 9, 23, 0, tzinfo=UTC),
-        lookahead_hours=24,
-    )
+    result = write_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
 
     assert result.artifact_path is not None
     text = result.artifact_path.read_text(encoding="utf-8")
     assert "NaN" not in text
     payload = json.loads(text)
     assert payload["tracking_lean_count"] == 1
-    assert payload["pick_count"] == 1
     assert payload["picks"][0]["decision"] == "LEAN"
 
 
+def _regression_prediction(
+    target: str, mu: float, sigma: float | None, **extra: Any
+) -> dict[str, Any]:
+    return {
+        "game_id": "game-1",
+        "target": target,
+        "model_kind": "regression",
+        "regression_kind": "spread" if target.startswith("home_cover") else "total",
+        "mu": mu,
+        "sigma": sigma,
+        "p_calibrated": None,
+        "line_used": None,
+        "close_line": None,
+        "line_convention": "home_handicap" if target.startswith("home_cover") else "total",
+        "model_quality": "candidate_v1_ridge_normal_residual",
+        "model_feature_family": "ridge_normal_residual_v1",
+        "model_feature_count": 12,
+        "clv": None,
+        **extra,
+    }
+
+
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_build_today_pick_card_expands_lookahead_when_primary_window_has_no_leans(
+def test_regression_prediction_is_priced_at_market_modal_line(
     mock_schedules: object, tmp_path: Path
 ) -> None:
-    pipeline_dir = tmp_path / "pipeline" / "2026-09-09"
-    pipeline_dir.mkdir(parents=True)
-    features = [
-        {
-            "game_id": "game-near",
-            "season": 2026,
-            "week": 1,
-            "home_team_id": "IND",
-            "away_team_id": "BAL",
-            "consensus_home_ml": 0.62,
-            "consensus_away_ml": 0.38,
-            "home_moneyline": -175,
-            "away_moneyline": 145,
-        },
-        {
-            "game_id": "game-weekend",
-            "season": 2026,
-            "week": 1,
-            "home_team_id": "IND",
-            "away_team_id": "BAL",
-            "consensus_home_ml": 0.40,
-            "consensus_away_ml": 0.60,
-            "home_moneyline": 150,
-            "away_moneyline": -180,
-        },
-    ]
-    predictions = [
-        {
-            "game_id": "game-near",
-            "target": "home_win",
-            "p_calibrated": 0.53,
-            "model_quality": "candidate_v1",
-            "model_feature_family": "context_market_injury_h2h_v2",
-            "model_feature_count": 12,
-            "clv": None,
-        },
-        {
-            "game_id": "game-weekend",
-            "target": "home_win",
-            "p_calibrated": 0.56,
-            "model_quality": "candidate_v1",
-            "model_feature_family": "context_market_injury_h2h_v2",
-            "model_feature_count": 12,
-            "clv": None,
-        },
-    ]
-    (pipeline_dir / "features.json").write_text(json.dumps(features), encoding="utf-8")
-    (pipeline_dir / "predictions.json").write_text(json.dumps(predictions), encoding="utf-8")
-
-    near = _record(
-        game_id="game-near",
-        scheduled_start_utc=datetime(2026, 9, 11, 0, 20, tzinfo=UTC),
-    )
-    weekend = _record(
-        game_id="game-weekend",
-        scheduled_start_utc=datetime(2026, 9, 12, 20, 20, tzinfo=UTC),
-    )
-    mock_schedules.return_value.fetch.return_value.records = (near, weekend)  # type: ignore[attr-defined]
-
-    result = build_today_pick_card(
+    # 1H margin ~ N(4, 6): home is a clear favourite; market quotes IND -1.5 at 50/50.
+    _write_artifacts(
         tmp_path,
-        season=2026,
-        now_utc=datetime(2026, 9, 10, 23, 0, tzinfo=UTC),
-        lookahead_hours=24,
+        [
+            _regression_prediction("home_cover_1h", mu=4.0, sigma=6.0),
+            _regression_prediction("over_1h", mu=21.0, sigma=7.0),
+        ],
     )
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.SPREAD, p_home=0.5, line=-1.5),
+            *_two_sided(
+                segment=Segment.FIRST_HALF,
+                market=Market.SPREAD,
+                p_home=0.5,
+                line=-1.5,
+                bookmaker="fanduel",
+            ),
+            *_two_sided(
+                segment=Segment.FIRST_HALF,
+                market=Market.SPREAD,
+                p_home=0.5,
+                line=-2.5,
+                bookmaker="mgm",
+            ),
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.TOTAL, p_home=0.5, line=24.5),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    assert result.payload["lookahead_hours"] == 24
-    assert result.payload["effective_lookahead_hours"] == 72
-    assert result.payload["lookahead_fallback_applied"] is True
-    assert result.payload["tracking_lean_count"] == 1
-    assert result.payload["pick_count"] == 1
-    assert result.payload["tracking_leans"][0]["game_id"] == "game-weekend"
-    assert result.payload["picks"][0]["game_id"] == "game-weekend"
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1H", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "home"
+    assert spread["line_used"] == -1.5  # modal two-sided line, not the -2.5 outlier
+    assert spread["line_source"] == "market_modal_two_sided_line"
+    assert spread["market_book_count"] == 2
+    assert spread["model_mu"] == 4.0
+    assert spread["model_sigma"] == 6.0
+    assert spread["model_p_push"] == 0.0
+    assert spread["model_probability_method"] == "normal_residual_continuity"
+    assert spread["p_model_home"] > 0.6
+    assert spread["p_market_home_no_vig"] == pytest.approx(0.5, abs=1e-6)
+
+    total = _cell(result.payload, "1H", "total")
+    assert total["line_used"] == 24.5
+    assert total["side"] == "under"
+    assert total["p_model_over"] < 0.4
+    assert total["decision"] == "LEAN"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_regression_prediction_blocks_without_two_sided_market_line(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [
+            _regression_prediction("home_cover_1q", mu=1.0, sigma=4.0),
+            _regression_prediction("over_1q", mu=9.0, sigma=None),
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        [
+            _obs(
+                segment=Segment.FIRST_QUARTER,
+                market=Market.SPREAD,
+                side=HOME,
+                line=-0.5,
+                decimal_price=1.91,
+            ),
+            *_two_sided(segment=Segment.FIRST_QUARTER, market=Market.TOTAL, p_home=0.5, line=9.5),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1Q", "spread")
+    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    assert "no bookmaker quotes both sides" in spread["reason"]
+    assert spread["observed_lines"] == [-0.5]
+    assert spread["model_mu"] == 1.0
+
+    total = _cell(result.payload, "1Q", "total")
+    assert total["decision"] == "DATA_QUALITY_BLOCK"
+    assert total["reason"] == "regression prediction is missing a finite mu/sigma"

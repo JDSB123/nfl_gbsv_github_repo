@@ -1,7 +1,11 @@
 import pandas as pd  # type: ignore[import-untyped]
 
-from gbsv_nfl.features.situation import attach_situation, haversine_miles
-from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, prior_week_out_counts
+from gbsv_nfl.features.situation import _tz_shift, attach_situation, haversine_miles
+from gbsv_nfl.providers.nflverse_injuries import (
+    InjuryReportRow,
+    prior_week_out_counts,
+    prior_week_position_out_count,
+)
 
 
 def test_haversine_sea_to_bos_is_about_2500_miles() -> None:
@@ -16,6 +20,7 @@ def test_travel_uses_prior_game_only() -> None:
                 "game_id": "g1",
                 "season": 2025,
                 "week": 1,
+                "kickoff_utc": "2025-09-07T20:00:00+00:00",
                 "home_team_id": "SEA",
                 "away_team_id": "NE",
                 "latitude": 47.6,
@@ -28,6 +33,7 @@ def test_travel_uses_prior_game_only() -> None:
                 "game_id": "g2",
                 "season": 2025,
                 "week": 2,
+                "kickoff_utc": "2025-09-14T20:00:00+00:00",
                 "home_team_id": "NE",
                 "away_team_id": "SEA",
                 "latitude": 42.3,
@@ -45,6 +51,20 @@ def test_travel_uses_prior_game_only() -> None:
     assert out.loc[0, "outdoor"] == 1
 
 
+def test_timezone_shift_uses_iana_dst_rules() -> None:
+    # Denver observes daylight time in September while Phoenix does not.
+    assert _tz_shift(
+        {"tz": "America/Phoenix"},
+        "America/Denver",
+        "2025-09-14T20:00:00+00:00",
+    ) == 1.0
+    assert _tz_shift(
+        {"tz": "Europe/Paris"},
+        "America/New_York",
+        "2025-10-12T17:00:00+00:00",
+    ) == -6.0
+
+
 def test_prior_week_injuries_ignore_current_week() -> None:
     rows = (
         InjuryReportRow(2025, 1, "SEA", "QB", "Out"),
@@ -55,3 +75,26 @@ def test_prior_week_injuries_ignore_current_week() -> None:
     assert skill == 2
     assert qb == 1
     assert prior_week_out_counts(rows, team_id="SEA", season=2025, week=1) == (None, None)
+
+
+def test_prior_week_position_out_count_uses_latest_prior_week_only() -> None:
+    rows = (
+        InjuryReportRow(2025, 1, "SEA", "WR", "Out"),
+        InjuryReportRow(2025, 1, "SEA", "WR", "Out"),
+        InjuryReportRow(2025, 2, "SEA", "WR", "Out"),
+        InjuryReportRow(2025, 2, "SEA", "RB", "Out"),
+    )
+    assert prior_week_position_out_count(
+        rows,
+        team_id="SEA",
+        season=2025,
+        week=2,
+        position="WR",
+    ) == 2
+    assert prior_week_position_out_count(
+        rows,
+        team_id="SEA",
+        season=2025,
+        week=3,
+        position="WR",
+    ) == 1

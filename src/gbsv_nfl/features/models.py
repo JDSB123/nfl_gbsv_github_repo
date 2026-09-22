@@ -16,6 +16,20 @@ class GameFeatureRow:
     div_game: bool
     roof: str | None
     surface: str | None
+    outdoor: int | None
+    roof_retractable: int | None
+    roof_closed: int | None
+    venue_is_unresolved: int | None
+    latitude: float | None
+    longitude: float | None
+    timezone: str | None
+    referee: str | None
+    home_qb_id: str | None
+    away_qb_id: str | None
+    home_qb_name: str | None
+    away_qb_name: str | None
+    home_coach: str | None
+    away_coach: str | None
 
     consensus_home_ml: float | None
     consensus_away_ml: float | None
@@ -42,9 +56,21 @@ class GameFeatureRow:
     away_skill_out_prior: int | None
     home_qb_out_prior: int | None
     away_qb_out_prior: int | None
+    home_wr_out_prior: int | None
+    away_wr_out_prior: int | None
+    home_rb_out_prior: int | None
+    away_rb_out_prior: int | None
+    home_te_out_prior: int | None
+    away_te_out_prior: int | None
+    home_key_player_out_ids_prior: tuple[str, ...] | None
+    away_key_player_out_ids_prior: tuple[str, ...] | None
 
     temp: float | None
     wind: float | None
+    weather_source: str | None
+    weather_asof_utc: str | None
+    weather_forecast_for_utc: str | None
+    weather_source_ref: str | None
 
 
 @dataclass(frozen=True, slots=True)

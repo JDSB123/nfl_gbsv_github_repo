@@ -60,14 +60,22 @@ def _load_venues() -> None:
     text = resources.read_text("gbsv_nfl.canonical", "venues_data.json")
     data = json.loads(text)
 
-    # We use a hardcoded retrieve time for the snapshot, or today's date,
-    # matching what was inserted into RawObjectStore
-    retrieved_at = datetime(2026, 8, 30, tzinfo=UTC)
+    # Rows from the greerreNFL/Stadiums snapshot share one retrieval time; rows added
+    # later (international venues) carry their own explicit source and retrieval time.
+    default_source = "https://github.com/greerreNFL/Stadiums"
+    default_retrieved_at = datetime(2026, 8, 30, tzinfo=UTC)
 
     for row in data:
         source_id = row["source_stadium_id"]
         roof_val = row["roof"]
         roof_type = RoofType(roof_val) if roof_val else None
+        source = row.get("source", default_source)
+        retrieved_raw = row.get("retrieved_at_utc")
+        retrieved_at = (
+            datetime.fromisoformat(retrieved_raw) if retrieved_raw else default_retrieved_at
+        )
+        if retrieved_at.tzinfo is None:
+            raise ValueError(f"venue {source_id} retrieved_at_utc must be timezone-aware")
 
         venue = CanonicalVenue(
             venue_id=canonical_venue_id(source_id),
@@ -79,7 +87,7 @@ def _load_venues() -> None:
             primary_team=None,
             roof=roof_type,
             surface=row["surface"],
-            source="https://github.com/greerreNFL/Stadiums",
+            source=source,
             retrieved_at_utc=retrieved_at,
             is_unresolved=False,
         )

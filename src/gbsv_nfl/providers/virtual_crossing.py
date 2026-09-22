@@ -61,7 +61,15 @@ def normalize_weather_response(
     venue_id: str,
     response_data: Any,
     source_ref: str,
+    *,
+    ingested_at_utc: datetime | None = None,
 ) -> tuple[WeatherObservation, ...]:
+    # Normalization occurs synchronously at ingestion. Older callers do not pass the
+    # fetch time, so invocation time is recorded explicitly rather than leaving the
+    # observation without availability provenance.
+    ingested_at_utc = ingested_at_utc or datetime.now(UTC)
+    if ingested_at_utc.utcoffset() is None:
+        raise ValueError("weather ingestion timestamp must be timezone-aware")
     observations = []
     for day in response_data.get("days", []):
         for hour in day.get("hours", []):
@@ -73,6 +81,7 @@ def normalize_weather_response(
                 WeatherObservation(
                     venue_id=venue_id,
                     observed_at_utc=observed_at_utc,
+                    ingested_at_utc=ingested_at_utc.astimezone(UTC),
                     temp=hour.get("temp"),
                     wind=hour.get("windspeed"),
                     precip=hour.get("precip"),

@@ -27,10 +27,14 @@ because that path spends Odds API quota (`HOSTED_CAPTURE_LIMIT=1`).
 
 Read-only hosted surface:
 
-- `GET /api/health` returns `status=ready`, `production_fetch=/fetch/nfl`, and no paid call.
+- `GET /api/health` returns `status=alive`, `serving_readiness=not_evaluated`,
+  `production_fetch=/fetch/nfl`, and no paid call.
 - `GET /api/scope` returns the 15 NFL cells and no paid call.
 - `GET /api/predictions` returns the latest board or explicit `UNAVAILABLE` with Function-key auth and no paid call.
 - `GET /api/nfl` is the anonymous dashboard-safe latest NFL board alias and no paid call.
+- `GET|POST /fetch/nfl` is the paid capture path and returns versioned `nfl-fetch-v2`
+  with strict readiness plus a nested `nfl-pick-card-v2`.
+- `GET|POST /api/nfl/fetch` is a Function-key alias for `/fetch/nfl` under the shared `/api/nfl/*` route prefix.
 
 Pipeline file: `azure-pipelines.yml`
 
@@ -57,10 +61,15 @@ azd show
 
 1. Check function app status and indexed functions.
 2. Validate authenticated endpoints:
-- `GET /api/health` returns HTTP 200, `status=ready`, `production_fetch=/fetch/nfl`.
+- `GET /api/health` returns HTTP 200, `status=alive`,
+  `serving_readiness=not_evaluated`, `production_fetch=/fetch/nfl`.
 - `GET /api/scope` returns HTTP 200 and `count=15`.
 - `GET /api/predictions` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
 - `GET /api/nfl` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
+- `GET|POST /fetch/nfl` returns HTTP 200 after a successful board refresh. Model gates are
+  represented separately: `ready=true, serving_status=READY` or
+  `ready=false, serving_status=DEGRADED_RESEARCH_ONLY` with explicit blockers and PASS-only card.
+- `GET|POST /api/nfl/fetch` returns the same contract as `/fetch/nfl`.
 3. Do not call `/fetch/nfl` unless an operator explicitly authorizes a paid capture.
 4. Confirm provider settings remain Key Vault references.
 5. Confirm no resources outside `nfl_gbsv_v1.26_az_rg` were changed.

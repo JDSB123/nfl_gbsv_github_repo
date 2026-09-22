@@ -1,14 +1,21 @@
 import statistics
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from gbsv_nfl.canonical.teams import resolve_team
+from gbsv_nfl.canonical.venues import RoofType, resolve_venue
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
 from gbsv_nfl.features.models import GameFeatureRow, TeamGameStats
 from gbsv_nfl.pricing.odds import proportional_no_vig
+from gbsv_nfl.pricing.sides import classify_quote_side
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
-from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, prior_week_out_counts
+from gbsv_nfl.providers.nflverse_injuries import (
+    InjuryReportRow,
+    prior_week_key_player_out_ids,
+    prior_week_out_counts,
+    prior_week_position_out_count,
+)
 
 
 def compute_rolling_epa(
@@ -194,11 +201,26 @@ def _get_consensus_ml(
 def _get_consensus_line(
     observations: Sequence[OddsObservation],
     market: Market,
+    *,
+    home_team_id: str,
+    away_team_id: str,
 ) -> float | None:
+    """Median full-game line.
+
+    Spreads use HOME-side quotes only, so the value is the home handicap (sportsbook
+    sign, negative when home is favoured) and home/away lines are never averaged
+    together. Totals use over/under quotes, which share a line.
+    """
     lines = []
     for obs in observations:
-        if obs.segment == Segment.FULL_GAME and obs.market == market and obs.line is not None:
-            lines.append(obs.line)
+        if obs.segment != Segment.FULL_GAME or obs.market != market or obs.line is None:
+            continue
+        side = classify_quote_side(obs, home_team_id=home_team_id, away_team_id=away_team_id)
+        if market is Market.SPREAD and side != "home":
+            continue
+        if market is Market.TOTAL and side not in {"over", "under"}:
+            continue
+        lines.append(obs.line)
 
     if not lines:
         return None
@@ -211,8 +233,14 @@ def build_game_feature_row(
     weather_observations: Sequence[WeatherObservation],
     team_stats: Sequence[TeamGameStats],
     injury_rows: Sequence[InjuryReportRow] = (),
+    *,
+    as_of_utc: datetime | None = None,
 ) -> GameFeatureRow:
     kickoff = record.game.scheduled_start_utc
+    as_of = as_of_utc or kickoff
+    if as_of.utcoffset() is None:
+        raise ValueError("feature as_of_utc must be timezone-aware")
+    as_of = min(as_of.astimezone(UTC), kickoff)
     if record.game.week is None:
         raise ValueError("week must be populated to build features")
 
@@ -220,7 +248,9 @@ def build_game_feature_row(
     valid_odds = [
         o
         for o in observations
-        if o.game_id == record.game.game_id and o.provider_timestamp_utc < kickoff
+        if o.game_id == record.game.game_id
+        and o.provider_timestamp_utc <= as_of
+        and o.provider_timestamp_utc < kickoff
     ]
 
     consensus_home_ml, consensus_away_ml = _get_consensus_ml(
@@ -229,18 +259,61 @@ def build_game_feature_row(
         record.game.away_team_id,
     )
 
-    consensus_spread = _get_consensus_line(valid_odds, Market.SPREAD)
-    consensus_total = _get_consensus_line(valid_odds, Market.TOTAL)
+    consensus_spread = _get_consensus_line(
+        valid_odds,
+        Market.SPREAD,
+        home_team_id=record.game.home_team_id,
+        away_team_id=record.game.away_team_id,
+    )
+    consensus_total = _get_consensus_line(
+        valid_odds,
+        Market.TOTAL,
+        home_team_id=record.game.home_team_id,
+        away_team_id=record.game.away_team_id,
+    )
 
     valid_weather = [
         w
         for w in weather_observations
-        if w.venue_id == record.venue_observation.venue_id and w.observed_at_utc < kickoff
+        if w.venue_id == record.venue_observation.venue_id
+        and w.ingested_at_utc <= as_of
     ]
-    # Get the latest weather observation before kickoff
-    valid_weather.sort(key=lambda w: w.observed_at_utc, reverse=True)
-    temp = valid_weather[0].temp if valid_weather else None
-    wind = valid_weather[0].wind if valid_weather else None
+    # Choose the forecast hour closest to kickoff from the latest provider ingestion that
+    # was already available at `as_of`. Schedule weather is intentionally not used because
+    # nflverse does not provide an availability timestamp for those fields.
+    valid_weather.sort(
+        key=lambda w: (
+            w.ingested_at_utc,
+            -abs((w.observed_at_utc - kickoff).total_seconds()),
+        ),
+        reverse=True,
+    )
+    if valid_weather:
+        temp = valid_weather[0].temp
+        wind = valid_weather[0].wind
+        weather_source: str | None = "virtual_crossing_forecast"
+        weather_asof_utc: str | None = valid_weather[0].ingested_at_utc.isoformat()
+        weather_forecast_for_utc: str | None = valid_weather[0].observed_at_utc.isoformat()
+        weather_source_ref: str | None = valid_weather[0].source_ref
+    else:
+        temp = None
+        wind = None
+        weather_source = None
+        weather_asof_utc = None
+        weather_forecast_for_utc = None
+        weather_source_ref = None
+
+    venue = resolve_venue(record.venue_observation.source_venue_id)
+    roof = record.venue_observation.roof
+    roof_value = roof.value if roof is not None else None
+    outdoor = int(roof in {RoofType.OUTDOORS, RoofType.OPEN}) if roof is not None else None
+    roof_retractable = (
+        int(venue.roof is RoofType.RETRACTABLE or roof is RoofType.RETRACTABLE)
+        if venue.roof is not None or roof is not None
+        else None
+    )
+    roof_closed = int(roof in {RoofType.CLOSED, RoofType.DOME}) if roof is not None else None
+
     home_skill_out, home_qb_out = prior_week_out_counts(
         tuple(injury_rows),
         team_id=record.game.home_team_id,
@@ -248,6 +321,60 @@ def build_game_feature_row(
         week=record.game.week,
     )
     away_skill_out, away_qb_out = prior_week_out_counts(
+        tuple(injury_rows),
+        team_id=record.game.away_team_id,
+        season=record.game.season,
+        week=record.game.week,
+    )
+    home_wr_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.home_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="WR",
+    )
+    away_wr_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.away_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="WR",
+    )
+    home_rb_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.home_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="RB",
+    )
+    away_rb_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.away_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="RB",
+    )
+    home_te_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.home_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="TE",
+    )
+    away_te_out = prior_week_position_out_count(
+        tuple(injury_rows),
+        team_id=record.game.away_team_id,
+        season=record.game.season,
+        week=record.game.week,
+        position="TE",
+    )
+    home_key_player_out_ids = prior_week_key_player_out_ids(
+        tuple(injury_rows),
+        team_id=record.game.home_team_id,
+        season=record.game.season,
+        week=record.game.week,
+    )
+    away_key_player_out_ids = prior_week_key_player_out_ids(
         tuple(injury_rows),
         team_id=record.game.away_team_id,
         season=record.game.season,
@@ -265,8 +392,22 @@ def build_game_feature_row(
         rest_diff=record.home_rest - record.away_rest,
         short_week=record.home_rest < 6 or record.away_rest < 6,
         div_game=record.div_game,
-        roof=str(record.venue_observation.roof) if record.venue_observation.roof else None,
+        roof=roof_value,
         surface=record.surface,
+        outdoor=outdoor,
+        roof_retractable=roof_retractable,
+        roof_closed=roof_closed,
+        venue_is_unresolved=int(venue.is_unresolved),
+        latitude=venue.latitude,
+        longitude=venue.longitude,
+        timezone=venue.timezone,
+        referee=record.referee,
+        home_qb_id=record.home_qb_id,
+        away_qb_id=record.away_qb_id,
+        home_qb_name=record.home_qb_name,
+        away_qb_name=record.away_qb_name,
+        home_coach=record.home_coach,
+        away_coach=record.away_coach,
         consensus_home_ml=consensus_home_ml,
         consensus_away_ml=consensus_away_ml,
         consensus_spread=consensus_spread,
@@ -325,6 +466,18 @@ def build_game_feature_row(
         away_skill_out_prior=away_skill_out,
         home_qb_out_prior=home_qb_out,
         away_qb_out_prior=away_qb_out,
+        home_wr_out_prior=home_wr_out,
+        away_wr_out_prior=away_wr_out,
+        home_rb_out_prior=home_rb_out,
+        away_rb_out_prior=away_rb_out,
+        home_te_out_prior=home_te_out,
+        away_te_out_prior=away_te_out,
+        home_key_player_out_ids_prior=home_key_player_out_ids,
+        away_key_player_out_ids_prior=away_key_player_out_ids,
         temp=temp,
         wind=wind,
+        weather_source=weather_source,
+        weather_asof_utc=weather_asof_utc,
+        weather_forecast_for_utc=weather_forecast_for_utc,
+        weather_source_ref=weather_source_ref,
     )

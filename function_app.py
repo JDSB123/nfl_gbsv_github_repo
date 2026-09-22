@@ -22,10 +22,18 @@ from gbsv_nfl.domain.models import (
     complete_market_states,
 )
 from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS, build_today_pick_card
-from gbsv_nfl.evaluation.readiness import ReadinessThresholds, evaluate_readiness
+from gbsv_nfl.evaluation.readiness_strict import (
+    DEFAULT_REQUIRED_1H_TARGETS,
+    DEFAULT_REQUIRED_1Q_TARGETS,
+    DEFAULT_REQUIRED_FG_TARGETS,
+    ReadinessThresholds,
+    evaluate_readiness,
+    parse_required_targets_csv,
+)
 from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import (
+    blob_persistence_configured,
     hydrate_data_dir,
     hydrate_latest_board,
     open_container,
@@ -53,6 +61,11 @@ def _json_response(payload: dict[str, Any], status_code: int = 200) -> func.Http
     )
 
 
+def _staking_policy(settings: Settings) -> str:
+    del settings
+    return "PASS"
+
+
 @app.route(route="api/health", methods=["GET"])
 def health(req: func.HttpRequest) -> func.HttpResponse:
     """Return a secret-safe readiness response without probing paid providers."""
@@ -69,7 +82,8 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
     logger.info("Health request completed; expected_cells=%d", EXPECTED_CELLS_PER_GAME)
     return _json_response(
         {
-            "status": "ready",
+            "status": "alive",
+            "serving_readiness": "not_evaluated",
             "service": "gbsv-nfl",
             "environment": settings.gbsv_nfl_env,
             "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
@@ -105,15 +119,26 @@ def nfl_api(req: func.HttpRequest) -> func.HttpResponse:
 
 def _prediction_board_response() -> func.HttpResponse:
     settings = Settings()
+    staking_policy = _staking_policy(settings)
     try:
-        hydrate_latest_board(settings.gbsv_nfl_data_dir)
+        hydrated = hydrate_latest_board(settings.gbsv_nfl_data_dir)
+        if blob_persistence_configured() and not hydrated:
+            return _json_response(
+                {
+                    "status": "UNAVAILABLE",
+                    "staking_policy": staking_policy,
+                    "production_fetch": "/fetch/nfl",
+                    "reason": "configured board blob was not found",
+                },
+                status_code=503,
+            )
         board = load_latest_board(settings.gbsv_nfl_data_dir)
     except Exception:
         logger.exception("Hosted prediction board hydration failed")
         return _json_response(
             {
                 "status": "UNAVAILABLE",
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
                 "reason": "latest board hydration failed",
             },
@@ -124,7 +149,7 @@ def _prediction_board_response() -> func.HttpResponse:
         return _json_response(
             {
                 "status": "UNAVAILABLE",
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
                 "reason": "latest board artifact not found",
             }
@@ -137,12 +162,24 @@ def _prediction_board_response() -> func.HttpResponse:
 @app.route(route="fetch/nfl", methods=["GET", "POST"])
 def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     """Operator-authorized paid capture path for NFL board refreshes."""
+    return _fetch_nfl_response(req)
+
+
+@app.route(route="api/nfl/fetch", methods=["GET", "POST"])
+def api_nfl_fetch(req: func.HttpRequest) -> func.HttpResponse:
+    """Function-key alias for fetch on the shared /api/nfl route prefix."""
+    return _fetch_nfl_response(req)
+
+
+def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
+    """Refresh the board and return capture plus pick-card payload."""
     settings = Settings()
+    staking_policy = _staking_policy(settings)
     if not _is_configured(settings.the_odds_api_key):
         return _json_response(
             {
                 "ready": False,
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
                 "blockers": ["THE_ODDS_API_KEY is not configured"],
             },
@@ -152,34 +189,116 @@ def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     try:
         season = _season_from_request(req)
         capture_limit = _int_param(req, "capture_limit", settings.hosted_capture_limit)
+        lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
         return _json_response({"error": str(error)}, status_code=400)
 
+    hydration_error = _hydrate_cloud_data(settings)
+    if hydration_error is not None:
+        return _json_response(
+            {
+                "ready": False,
+                "board_refresh_ready": False,
+                "staking_policy": staking_policy,
+                "production_fetch": "/fetch/nfl",
+                "blockers": [hydration_error],
+            },
+            status_code=503,
+        )
+
     try:
-        result = run_prediction_board(settings, season, capture_limit=capture_limit)
+        result = run_prediction_board(
+            settings,
+            season,
+            capture_limit=capture_limit,
+            unlock_staking=settings.gbsv_nfl_unlock_staking,
+        )
         persisted_blob_count = persist_data_dir(settings.gbsv_nfl_data_dir)
     except Exception as error:
         logger.exception("Paid NFL fetch failed")
         return _json_response(
             {
                 "ready": False,
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
                 "blockers": [f"paid NFL fetch failed: {type(error).__name__}"],
             },
             status_code=503,
         )
 
-    return _json_response(
-        {
-            "ready": True,
-            "staking_policy": "PASS",
-            "production_fetch": "/fetch/nfl",
-            "capture_limit": capture_limit,
-            "persisted_blob_count": persisted_blob_count,
-            **asdict(result),
-        }
+    readiness = evaluate_readiness(
+        settings.gbsv_nfl_data_dir,
+        thresholds=_hosted_readiness_thresholds(settings),
     )
+    pick_card: dict[str, Any]
+    try:
+        pick_card = {
+            "ready": readiness.ready,
+            "serving_status": "READY" if readiness.ready else "DEGRADED_RESEARCH_ONLY",
+            "blockers": list(readiness.blockers),
+            **build_today_pick_card(
+                settings.gbsv_nfl_data_dir,
+                season=season,
+                lookahead_hours=lookahead_hours,
+                unlock_staking=settings.gbsv_nfl_unlock_staking,
+            ).payload,
+        }
+    except Exception as error:
+        logger.exception("Fetch succeeded but pick-card generation failed")
+        pick_card = {
+            "ready": False,
+            "serving_status": "UNAVAILABLE",
+            "staking_policy": staking_policy,
+            "official_bet_count": 0,
+            "official_bets": [],
+            "tracking_lean_count": 0,
+            "tracking_leans": [],
+            "pick_count": 0,
+            "picks": [],
+            "blockers": [f"pick-card generation failed: {type(error).__name__}"],
+        }
+
+    pick_card_ready = bool(pick_card.get("ready"))
+    official_bets = (
+        pick_card.get("official_bets")
+        if isinstance(pick_card.get("official_bets"), list)
+        else []
+    )
+    tracking_leans = (
+        pick_card.get("tracking_leans")
+        if isinstance(pick_card.get("tracking_leans"), list)
+        else []
+    )
+    picks = pick_card.get("picks") if isinstance(pick_card.get("picks"), list) else []
+
+    response_payload = {
+        "schema_version": "nfl-fetch-v2",
+        "ready": pick_card_ready,
+        "serving_status": "READY" if pick_card_ready else "DEGRADED_RESEARCH_ONLY",
+        "research_card_available": pick_card.get("serving_status") != "UNAVAILABLE",
+        "board_refresh_ready": True,
+        "readiness": {
+            "ready": readiness.ready,
+            "generated_at_utc": readiness.generated_at_utc,
+            "blockers": list(readiness.blockers),
+            "evidence": readiness.evidence,
+        },
+        "staking_policy": staking_policy,
+        "production_fetch": "/fetch/nfl",
+        "capture_limit": capture_limit,
+        "lookahead_hours": lookahead_hours,
+        "persisted_blob_count": persisted_blob_count,
+        "pick_card_ready": pick_card_ready,
+        "official_bet_count": int(pick_card.get("official_bet_count") or 0),
+        "official_bets": official_bets,
+        "tracking_lean_count": int(pick_card.get("tracking_lean_count") or 0),
+        "tracking_leans": tracking_leans,
+        "pick_count": int(pick_card.get("pick_count") or 0),
+        "picks": picks,
+        "pick_card": pick_card,
+        **asdict(result),
+    }
+    return _json_response(response_payload)
 
 
 @app.route(route="predict", methods=["GET"])
@@ -190,7 +309,23 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     if not game_id:
         return _json_response({"error": "game_id query parameter is required"}, status_code=400)
 
-    _hydrate_cloud_data(settings)
+    hydration_error = _hydrate_cloud_data(settings)
+    if hydration_error is not None:
+        states = complete_market_states(
+            game_id=game_id,
+            observed={},
+            unavailable_reason="cloud data hydration failed",
+            provenance=(hydration_error,),
+        )
+        return _json_response(
+            {
+                "game_id": game_id,
+                "ready": False,
+                "blockers": [hydration_error],
+                "market_states": [_serialize_market_state(state) for state in states],
+            },
+            status_code=503,
+        )
     readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
     if not readiness.ready:
         states = complete_market_states(
@@ -214,8 +349,22 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
             status_code=503,
         )
 
-    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
-        readiness.quote_date_utc
+    serving_window = readiness.evidence.get("serving_window")
+    if not isinstance(serving_window, dict):
+        return _json_response(
+            {"game_id": game_id, "ready": False, "blockers": ["serving window missing"]},
+            status_code=503,
+        )
+    start_raw = serving_window.get("start_utc")
+    end_raw = serving_window.get("end_utc")
+    if not isinstance(start_raw, str) or not isinstance(end_raw, str):
+        return _json_response(
+            {"game_id": game_id, "ready": False, "blockers": ["serving window invalid"]},
+            status_code=503,
+        )
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).between_utc(
+        datetime.fromisoformat(start_raw),
+        datetime.fromisoformat(end_raw),
     )
     observed_by_cell: dict[tuple[Any, Any], MarketState] = {}
     for observation in observations:
@@ -244,8 +393,8 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
     states = complete_market_states(
         game_id=game_id,
         observed=observed_by_cell,
-        unavailable_reason="no direct quote observed for this cell on quote date",
-        provenance=(f"quote_date_utc={readiness.quote_date_utc}",),
+        unavailable_reason="no direct quote observed for this cell in serving window",
+        provenance=(f"serving_window={start_raw}/{end_raw}",),
     )
     return _json_response(
         {
@@ -265,51 +414,106 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="picks/today", methods=["GET"])
 def picks_today(req: func.HttpRequest) -> func.HttpResponse:
     """Return today's research pick card; official staking remains PASS."""
+    return _picks_response(req, dashboard_safe=False)
+
+
+@app.route(route="api/nfl/picks", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def nfl_picks(req: func.HttpRequest) -> func.HttpResponse:
+    """Dashboard-safe picks alias that always returns a machine-readable payload."""
+    return _picks_response(req, dashboard_safe=True)
+
+
+def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     settings = Settings()
+    staking_policy = _staking_policy(settings)
     try:
         season = _season_from_request(req)
         lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
         return _json_response({"error": str(error)}, status_code=400)
-    _hydrate_cloud_data(settings)
-    readiness = evaluate_readiness(
-        settings.gbsv_nfl_data_dir,
-        thresholds=ReadinessThresholds(
-            min_games_covered_today=settings.hosted_picks_min_games_covered,
-            min_full_15_groups_today=settings.hosted_picks_min_full_15_groups,
-            max_observation_age_hours=settings.hosted_picks_max_observation_age_hours,
-        ),
-    )
-    if not readiness.ready:
+    hydration_error = _hydrate_cloud_data(settings)
+    if hydration_error is not None:
+        status_code = 200 if dashboard_safe else 503
         return _json_response(
             {
                 "ready": False,
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
+                "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
+                "blockers": [hydration_error],
+            },
+            status_code=status_code,
+        )
+    readiness = evaluate_readiness(
+        settings.gbsv_nfl_data_dir,
+        thresholds=_hosted_readiness_thresholds(settings),
+    )
+    if not readiness.ready:
+        if dashboard_safe:
+            try:
+                card = build_today_pick_card(
+                    settings.gbsv_nfl_data_dir,
+                    season=season,
+                    lookahead_hours=lookahead_hours,
+                    unlock_staking=False,
+                ).payload
+            except Exception as error:
+                logger.exception("Degraded dashboard pick-card generation failed")
+                return _json_response(
+                    {
+                        "ready": False,
+                        "serving_status": "UNAVAILABLE",
+                        "staking_policy": staking_policy,
+                        "official_bet_count": 0,
+                        "pick_count": 0,
+                        "picks": [],
+                        "blockers": [
+                            *readiness.blockers,
+                            f"pick-card generation failed: {type(error).__name__}",
+                        ],
+                    }
+                )
+            return _json_response(
+                {
+                    "ready": False,
+                    "serving_status": "DEGRADED_RESEARCH_ONLY",
+                    "blockers": list(readiness.blockers),
+                    **card,
+                }
+            )
+        status_code = 200 if dashboard_safe else 503
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": staking_policy,
                 "official_bet_count": 0,
                 "pick_count": 0,
                 "picks": [],
                 "blockers": list(readiness.blockers),
             },
-            status_code=503,
+            status_code=status_code,
         )
     try:
         card = build_today_pick_card(
             settings.gbsv_nfl_data_dir,
             season=season,
             lookahead_hours=lookahead_hours,
+            unlock_staking=settings.gbsv_nfl_unlock_staking,
         ).payload
     except Exception as error:
         logger.exception("Pick-card generation failed")
+        status_code = 200 if dashboard_safe else 503
         return _json_response(
             {
                 "ready": False,
-                "staking_policy": "PASS",
+                "staking_policy": staking_policy,
                 "official_bet_count": 0,
                 "pick_count": 0,
                 "picks": [],
                 "blockers": [f"pick-card generation failed: {type(error).__name__}"],
             },
-            status_code=503,
+            status_code=status_code,
         )
     return _json_response({"ready": True, **card})
 
@@ -350,14 +554,42 @@ def _serialize_market_state(state: MarketState) -> dict[str, Any]:
     }
 
 
-def _hydrate_cloud_data(settings: Settings) -> None:
+def _hosted_readiness_thresholds(settings: Settings) -> ReadinessThresholds:
+    return ReadinessThresholds(
+        min_games_covered_today=settings.hosted_picks_min_games_covered,
+        min_full_15_groups_today=settings.hosted_picks_min_full_15_groups,
+        max_observation_age_hours=settings.hosted_picks_max_observation_age_hours,
+        max_prediction_age_hours=settings.hosted_picks_max_prediction_age_hours,
+        min_rows_per_required_target=settings.hosted_picks_min_rows_per_required_target,
+        min_distinct_games_per_required_target=(
+            settings.hosted_picks_min_distinct_games_per_required_target
+        ),
+        required_fg_targets=parse_required_targets_csv(
+            settings.hosted_picks_required_fg_targets,
+            default=DEFAULT_REQUIRED_FG_TARGETS,
+        ),
+        required_1h_targets=parse_required_targets_csv(
+            settings.hosted_picks_required_1h_targets,
+            default=DEFAULT_REQUIRED_1H_TARGETS,
+        ),
+        required_1q_targets=parse_required_targets_csv(
+            settings.hosted_picks_required_1q_targets,
+            default=DEFAULT_REQUIRED_1Q_TARGETS,
+        ),
+    )
+
+
+def _hydrate_cloud_data(settings: Settings) -> str | None:
     try:
         hydrated = hydrate_data_dir(settings.gbsv_nfl_data_dir)
-    except Exception:
-        logger.exception("Cloud data hydration failed; predict will evaluate fail-closed")
-        return
+    except Exception as error:
+        logger.exception("Cloud data hydration failed")
+        return f"cloud data hydration failed: {type(error).__name__}"
+    if blob_persistence_configured() and hydrated == 0:
+        return "cloud data hydration returned no artifacts"
     if hydrated:
         logger.info("Hydrated %d blob-backed data files", hydrated)
+    return None
 
 
 def _season_from_request(req: func.HttpRequest) -> int:

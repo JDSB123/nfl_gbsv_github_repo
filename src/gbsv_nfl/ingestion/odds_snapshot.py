@@ -42,6 +42,7 @@ class OddsSnapshotBatchIngestion:
     duplicate_count: int
     provider_quote_dates: tuple[date, ...]
     quota_header_names: tuple[str, ...]
+    market_request_attempts: tuple[dict[str, Any], ...] = ()
 
 
 def capture_next_odds_snapshot(
@@ -110,14 +111,25 @@ def capture_upcoming_odds_snapshots(
     requested_market_keys: tuple[str, ...] | None = None
     sport_odds_response = None
     last_market_error: Exception | None = None
-    for market_keys in _sport_market_key_fallbacks():
+    market_request_attempts: list[dict[str, Any]] = []
+    for market_keys in _sport_market_key_negotiation_candidates():
         try:
             sport_odds_response = adapter.fetch_sport_odds(market_keys)
             requested_market_keys = market_keys
+            market_request_attempts.append(
+                {"market_keys": list(market_keys), "status": "accepted"}
+            )
             break
         except httpx.HTTPStatusError as error:
             if error.response.status_code != 422:
                 raise
+            market_request_attempts.append(
+                {
+                    "market_keys": list(market_keys),
+                    "status": "rejected",
+                    "status_code": 422,
+                }
+            )
             last_market_error = error
 
     if sport_odds_response is None or requested_market_keys is None:
@@ -145,7 +157,7 @@ def capture_upcoming_odds_snapshots(
     quota_header_names = {name for name in events_response.quota}
     quota_header_names.update(sport_odds_response.quota)
     detail_budget = detail_event_limit
-    fallback_to_event_details = requested_market_keys == DOCUMENTED_MARKET_KEYS["FG"][:3]
+    needs_event_detail_completion = requested_market_keys == DOCUMENTED_MARKET_KEYS["FG"][:3]
 
     for _, event_payload, record in selected_events:
         provider_event_id = _required_string(event_payload, "id")
@@ -162,7 +174,7 @@ def capture_upcoming_odds_snapshots(
                 )
             )
 
-        if fallback_to_event_details and detail_budget > 0:
+        if needs_event_detail_completion and detail_budget > 0:
             market_discovery = adapter.list_event_markets(provider_event_id)
             detail_keys = _documented_returned_market_keys(market_discovery.data)
             quota_header_names.update(market_discovery.quota)
@@ -202,11 +214,12 @@ def capture_upcoming_odds_snapshots(
         duplicate_count=total_duplicates,
         provider_quote_dates=tuple(sorted(quote_dates)),
         quota_header_names=tuple(sorted(quota_header_names)),
+        market_request_attempts=tuple(market_request_attempts),
     )
 
 
-def _sport_market_key_fallbacks() -> tuple[tuple[str, ...], ...]:
-    """Try the broadest request first, then progressively narrower key sets."""
+def _sport_market_key_negotiation_candidates() -> tuple[tuple[str, ...], ...]:
+    """Declared broad-to-narrow requests; every attempt is retained in the result."""
     without_fg_team_totals = tuple(
         key for key in DOCUMENTED_REQUEST_MARKET_KEYS if key != "team_totals"
     )

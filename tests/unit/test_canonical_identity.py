@@ -3,6 +3,11 @@ from datetime import UTC, datetime
 import pytest
 
 from gbsv_nfl.canonical.events import canonical_game_id, canonical_scheduled_game_id
+from gbsv_nfl.canonical.identities import (
+    canonical_named_identity,
+    canonical_optional_text_token,
+    canonical_text_token,
+)
 from gbsv_nfl.canonical.teams import NFL_TEAMS, resolve_team
 
 
@@ -58,3 +63,15 @@ def test_scheduled_game_identity_survives_reschedule() -> None:
         away_team="Dallas Cowboys",
     )
     assert first == after_kickoff_change
+
+
+def test_canonical_text_token_collapses_formatting_noise() -> None:
+    assert canonical_text_token(" Clete   Blakeman ") == "clete blakeman"
+    assert canonical_text_token("CLETE-BLAKEMAN") == "clete blakeman"
+    assert canonical_optional_text_token("   ") is None
+
+
+def test_canonical_named_identity_is_deterministic() -> None:
+    first = canonical_named_identity("referee", "Clete Blakeman")
+    second = canonical_named_identity("referee", " clete-blakeman ")
+    assert first == second

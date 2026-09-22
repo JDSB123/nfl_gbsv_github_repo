@@ -6,17 +6,34 @@ import azure.functions as func
 import pytest
 
 from function_app import (
+    api_nfl_fetch,
     fetch_nfl,
     health,
     nfl_api,
+    nfl_picks,
     picks_today,
     predict,
     predictions,
     scope,
     upload_data_artifact,
 )
-from gbsv_nfl.evaluation.readiness import ReadinessReport
+from gbsv_nfl.evaluation.readiness_strict import ReadinessReport
 from gbsv_nfl.pipeline.board import BoardRunResult
+
+
+def _ready_report() -> ReadinessReport:
+    return ReadinessReport(
+        ready=True,
+        generated_at_utc="2026-09-09T12:00:00+00:00",
+        quote_date_utc="2026-09-09",
+        blockers=(),
+        evidence={
+            "serving_window": {
+                "start_utc": "2026-09-09T04:00:00+00:00",
+                "end_utc": "2026-09-09T12:00:00+00:00",
+            }
+        },
+    )
 
 
 def _request(route: str) -> func.HttpRequest:
@@ -37,7 +54,8 @@ def test_health_is_secret_safe_and_reports_invariant(
     body = json.loads(response.get_body())
     assert response.status_code == 200
     assert body == {
-        "status": "ready",
+        "status": "alive",
+        "serving_readiness": "not_evaluated",
         "service": "gbsv-nfl",
         "environment": "dev",
         "expected_cells_per_game": 15,
@@ -158,14 +176,19 @@ def test_fetch_nfl_requires_odds_key(
     assert body["blockers"] == ["THE_ODDS_API_KEY is not configured"]
 
 
+@patch("function_app.build_today_pick_card")
 @patch("function_app.persist_data_dir")
 @patch("function_app.run_prediction_board")
+@patch("function_app.evaluate_readiness")
 def test_fetch_nfl_runs_paid_capture_when_configured(
+    mock_readiness: MagicMock,
     mock_board: MagicMock,
     mock_persist: MagicMock,
+    mock_pick_card: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    mock_readiness.return_value = _ready_report()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
     mock_board.return_value = BoardRunResult(
@@ -182,6 +205,16 @@ def test_fetch_nfl_runs_paid_capture_when_configured(
         board_sha256="b" * 64,
     )
     mock_persist.return_value = 3
+    mock_pick_card.return_value.payload = {
+        "ready": True,
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "official_bets": [],
+        "tracking_lean_count": 0,
+        "tracking_leans": [],
+        "pick_count": 0,
+        "picks": [],
+    }
 
     request = func.HttpRequest(
         method="POST",
@@ -193,16 +226,153 @@ def test_fetch_nfl_runs_paid_capture_when_configured(
     body = json.loads(response.get_body())
 
     assert response.status_code == 200
+    assert body["schema_version"] == "nfl-fetch-v2"
     assert body["ready"] is True
+    assert body["board_refresh_ready"] is True
+    assert body["serving_status"] == "READY"
     assert body["staking_policy"] == "PASS"
     assert body["production_fetch"] == "/fetch/nfl"
     assert body["capture_limit"] == 1
+    assert body["lookahead_hours"] == 120
     assert body["persisted_blob_count"] == 3
     assert body["capture"] == {"observed_count": 15}
+    assert body["pick_card"]["ready"] is True
+    assert body["pick_card_ready"] is True
+    assert body["official_bet_count"] == 0
+    assert body["official_bets"] == []
+    assert body["tracking_lean_count"] == 0
+    assert body["tracking_leans"] == []
+    assert body["pick_card"]["pick_count"] == 0
+    assert body["pick_count"] == 0
+    assert body["picks"] == []
     mock_board.assert_called_once()
     assert mock_board.call_args.args[1] == 2026
     assert mock_board.call_args.kwargs["capture_limit"] == 1
+    mock_pick_card.assert_called_once()
     mock_persist.assert_called_once()
+
+
+@patch("function_app.build_today_pick_card")
+@patch("function_app.persist_data_dir")
+@patch("function_app.run_prediction_board")
+@patch("function_app.evaluate_readiness")
+def test_fetch_nfl_uses_unlock_staking_when_configured(
+    mock_readiness: MagicMock,
+    mock_board: MagicMock,
+    mock_persist: MagicMock,
+    mock_pick_card: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    mock_readiness.return_value = _ready_report()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
+    monkeypatch.setenv("GBSV_NFL_UNLOCK_STAKING", "true")
+    mock_board.return_value = BoardRunResult(
+        run_id="20260910T120000Z",
+        model_version="test-model",
+        season=2026,
+        game_count=1,
+        cell_count=15,
+        quoted_cell_games=1,
+        full_15_union_count=1,
+        full_15_book_game_count=1,
+        capture={"observed_count": 15},
+        output_dir="data/predictions/model=test/run=20260910T120000Z",
+        board_sha256="b" * 64,
+    )
+    mock_persist.return_value = 3
+    mock_pick_card.return_value.payload = {
+        "ready": True,
+        "staking_policy": "PASS",
+        "staking_override_requested": True,
+        "staking_override_status": "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE",
+        "official_bet_count": 0,
+        "official_bets": [],
+        "tracking_lean_count": 1,
+        "tracking_leans": [{"decision": "LEAN"}],
+        "pick_count": 1,
+        "picks": [{"decision": "LEAN"}],
+    }
+
+    request = func.HttpRequest(
+        method="POST",
+        url="https://localhost/fetch/nfl?season=2026&capture_limit=1",
+        params={"season": "2026", "capture_limit": "1"},
+        body=b"",
+    )
+    response = fetch_nfl(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["staking_policy"] == "PASS"
+    assert body["pick_card"]["staking_policy"] == "PASS"
+    assert body["pick_card_ready"] is True
+    assert body["official_bet_count"] == 0
+    assert body["official_bets"] == []
+    assert body["pick_card"]["pick_count"] == 1
+    assert body["pick_count"] == 1
+    assert body["picks"] == [{"decision": "LEAN"}]
+    assert mock_board.call_args.kwargs["unlock_staking"] is True
+    assert mock_pick_card.call_args.kwargs["unlock_staking"] is True
+    mock_persist.assert_called_once()
+
+
+@patch("function_app.build_today_pick_card")
+@patch("function_app.persist_data_dir")
+@patch("function_app.run_prediction_board")
+@patch("function_app.evaluate_readiness")
+def test_api_nfl_fetch_alias_returns_same_contract(
+    mock_readiness: MagicMock,
+    mock_board: MagicMock,
+    mock_persist: MagicMock,
+    mock_pick_card: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    mock_readiness.return_value = _ready_report()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
+    mock_board.return_value = BoardRunResult(
+        run_id="20260910T120000Z",
+        model_version="test-model",
+        season=2026,
+        game_count=1,
+        cell_count=15,
+        quoted_cell_games=1,
+        full_15_union_count=1,
+        full_15_book_game_count=1,
+        capture={"observed_count": 15},
+        output_dir="data/predictions/model=test/run=20260910T120000Z",
+        board_sha256="b" * 64,
+    )
+    mock_persist.return_value = 3
+    mock_pick_card.return_value.payload = {
+        "ready": True,
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "official_bets": [],
+        "tracking_lean_count": 0,
+        "tracking_leans": [],
+        "pick_count": 0,
+        "picks": [],
+    }
+
+    request = func.HttpRequest(
+        method="POST",
+        url="https://localhost/api/nfl/fetch?season=2026&capture_limit=1",
+        params={"season": "2026", "capture_limit": "1"},
+        body=b"",
+    )
+    response = api_nfl_fetch(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["production_fetch"] == "/fetch/nfl"
+    assert body["pick_card"]["ready"] is True
+    assert body["pick_card_ready"] is True
+    assert body["pick_count"] == 0
 
 
 def test_predict_requires_game_id_query_param() -> None:
@@ -245,13 +415,7 @@ def test_predict_ready_path_returns_market_states(
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    mock_readiness.return_value = ReadinessReport(
-        ready=True,
-        generated_at_utc="2026-09-09T12:00:00+00:00",
-        quote_date_utc="2026-09-09",
-        blockers=(),
-        evidence={},
-    )
+    mock_readiness.return_value = _ready_report()
 
     request = func.HttpRequest(
         method="GET",
@@ -349,6 +513,48 @@ def test_picks_today_returns_fail_closed_when_readiness_fails() -> None:
     assert body["blockers"] == ["test blocker"]
 
 
+def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None:
+    with (
+        patch("function_app.evaluate_readiness") as mock_readiness,
+        patch("function_app.build_today_pick_card") as mock_card,
+    ):
+        mock_readiness.return_value = ReadinessReport(
+            ready=False,
+            generated_at_utc="2026-09-09T12:00:00+00:00",
+            quote_date_utc="2026-09-09",
+            blockers=("test blocker",),
+            evidence={},
+        )
+        mock_card.return_value.payload = {
+            "schema_version": "nfl-pick-card-v2",
+            "staking_policy": "PASS",
+            "official_bet_count": 0,
+            "official_bets": [],
+            "tracking_lean_count": 1,
+            "tracking_leans": [{"decision": "LEAN"}],
+            "pick_count": 1,
+            "picks": [{"decision": "LEAN"}],
+            "games": [{"decision": "DATA_QUALITY_BLOCK"}],
+        }
+        request = func.HttpRequest(
+            method="GET",
+            url="https://localhost/api/nfl/picks?season=2026",
+            params={"season": "2026"},
+            body=b"",
+        )
+
+        response = nfl_picks(request)
+        body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is False
+    assert body["serving_status"] == "DEGRADED_RESEARCH_ONLY"
+    assert body["staking_policy"] == "PASS"
+    assert body["pick_count"] == 1
+    assert body["picks"] == [{"decision": "LEAN"}]
+    assert body["blockers"] == ["test blocker"]
+
+
 @patch("function_app.build_today_pick_card")
 @patch("function_app.evaluate_readiness")
 @patch("function_app.hydrate_data_dir")
@@ -390,3 +596,90 @@ def test_picks_today_returns_research_card(
     assert body["picks"] == []
     mock_hydrate.assert_called_once()
     mock_card.assert_called_once()
+
+
+@patch("function_app.build_today_pick_card")
+@patch("function_app.evaluate_readiness")
+@patch("function_app.hydrate_data_dir")
+def test_nfl_picks_returns_dashboard_safe_research_card(
+    mock_hydrate: MagicMock,
+    mock_readiness: MagicMock,
+    mock_card: MagicMock,
+) -> None:
+    mock_readiness.return_value = ReadinessReport(
+        ready=True,
+        generated_at_utc="2026-09-09T12:00:00+00:00",
+        quote_date_utc="2026-09-09",
+        blockers=(),
+        evidence={},
+    )
+    mock_card.return_value.payload = {
+        "staking_policy": "PASS",
+        "official_bet_count": 0,
+        "pick_count": 0,
+        "picks": [],
+        "tracking_leans": [],
+        "games": [],
+    }
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/api/nfl/picks?season=2026&lookahead_hours=24",
+        params={"season": "2026", "lookahead_hours": "24"},
+        body=b"",
+    )
+
+    response = nfl_picks(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["staking_policy"] == "PASS"
+    assert body["pick_count"] == 0
+    assert body["picks"] == []
+    mock_hydrate.assert_called_once()
+    mock_card.assert_called_once()
+
+
+@patch("function_app.build_today_pick_card")
+@patch("function_app.evaluate_readiness")
+@patch("function_app.hydrate_data_dir")
+def test_picks_today_unlock_staking_propagates_to_builder(
+    mock_hydrate: MagicMock,
+    mock_readiness: MagicMock,
+    mock_card: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GBSV_NFL_UNLOCK_STAKING", "true")
+    mock_readiness.return_value = ReadinessReport(
+        ready=True,
+        generated_at_utc="2026-09-09T12:00:00+00:00",
+        quote_date_utc="2026-09-09",
+        blockers=(),
+        evidence={},
+    )
+    mock_card.return_value.payload = {
+        "staking_policy": "ACTIVE",
+        "official_bet_count": 1,
+        "pick_count": 1,
+        "picks": [{"decision": "BET"}],
+        "tracking_leans": [],
+        "games": [],
+    }
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/picks/today?season=2026&lookahead_hours=24",
+        params={"season": "2026", "lookahead_hours": "24"},
+        body=b"",
+    )
+
+    response = picks_today(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["staking_policy"] == "ACTIVE"
+    assert body["official_bet_count"] == 1
+    assert body["pick_count"] == 1
+    assert body["picks"][0]["decision"] == "BET"
+    assert mock_card.call_args.kwargs["unlock_staking"] is True
+    mock_hydrate.assert_called_once()

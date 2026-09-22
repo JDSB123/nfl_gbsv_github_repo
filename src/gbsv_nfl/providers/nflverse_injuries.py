@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from gbsv_nfl.canonical.identities import canonical_provider_identity
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -28,6 +29,9 @@ class InjuryReportRow:
     team_id: str
     position: str
     report_status: str
+    provider_player_id: str | None = None
+    player_id: str | None = None
+    full_name: str | None = None
 
 
 class NflverseInjuries:
@@ -75,6 +79,8 @@ def normalize_injuries_csv(payload: bytes, *, season: int) -> tuple[InjuryReport
             continue
         status = (row.get("report_status") or "").strip()
         position = (row.get("position") or "").strip().upper()
+        provider_player_id = (row.get("gsis_id") or "").strip() or None
+        full_name = (row.get("full_name") or "").strip() or None
         if not status or not position:
             continue
         records.append(
@@ -84,6 +90,15 @@ def normalize_injuries_csv(payload: bytes, *, season: int) -> tuple[InjuryReport
                 team_id=team.team_id,
                 position=position,
                 report_status=status,
+                provider_player_id=provider_player_id,
+                player_id=(
+                    canonical_provider_identity(
+                        PROVIDER, "player", provider_player_id
+                    )
+                    if provider_player_id is not None
+                    else None
+                ),
+                full_name=full_name,
             )
         )
     return tuple(records)
@@ -112,3 +127,70 @@ def prior_week_out_counts(
     skill = sum(1 for row in snapshot if row.position in SKILL_POSITIONS)
     qb = 1 if any(row.position == "QB" for row in snapshot) else 0
     return skill, qb
+
+
+def prior_week_position_out_count(
+    rows: tuple[InjuryReportRow, ...],
+    *,
+    team_id: str,
+    season: int,
+    week: int,
+    position: str,
+) -> int | None:
+    """Count Out designations for `position` from the latest strictly prior week."""
+    target = position.strip().upper()
+    if not target:
+        return None
+    prior = [
+        row
+        for row in rows
+        if row.team_id == team_id
+        and (row.season < season or (row.season == season and row.week < week))
+    ]
+    if not prior:
+        return None
+    latest = max((row.season, row.week) for row in prior)
+    snapshot = [
+        row
+        for row in prior
+        if (row.season, row.week) == latest
+        and row.report_status == OUT_STATUS
+        and row.position == target
+    ]
+    return len(snapshot)
+
+
+def prior_week_key_player_out_ids(
+    rows: tuple[InjuryReportRow, ...],
+    *,
+    team_id: str,
+    season: int,
+    week: int,
+) -> tuple[str, ...] | None:
+    """Canonical IDs for prior-week Out QB/RB/WR/TE players.
+
+    Same-week injury reports are intentionally excluded because nflverse does not expose a
+    publication timestamp. Rows without an explicit GSIS ID remain missing rather than
+    receiving a name-derived identity.
+    """
+    prior = [
+        row
+        for row in rows
+        if row.team_id == team_id
+        and (row.season < season or (row.season == season and row.week < week))
+    ]
+    if not prior:
+        return None
+    latest = max((row.season, row.week) for row in prior)
+    return tuple(
+        sorted(
+            {
+                row.player_id
+                for row in prior
+                if (row.season, row.week) == latest
+                and row.report_status == OUT_STATUS
+                and row.position in SKILL_POSITIONS
+                and row.player_id is not None
+            }
+        )
+    )

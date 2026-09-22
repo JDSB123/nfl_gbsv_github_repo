@@ -18,7 +18,11 @@ from gbsv_nfl.evaluation.picks import (
     build_today_pick_card,
     write_today_pick_card,
 )
-from gbsv_nfl.evaluation.readiness import ReadinessThresholds, evaluate_readiness
+from gbsv_nfl.evaluation.readiness_strict import (
+    ReadinessThresholds,
+    evaluate_readiness,
+    parse_required_targets_csv,
+)
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
@@ -112,7 +116,10 @@ def probe_provider(
             resp = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
             if resp.status_code == 200:
                 obs = normalize_weather_response(
-                    venue.venue_id, resp.data, resp.raw_payload_ref or ""
+                    venue.venue_id,
+                    resp.data,
+                    resp.raw_payload_ref or "",
+                    ingested_at_utc=datetime.now(UTC),
                 )
                 results.append(
                     {
@@ -428,19 +435,34 @@ def picks_today_report(
             help="Persist the card under data/picks.",
         ),
     ] = False,
+    unlock_staking: Annotated[
+        bool | None,
+        typer.Option(
+            "--unlock-staking/--no-unlock-staking",
+            help=(
+                "Override PASS policy for qualifying edges. "
+                "Default follows GBSV_NFL_UNLOCK_STAKING."
+            ),
+        ),
+    ] = None,
 ) -> None:
     settings = get_settings()
+    resolved_unlock_staking = (
+        settings.gbsv_nfl_unlock_staking if unlock_staking is None else unlock_staking
+    )
     result = (
         write_today_pick_card(
             settings.gbsv_nfl_data_dir,
             season=season,
             lookahead_hours=lookahead_hours,
+            unlock_staking=resolved_unlock_staking,
         )
         if write_artifact
         else build_today_pick_card(
             settings.gbsv_nfl_data_dir,
             season=season,
             lookahead_hours=lookahead_hours,
+            unlock_staking=resolved_unlock_staking,
         )
     )
     payload = dict(result.payload)
@@ -452,15 +474,46 @@ def picks_today_report(
 @reports.command("readiness")
 def readiness_report(
     min_games_covered_today: Annotated[
-        int, typer.Option(min=1, help="Minimum games with same-day observations.")
-    ] = 4,
+        int | None,
+        typer.Option(
+            min=1,
+            help=(
+                "Minimum games with same-day observations. "
+                "Default follows hosted picks threshold."
+            ),
+        ),
+    ] = None,
     min_full_15_groups_today: Annotated[
-        int,
+        int | None,
         typer.Option(min=0, help="Minimum event-book groups with all 15 quoted cells."),
-    ] = 1,
+    ] = None,
     max_observation_age_hours: Annotated[
-        int, typer.Option(min=1, help="Maximum allowed age for latest observation.")
-    ] = 8,
+        int | None,
+        typer.Option(
+            min=1,
+            help="Maximum allowed age for latest observation. Default follows hosted picks.",
+        ),
+    ] = None,
+    min_rows_per_required_target: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help=(
+                "Minimum prediction rows required per required target label. "
+                "Default follows hosted picks threshold."
+            ),
+        ),
+    ] = None,
+    min_distinct_games_per_required_target: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help=(
+                "Minimum distinct games required per required target label. "
+                "Default follows hosted picks threshold."
+            ),
+        ),
+    ] = None,
     fail_on_blockers: Annotated[
         bool,
         typer.Option(
@@ -496,12 +549,53 @@ def readiness_report(
         return
 
     settings = get_settings()
+    resolved_min_games_covered = (
+        settings.hosted_picks_min_games_covered
+        if min_games_covered_today is None
+        else min_games_covered_today
+    )
+    resolved_min_full_15_groups = (
+        settings.hosted_picks_min_full_15_groups
+        if min_full_15_groups_today is None
+        else min_full_15_groups_today
+    )
+    resolved_max_observation_age_hours = (
+        settings.hosted_picks_max_observation_age_hours
+        if max_observation_age_hours is None
+        else max_observation_age_hours
+    )
+    resolved_min_rows_per_required_target = (
+        settings.hosted_picks_min_rows_per_required_target
+        if min_rows_per_required_target is None
+        else min_rows_per_required_target
+    )
+    resolved_min_distinct_games_per_required_target = (
+        settings.hosted_picks_min_distinct_games_per_required_target
+        if min_distinct_games_per_required_target is None
+        else min_distinct_games_per_required_target
+    )
     report = evaluate_readiness(
         settings.gbsv_nfl_data_dir,
         thresholds=ReadinessThresholds(
-            min_games_covered_today=min_games_covered_today,
-            min_full_15_groups_today=min_full_15_groups_today,
-            max_observation_age_hours=max_observation_age_hours,
+            min_games_covered_today=resolved_min_games_covered,
+            min_full_15_groups_today=resolved_min_full_15_groups,
+            max_observation_age_hours=resolved_max_observation_age_hours,
+            min_rows_per_required_target=resolved_min_rows_per_required_target,
+            min_distinct_games_per_required_target=(
+                resolved_min_distinct_games_per_required_target
+            ),
+            required_fg_targets=parse_required_targets_csv(
+                settings.hosted_picks_required_fg_targets,
+                default=("home_win",),
+            ),
+            required_1h_targets=parse_required_targets_csv(
+                settings.hosted_picks_required_1h_targets,
+                default=("home_win_1h",),
+            ),
+            required_1q_targets=parse_required_targets_csv(
+                settings.hosted_picks_required_1q_targets,
+                default=("home_win_1q",),
+            ),
         ),
     )
     payload = {
@@ -587,56 +681,147 @@ def prediction_board(
             help="Maximum paid current-odds captures; 0 runs from stored observations only.",
         ),
     ] = 0,
+    unlock_staking: Annotated[
+        bool | None,
+        typer.Option(
+            "--unlock-staking/--no-unlock-staking",
+            help=(
+                "Override PASS policy in board payload. "
+                "Default follows GBSV_NFL_UNLOCK_STAKING."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Build the versioned 15-cell prediction board. Official staking remains PASS."""
     from gbsv_nfl.pipeline.board import run_prediction_board
 
     settings = get_settings()
-    result = run_prediction_board(settings, season, capture_limit=capture_limit)
+    resolved_unlock_staking = (
+        settings.gbsv_nfl_unlock_staking if unlock_staking is None else unlock_staking
+    )
+    result = run_prediction_board(
+        settings,
+        season,
+        capture_limit=capture_limit,
+        unlock_staking=resolved_unlock_staking,
+    )
     typer.echo(json.dumps(asdict(result), indent=2, allow_nan=False))
 
 
 @pipeline.command("weekly-dry-run")
-def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")]) -> None:
-    """Run the local weekly pipeline for dry-run testing."""
+def weekly_dry_run(
+    season: Annotated[int, typer.Option(help="Season to dry-run")],
+    continue_on_ingestion_error: Annotated[
+        bool,
+        typer.Option(
+            "--continue-on-ingestion-error",
+            help=(
+                "Record provider ingestion errors in pipeline_run.json and continue with "
+                "already-stored data instead of aborting. Errors are always echoed."
+            ),
+        ),
+    ] = False,
+    weather_venue_limit: Annotated[
+        int,
+        typer.Option(
+            "--weather-venue-limit",
+            help=(
+                "Maximum number of scheduled games to fetch pre-kickoff weather for per run "
+                "(provider budget). Games beyond the limit are recorded as skips."
+            ),
+        ),
+    ] = 3,
+    train_min_season: Annotated[
+        int | None,
+        typer.Option(
+            "--train-min-season",
+            help=(
+                "Earliest season included in the walk-forward training dataset. Defaults to "
+                "the model package constant DEFAULT_TRAIN_MIN_SEASON."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Run the local weekly pipeline for dry-run testing.
+
+    Provider ingestion failures abort the run by default. With
+    ``--continue-on-ingestion-error`` they are recorded explicitly in the run manifest
+    and echoed; they are never silently swallowed.
+    """
     import json
-    from contextlib import suppress
+    from dataclasses import asdict
     from datetime import UTC, datetime, timedelta
 
     from gbsv_nfl.canonical.venues import resolve_venue
     from gbsv_nfl.domain.models import GameStatus
     from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
     from gbsv_nfl.models.baseline import (
+        DEFAULT_TRAIN_MIN_SEASON,
+        REGRESSION_TARGETS,
+        FoldSkip,
         build_dataset,
-        promote_model_quality,
+        walk_forward_regress_predict,
         walk_forward_train_predict,
+    )
+    from gbsv_nfl.models.quality import (
+        classification_quality_metrics,
+        promote_classification_quality,
+        regression_quality_metrics,
+        strict_regression_promotion,
     )
     from gbsv_nfl.providers.nflverse import NflverseSchedules
     from gbsv_nfl.providers.the_odds_api import TheOddsApi
-    from gbsv_nfl.providers.virtual_crossing import VirtualCrossing
+    from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
     from gbsv_nfl.settings import get_settings
     from gbsv_nfl.storage.observations import ObservationStore
     from gbsv_nfl.storage.raw import RawObjectStore
+    from gbsv_nfl.storage.weather import WeatherStore
 
+    if weather_venue_limit < 0:
+        raise typer.BadParameter("--weather-venue-limit must be >= 0")
+    effective_train_min_season = (
+        DEFAULT_TRAIN_MIN_SEASON if train_min_season is None else train_min_season
+    )
+    if effective_train_min_season > season:
+        raise typer.BadParameter("--train-min-season must be <= --season")
     settings = get_settings()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    weather_store = WeatherStore(settings.gbsv_nfl_data_dir)
+    run_started_utc = datetime.now(UTC)
+    ingestion_errors: list[dict[str, str]] = []
+    ingestion_skips: list[dict[str, str]] = []
 
-    # 1) nflverse schedule
+    def _ingestion_failure(stage: str, error: Exception) -> None:
+        entry = {"stage": stage, "error_type": type(error).__name__, "error": str(error)}
+        typer.echo(f"INGESTION ERROR [{stage}] {type(error).__name__}: {error}", err=True)
+        if not continue_on_ingestion_error:
+            raise typer.Exit(code=2) from error
+        ingestion_errors.append(entry)
+
+    # 1) nflverse schedule (required; the run cannot continue without it)
     schedule = NflverseSchedules(raw_store).fetch(season)
 
     # 2) odds snapshot
     if settings.the_odds_api_key and settings.the_odds_api_key.get_secret_value():
         adapter_odds = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-        with suppress(Exception):
+        try:
             capture_upcoming_odds_snapshots(
                 adapter_odds,
                 schedule.records,
                 obs_store,
                 detail_event_limit=5,
             )
+        except Exception as error:
+            _ingestion_failure("the_odds_api.capture_upcoming_odds_snapshots", error)
+    else:
+        ingestion_skips.append(
+            {"stage": "the_odds_api", "reason": "THE_ODDS_API_KEY not configured"}
+        )
 
-    # 3) weather: max 3 resolved venues; skip unresolved; persist raw; on API error continue
+    # 3) weather: normalized into the silver weather store so features can use it.
+    #    Unresolved venues and games beyond the venue limit are recorded, never skipped silently.
+    weather_rows_persisted = 0
     if settings.virtual_crossing_api_key and settings.virtual_crossing_api_key.get_secret_value():
         adapter_vc = VirtualCrossing(
             settings.virtual_crossing_api_key.get_secret_value(), raw_store
@@ -645,31 +830,148 @@ def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")
         for record in schedule.records:
             if record.game.status != GameStatus.SCHEDULED:
                 continue
-            v = record.venue_observation.venue_id
-            venue = resolve_venue(v)
-            if not venue.latitude or not venue.longitude:
+            if record.game.scheduled_start_utc <= run_started_utc:
+                # Only pre-kickoff windows are fetched; anything else would not be a
+                # pre-event signal for this game.
+                continue
+            if weather_count >= weather_venue_limit:
+                ingestion_skips.append(
+                    {
+                        "stage": "virtual_crossing",
+                        "reason": (
+                            f"weather venue limit {weather_venue_limit} reached; game "
+                            f"{record.game.game_id} not fetched"
+                        ),
+                    }
+                )
+                continue
+            # The registry is keyed by the nflverse stadium_id (source key), not by the
+            # canonical UUID; keying by UUID made every venue look unresolved.
+            source_venue_id = record.venue_observation.source_venue_id
+            source_venue_name = record.venue_observation.source_venue_name
+            venue = resolve_venue(source_venue_id)
+            if venue.is_unresolved or venue.latitude is None or venue.longitude is None:
+                ingestion_skips.append(
+                    {
+                        "stage": "virtual_crossing",
+                        "reason": (
+                            f"venue {source_venue_id} ({source_venue_name}) "
+                            f"has no coordinates for game {record.game.game_id}"
+                        ),
+                    }
+                )
                 continue
 
             start = record.game.scheduled_start_utc - timedelta(hours=1)
             end = record.game.scheduled_start_utc + timedelta(hours=4)
-            with suppress(Exception):
-                adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
+            try:
+                response = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
+            except Exception as error:
+                _ingestion_failure(f"virtual_crossing.fetch_hourly[{record.game.game_id}]", error)
+                continue
 
             weather_count += 1
-            if weather_count >= 3:
-                break
+            ingested_at = datetime.now(UTC)
+            weather_rows = normalize_weather_response(
+                venue.venue_id,
+                response.data,
+                response.raw_payload_ref or "",
+                ingested_at_utc=ingested_at,
+            )
+            if not weather_rows:
+                ingestion_skips.append(
+                    {
+                        "stage": "virtual_crossing",
+                        "reason": (
+                            f"provider returned no hourly rows for game {record.game.game_id} "
+                            f"venue {source_venue_id}"
+                        ),
+                    }
+                )
+                continue
+            write = weather_store.persist(weather_rows, ingested_at_utc=ingested_at)
+            weather_rows_persisted += write.inserted_count
+    else:
+        ingestion_skips.append(
+            {"stage": "virtual_crossing", "reason": "VIRTUAL_CROSSING_API_KEY not configured"}
+        )
 
     # 4) features for SCHEDULED games
-    # 5) score stub if 2025 artifact exists, else features only
-    df = build_dataset(settings.gbsv_nfl_data_dir, season)
+    # 5) walk-forward predictions per target
+    df = build_dataset(
+        settings.gbsv_nfl_data_dir, season, min_season=effective_train_min_season
+    )
+    source_gaps = list(df.attrs.get("source_gaps", []))
+    for gap in source_gaps:
+        typer.echo(
+            f"SOURCE GAP season={gap['season']} source={gap['source']}: {gap['error']}",
+            err=True,
+        )
+    if df.empty:
+        typer.echo("Dataset is empty; refusing to write empty pipeline artifacts.", err=True)
+        raise typer.Exit(code=2)
 
-    preds = walk_forward_train_predict(df, "home_win")
-    model_quality, quality_blockers = promote_model_quality(preds)
-    for p in preds:
-        p["model_quality"] = model_quality
-        p["model_quality_blockers"] = list(quality_blockers)
-        if "clv" not in p:
-            p["clv"] = None
+    target_columns = (
+        "home_win",
+        "home_cover",
+        "over",
+        "home_win_1h",
+        "home_cover_1h",
+        "over_1h",
+        "home_win_1q",
+        "home_cover_1q",
+        "over_1q",
+        "away_team_total_1q",
+        "home_team_total_1q",
+        "away_team_total_1h",
+        "home_team_total_1h",
+        "away_team_total",
+        "home_team_total",
+    )
+    preds: list[dict[str, object]] = []
+    quality_by_target: dict[str, dict[str, object]] = {}
+    fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
+    for target_column in target_columns:
+        fold_skips: list[FoldSkip] = []
+        if target_column in REGRESSION_TARGETS:
+            target_preds = walk_forward_regress_predict(
+                df, target_column, fold_skips=fold_skips
+            )
+            model_quality, quality_blockers = strict_regression_promotion(target_preds)
+            quality_metrics = regression_quality_metrics(target_preds)
+            model_kind = "regression"
+        else:
+            target_preds = walk_forward_train_predict(df, target_column, fold_skips=fold_skips)
+            model_quality, quality_blockers = promote_classification_quality(
+                target_preds,
+                require_market_baseline=target_column.startswith("home_win"),
+            )
+            quality_metrics = classification_quality_metrics(target_preds)
+            model_kind = "classification"
+        fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips]
+        quality_by_target[target_column] = {
+            "model_kind": model_kind,
+            "model_quality": model_quality,
+            "quality_blockers": list(quality_blockers),
+            "metrics": quality_metrics,
+            "prediction_count": len(target_preds),
+            "fold_skip_count": len(fold_skips),
+        }
+        for p in target_preds:
+            p["model_quality"] = model_quality
+            p["model_quality_blockers"] = list(quality_blockers)
+            if "clv" not in p:
+                raise RuntimeError(
+                    f"prediction for target={target_column} is missing the clv field"
+                )
+        preds.extend(target_preds)
+
+    fg_quality = quality_by_target["home_win"]
+    model_quality = str(fg_quality["model_quality"])
+    blockers_value = fg_quality["quality_blockers"]
+    if not isinstance(blockers_value, list):
+        raise RuntimeError("quality_blockers must be a list")
+    quality_blockers = tuple(str(blocker) for blocker in blockers_value)
 
     # 6) write data/pipeline/YYYY-MM-DD/ (gitignored)
     today_str = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -677,7 +979,7 @@ def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     with open(out_dir / "predictions.json", "w") as f:
-        json.dump(preds, f, indent=2)
+        json.dump(preds, f, indent=2, allow_nan=False)
 
     # Also write features
     df.to_json(out_dir / "features.json", orient="records", indent=2)
@@ -688,13 +990,41 @@ def weekly_dry_run(season: Annotated[int, typer.Option(help="Season to dry-run")
                 "model_quality": model_quality,
                 "quality_blockers": list(quality_blockers),
                 "prediction_count": len(preds),
+                "target_quality": quality_by_target,
             },
             indent=2,
+            allow_nan=False,
         ),
         encoding="utf-8",
     )
 
-    typer.echo(f"Pipeline dry-run complete for season {season}")
+    (out_dir / "pipeline_run.json").write_text(
+        json.dumps(
+            {
+                "season": season,
+                "run_started_utc": run_started_utc.isoformat(),
+                "run_completed_utc": datetime.now(UTC).isoformat(),
+                "continue_on_ingestion_error": continue_on_ingestion_error,
+                "ingestion_errors": ingestion_errors,
+                "ingestion_skips": ingestion_skips,
+                "weather_venue_limit": weather_venue_limit,
+                "weather_rows_persisted": weather_rows_persisted,
+                "source_gaps": source_gaps,
+                "fold_skips_by_target": fold_skips_by_target,
+                "train_min_season": effective_train_min_season,
+                "dataset_seasons": sorted(int(value) for value in df["season"].unique()),
+                "dataset_row_count": len(df),
+            },
+            indent=2,
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )
+
+    typer.echo(
+        f"Pipeline dry-run complete for season {season} "
+        f"(ingestion_errors={len(ingestion_errors)}, source_gaps={len(source_gaps)})"
+    )
 
 
 def _write_readiness_artifact(data_dir: Path, stem: str, payload: dict[str, object]) -> None:

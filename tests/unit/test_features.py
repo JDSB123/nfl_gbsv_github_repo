@@ -125,12 +125,33 @@ def test_feature_row_ignores_post_kickoff_data() -> None:
             is_live=True,
             raw_payload_ref="",
         ),
+        # Away-side spread quote (+3.0). Must NOT be averaged with the home line;
+        # doing so would produce a meaningless ~0 consensus.
+        OddsObservation(
+            observation_id="pre-kickoff-away",
+            game_id="game-1",
+            provider="the_odds_api",
+            provider_event_id="test-1",
+            bookmaker="draftkings",
+            segment=Segment.FULL_GAME,
+            market=Market.SPREAD,
+            side="New England Patriots",
+            line=3.0,
+            american_price=-110,
+            decimal_price=1.9,
+            implied_probability_raw=0.52,
+            provider_timestamp_utc=kickoff - timedelta(hours=1),
+            ingested_at_utc=kickoff,
+            is_live=False,
+            raw_payload_ref="",
+        ),
     ]
 
     weather = [
         WeatherObservation(
             venue_id="venue-1",
             observed_at_utc=kickoff - timedelta(hours=2),
+            ingested_at_utc=kickoff - timedelta(hours=3),
             temp=75.0,
             wind=5.0,
             precip=0.0,
@@ -140,6 +161,7 @@ def test_feature_row_ignores_post_kickoff_data() -> None:
         WeatherObservation(
             venue_id="venue-1",
             observed_at_utc=kickoff + timedelta(hours=2),
+            ingested_at_utc=kickoff + timedelta(minutes=1),
             temp=85.0,
             wind=15.0,
             precip=0.0,
@@ -150,7 +172,8 @@ def test_feature_row_ignores_post_kickoff_data() -> None:
 
     row = build_game_feature_row(record, odds, weather, [])
 
-    # Assert consensus spread is -3.0 (pre-kickoff), not -7.0 (post-kickoff)
+    # Assert consensus spread is -3.0 (pre-kickoff HOME side), not -7.0 (post-kickoff)
+    # and not 0.0 (home/away lines averaged together).
     assert row.consensus_spread == -3.0
 
     # Assert temp is 75.0 (pre-kickoff), not 85.0 (post-kickoff)
@@ -158,6 +181,19 @@ def test_feature_row_ignores_post_kickoff_data() -> None:
 
     # And wind is 5.0, not 15.0
     assert row.wind == 5.0
+    assert row.weather_source == "virtual_crossing_forecast"
+    assert row.weather_asof_utc == (kickoff - timedelta(hours=3)).isoformat()
+    assert row.weather_forecast_for_utc == (kickoff - timedelta(hours=2)).isoformat()
+    assert row.outdoor == 1
+    assert row.roof_retractable == 0
+    assert row.venue_is_unresolved == 1
+
+    # Without weather observations the provenance is reported, not silently swapped.
+    no_weather = build_game_feature_row(record, odds, [], [])
+    assert no_weather.temp is None
+    assert no_weather.wind is None
+    assert no_weather.weather_source is None
+    assert no_weather.weather_asof_utc is None
 
 
 def test_feature_row_computes_moneyline_consensus_from_team_name_sides() -> None:

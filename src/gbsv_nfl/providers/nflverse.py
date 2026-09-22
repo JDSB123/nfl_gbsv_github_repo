@@ -121,6 +121,13 @@ class NflverseScheduleRecord:
     source_quality_flags: tuple[str, ...]
     temp: float | None = None
     wind: float | None = None
+    referee: str | None = None
+    home_qb_id: str | None = None
+    away_qb_id: str | None = None
+    home_qb_name: str | None = None
+    away_qb_name: str | None = None
+    home_coach: str | None = None
+    away_coach: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,24 +158,13 @@ class NflverseSchedules:
             COMMIT_API_URL,
             params={"path": "data/games.csv", "per_page": "1"},
         )
-        if metadata_response.status_code in {403, 429}:
-            metadata = {
-                "fallback": True,
-                "reason": "github_commits_api_unavailable",
-                "status_code": metadata_response.status_code,
-                "source_url": BRANCH_SOURCE_URL,
-            }
-            metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
-            commit_sha = "raw-master-unresolved"
-            immutable_url = BRANCH_SOURCE_URL
-        else:
-            metadata_response.raise_for_status()
-            metadata = cast(Any, metadata_response.json())
-            commit_sha = _extract_commit_sha(metadata)
-            metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
-            immutable_url = (
-                f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
-            )
+        metadata_response.raise_for_status()
+        metadata = cast(Any, metadata_response.json())
+        commit_sha = _extract_commit_sha(metadata)
+        metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+        immutable_url = (
+            f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
+        )
 
         csv_response = self._client.get(immutable_url)
         csv_response.raise_for_status()
@@ -306,6 +302,11 @@ def _normalize_row(
         observed_at_utc=kickoff,
     )
     serialized_row = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+
+    def _optional_text(field: str) -> str | None:
+        value = (row.get(field) or "").strip()
+        return value or None
+
     return NflverseScheduleRecord(
         game=game,
         provider_mapping=mapping,
@@ -326,6 +327,13 @@ def _normalize_row(
         total_line=_parse_float_optional(row, "total_line"),
         temp=_parse_float_optional(row, "temp"),
         wind=_parse_float_optional(row, "wind"),
+        referee=_optional_text("referee"),
+        home_qb_id=_optional_text("home_qb_id"),
+        away_qb_id=_optional_text("away_qb_id"),
+        home_qb_name=_optional_text("home_qb_name"),
+        away_qb_name=_optional_text("away_qb_name"),
+        home_coach=_optional_text("home_coach"),
+        away_coach=_optional_text("away_coach"),
         source_row_sha256=hashlib.sha256(serialized_row).hexdigest(),
         raw_payload_ref=artifact.csv_ref.relative_path,
         source_quality_flags=(

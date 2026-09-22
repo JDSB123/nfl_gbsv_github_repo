@@ -34,8 +34,8 @@ def test_missing_first_half_stays_null_and_is_not_filled_from_final() -> None:
     records = normalize_pbp_csv(csv_payload, season=2024)
     assert len(records) == 1
     box = records[0]
-    assert box.home_score_1q == 3
-    assert box.away_score_1q == 0
+    assert box.home_score_1q is None
+    assert box.away_score_1q is None
     assert box.home_score_1h is None
     assert box.away_score_1h is None
 
@@ -58,5 +58,5 @@ def test_other_seasons_are_ignored() -> None:
     )
     records = normalize_pbp_csv(csv_payload, season=2024)
     assert [item.provider_game_id for item in records] == ["2024_01_NE_SEA"]
-    assert records[0].home_score_1h == 10
-    assert records[0].away_score_1h == 6
+    assert records[0].home_score_1h is None
+    assert records[0].away_score_1h is None

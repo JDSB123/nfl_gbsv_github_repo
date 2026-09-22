@@ -1,4 +1,4 @@
-"""Production 15-cell board. Capture is optional. Decision stays PASS."""
+"""Production 15-cell board. Capture is optional. Decision stays PASS by default."""
 
 import hashlib
 import json
@@ -37,7 +37,7 @@ def _select_games(
         for record in records
         if record.game.status is GameStatus.SCHEDULED and record.game.scheduled_start_utc >= now
     )
-    return upcoming[:32] or records[:16]
+    return upcoming[:32]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +61,7 @@ def run_prediction_board(
     *,
     capture_limit: int = 0,
     now_utc: datetime | None = None,
+    unlock_staking: bool = False,
 ) -> BoardRunResult:
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
@@ -131,6 +132,12 @@ def run_prediction_board(
         "season": season,
         "generated_at_utc": now.isoformat(),
         "staking_policy": "PASS",
+        "staking_override_requested": unlock_staking,
+        "staking_override_status": (
+            "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE"
+            if unlock_staking
+            else "NOT_REQUESTED"
+        ),
         "game_count": len(prediction_rows),
         "games": games_payload,
         "capture": capture,

@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd  # type: ignore[import-untyped]
+import pytest
 
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, ProviderEventMapping
@@ -13,9 +14,15 @@ from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 @patch("gbsv_nfl.models.baseline.NflverseInjuries")
 @patch("gbsv_nfl.models.baseline.NflverseTeamWeekStats")
 @patch("gbsv_nfl.models.baseline.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.NflversePlayByPlay")
 def test_build_dataset(
-    mock_nflverse: MagicMock, mock_stats: MagicMock, mock_injuries: MagicMock, tmp_path: Path
+    mock_pbp: MagicMock,
+    mock_nflverse: MagicMock,
+    mock_stats: MagicMock,
+    mock_injuries: MagicMock,
+    tmp_path: Path,
 ) -> None:
+    mock_pbp.return_value.fetch.return_value = ()
     mock_stats.return_value.fetch.return_value = ()
     mock_injuries.return_value.fetch.return_value = ()
     mock_ingestion = MagicMock()
@@ -59,7 +66,9 @@ def test_build_dataset(
         away_score=17,
         home_moneyline=-110,
         away_moneyline=110,
-        spread_line=-3.0,
+        # nflverse convention: positive = home favoured by 8.5. Home won by 7 only,
+        # so the home side did NOT cover.
+        spread_line=8.5,
         total_line=45.5,
         source_row_sha256="",
         raw_payload_ref="",
@@ -106,16 +115,28 @@ def test_build_dataset(
 
     assert len(df) == 2
     assert df.iloc[0]["home_win"] == 1
-    assert df.iloc[0]["home_cover"] == 1
+    assert df.iloc[0]["home_cover"] == 0
+    assert df.iloc[0]["home_spread_handicap"] == -8.5
+    assert df.iloc[0]["spread_line_convention"] == "nflverse_home_margin"
     assert df.iloc[0]["over"] == 0
+    assert df.attrs["source_gaps"] == []
+    assert "away_travel_miles" in df.columns
+    assert "home_qb_change_prior" in df.columns
+    assert "ref_games_prior" in df.columns
 
 
 @patch("gbsv_nfl.models.baseline.NflverseInjuries")
 @patch("gbsv_nfl.models.baseline.NflverseTeamWeekStats")
 @patch("gbsv_nfl.models.baseline.NflverseSchedules")
+@patch("gbsv_nfl.models.baseline.NflversePlayByPlay")
 def test_build_dataset_keeps_schedule_when_stats_or_injuries_are_unavailable(
-    mock_nflverse: MagicMock, mock_stats: MagicMock, mock_injuries: MagicMock, tmp_path: Path
+    mock_pbp: MagicMock,
+    mock_nflverse: MagicMock,
+    mock_stats: MagicMock,
+    mock_injuries: MagicMock,
+    tmp_path: Path,
 ) -> None:
+    mock_pbp.return_value.fetch.return_value = ()
     mock_stats.return_value.fetch.side_effect = RuntimeError("stats unavailable")
     mock_injuries.return_value.fetch.side_effect = RuntimeError("injuries unavailable")
     mock_ingestion = MagicMock()
@@ -183,16 +204,15 @@ def test_walk_forward_empty() -> None:
 
 
 def test_train_baseline_coverage(tmp_path: Path) -> None:
-    train_baseline(tmp_path / "dummy.json", "ml", 2025)
+    with pytest.raises(RuntimeError, match="standalone training is disabled"):
+        train_baseline(tmp_path / "dummy.json", "ml", 2025)
 
 
 def test_train_baseline_coverage_empty(tmp_path: Path) -> None:
-    with patch("gbsv_nfl.models.baseline.build_dataset") as mock_build:
-        mock_build.return_value = pd.DataFrame()
+    with pytest.raises(RuntimeError, match="pipeline weekly-dry-run"):
         train_baseline(tmp_path / "dummy.json", "ml", 2025)
 
 
 def test_train_baseline_empty(tmp_path: Path) -> None:
-    with patch("gbsv_nfl.models.baseline.build_dataset") as mock_build:
-        mock_build.return_value = pd.DataFrame()
+    with pytest.raises(RuntimeError, match="audited walk-forward artifacts"):
         train_baseline(tmp_path / "dummy.json", "ml", 2025)

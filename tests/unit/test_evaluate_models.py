@@ -43,6 +43,7 @@ def test_evaluate_baseline_generates_metrics(mock_build: MagicMock, tmp_path: Pa
     assert metrics["n"] > 0
     assert metrics["logloss"] is not None
     assert metrics["brier"] is not None
+    assert metrics["calibration_error"] is not None
     assert metrics["clv_mean"] is None
 
 
@@ -59,5 +60,9 @@ def test_evaluate_baseline_target_coverage(mock_build: MagicMock, tmp_path: Path
     mock_build.return_value = pd.DataFrame()
     metrics1 = evaluate_baseline(tmp_path / "dummy.json", "spread", 2025)
     metrics2 = evaluate_baseline(tmp_path / "dummy.json", "total", 2025)
+    metrics3 = evaluate_baseline(tmp_path / "dummy.json", "1h_ml", 2025)
+    metrics4 = evaluate_baseline(tmp_path / "dummy.json", "1q_ml", 2025)
     assert metrics1["n"] == 0
     assert metrics2["n"] == 0
+    assert metrics3["n"] == 0
+    assert metrics4["n"] == 0

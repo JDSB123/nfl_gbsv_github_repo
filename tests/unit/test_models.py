@@ -1,9 +1,23 @@
+from typing import Any
+
 import pandas as pd  # type: ignore[import-untyped]
+import pytest
 
-from gbsv_nfl.models.baseline import promote_model_quality, walk_forward_train_predict
+from gbsv_nfl.models.baseline import (
+    REGRESSION_CANDIDATE_QUALITY,
+    REGRESSION_STUB_QUALITY,
+    REGRESSION_TARGETS,
+    FoldSkip,
+    promote_model_quality,
+    promote_regression_quality,
+    walk_forward_regress_predict,
+    walk_forward_train_predict,
+)
 
 
-def _build_frame(over_mode: str = "mixed", with_quotes: bool = True) -> pd.DataFrame:
+def _build_frame(
+    over_mode: str = "mixed", with_quotes: bool = True, with_segment_lines: bool = False
+) -> pd.DataFrame:
     data: list[dict[str, object]] = []
     for season in [2025]:
         for week in [1, 2, 3, 4]:
@@ -21,6 +35,12 @@ def _build_frame(over_mode: str = "mixed", with_quotes: bool = True) -> pd.DataF
                         "week": week,
                         "home_score": 24,
                         "away_score": 17,
+                        "home_score_1h": 10 + (game_idx % 4),
+                        "away_score_1h": 7 + (game_idx % 3),
+                        "home_score_1q": 3 + (game_idx % 2) * 4,
+                        "away_score_1q": (game_idx % 3) * 3,
+                        "spread_line_1h": -1.5 if with_segment_lines else None,
+                        "total_line_1h": 21.5 if with_segment_lines else None,
                         "home_moneyline": -110 if with_quotes else None,
                         "away_moneyline": 110 if with_quotes else None,
                         "spread_line": -3.0 if with_quotes else None,
@@ -55,7 +75,7 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
     assert len(predictions) == 45
-    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v2"
+    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v3_market_anchor"
     all_feature_columns = {
         column for prediction in predictions for column in prediction["model_feature_columns"]
     }
@@ -97,8 +117,43 @@ def test_walk_forward_failure() -> None:
     df = _build_frame(over_mode="one")
     df["home_win"] = 1
     df["home_cover"] = 1
-    res = walk_forward_train_predict(df, "home_win")
+    skips: list[FoldSkip] = []
+    res = walk_forward_train_predict(df, "home_win", fold_skips=skips)
     assert len(res) == 0
+    reasons = {skip.reason for skip in skips}
+    assert "training labels contain a single class" in reasons
+    assert any("insufficient labelled training rows" in reason for reason in reasons)
+    assert {skip.fold_id for skip in skips} == {"2025_W1", "2025_W2", "2025_W3", "2025_W4"}
+
+
+def test_walk_forward_missing_target_raises() -> None:
+    with pytest.raises(KeyError, match="not present"):
+        walk_forward_train_predict(_build_frame(), "nonexistent_target")
+
+
+def test_walk_forward_records_empty_dataset_skip() -> None:
+    skips: list[FoldSkip] = []
+    assert walk_forward_train_predict(pd.DataFrame(), "home_win", fold_skips=skips) == []
+    assert skips == [FoldSkip("*", "dataset is empty")]
+
+
+def test_walk_forward_spread_uses_home_handicap_convention() -> None:
+    df = _build_frame()
+    df["home_spread_handicap"] = 3.0
+    res = walk_forward_train_predict(df, "home_cover")
+    assert res[0]["line_used"] == 3.0
+    assert res[0]["close_line"] == 3.0
+    assert res[0]["line_convention"] == "home_handicap"
+    res_total = walk_forward_train_predict(df, "over")
+    assert res_total[0]["line_convention"] == "total"
+    assert res_total[0]["line_used"] == 45.5
+
+
+def test_walk_forward_spread_reports_missing_handicap_reason() -> None:
+    df = _build_frame()
+    res = walk_forward_train_predict(df, "home_cover")
+    assert res[0]["line_used"] is None
+    assert res[0]["clv_unavailable_reason"] == "missing home_spread_handicap"
 
 
 def test_walk_forward_missing_clv() -> None:
@@ -117,7 +172,7 @@ def test_walk_forward_clv_is_null_for_schedule_only() -> None:
     assert len(res) == 45
     assert len(res) > 0
     assert res[0]["clv"] is None
-    assert "no pre-close quotes" in res[0]["clv_unavailable_reason"]
+    assert "two same-book, two-sided no-vig prints" in res[0]["clv_unavailable_reason"]
 
 
 def test_promote_model_quality_blocks_small_sample() -> None:
@@ -128,9 +183,165 @@ def test_promote_model_quality_blocks_small_sample() -> None:
 
 def test_promote_model_quality_candidate_when_thresholds_met() -> None:
     predictions = [
-        {"actual": 1 if i % 2 == 0 else 0, "p_calibrated": 0.75 if i % 2 == 0 else 0.25}
+        {
+            "actual": 1 if i % 2 == 0 else 0,
+            "p_calibrated": 0.75 if i % 2 == 0 else 0.25,
+            "train_positive_rate": 0.5,
+        }
         for i in range(220)
     ]
     quality, blockers = promote_model_quality(predictions)
     assert quality == "candidate_v2_context_market_injury_h2h"
     assert blockers == ()
+
+
+def test_promote_model_quality_blocks_model_without_skill_over_constant_rate() -> None:
+    # Confident but wrong half the time: absolute logloss passes the 0.90 cap yet the model
+    # is worse than simply predicting the training positive rate.
+    predictions = [
+        {
+            "actual": 1 if i % 2 == 0 else 0,
+            "p_calibrated": 0.6 if i % 4 in (0, 1) else 0.4,
+            "train_positive_rate": 0.5,
+        }
+        for i in range(220)
+    ]
+    quality, blockers = promote_model_quality(predictions)
+    assert quality == "walk_forward_logistic_stub"
+    assert any("no skill over constant training-rate baseline" in b for b in blockers)
+
+
+def test_promote_model_quality_requires_train_positive_rate() -> None:
+    predictions = [
+        {"actual": 1 if i % 2 == 0 else 0, "p_calibrated": 0.75 if i % 2 == 0 else 0.25}
+        for i in range(220)
+    ]
+    quality, blockers = promote_model_quality(predictions)
+    assert quality == "walk_forward_logistic_stub"
+    assert any("train_positive_rate" in b for b in blockers)
+
+
+# --- regression-backed segment spread/total targets -----------------------------------
+
+
+def test_regression_targets_cover_segment_spread_and_total_cells() -> None:
+    assert set(REGRESSION_TARGETS) == {
+        "home_cover",
+        "over",
+        "away_team_total",
+        "home_team_total",
+        "home_cover_1h",
+        "over_1h",
+        "away_team_total_1h",
+        "home_team_total_1h",
+        "home_cover_1q",
+        "over_1q",
+        "away_team_total_1q",
+        "home_team_total_1q",
+    }
+
+
+def test_walk_forward_regress_rejects_non_regression_target() -> None:
+    with pytest.raises(KeyError, match="not a regression target"):
+        walk_forward_regress_predict(_build_frame(), "home_win")
+
+
+def test_walk_forward_regress_records_empty_dataset_skip() -> None:
+    skips: list[FoldSkip] = []
+    assert walk_forward_regress_predict(pd.DataFrame(), "over_1h", fold_skips=skips) == []
+    assert skips == [FoldSkip("*", "dataset is empty")]
+
+
+def test_walk_forward_regress_requires_score_columns() -> None:
+    frame = _build_frame().drop(columns=["home_score_1q"])
+    with pytest.raises(KeyError, match="home_score_1q"):
+        walk_forward_regress_predict(frame, "home_cover_1q")
+
+
+def test_walk_forward_regress_emits_mu_sigma_without_fabricating_lines() -> None:
+    skips: list[FoldSkip] = []
+    preds = walk_forward_regress_predict(_build_frame(), "home_cover_1h", fold_skips=skips)
+
+    # W1/W2 have <30 labelled training rows, W3 and W4 are predicted.
+    assert len(preds) == 30
+    assert {p["fold_id"] for p in preds} == {"2025_W3", "2025_W4"}
+    assert any("insufficient outcome-labelled training rows" in s.reason for s in skips)
+    first = preds[0]
+    assert first["model_kind"] == "regression"
+    assert first["regression_kind"] == "spread"
+    assert first["line_convention"] == "home_handicap"
+    assert first["sigma"] > 0
+    assert first["outcome_actual"] == first["mu"] or isinstance(first["outcome_actual"], float)
+    assert first["p_calibrated"] is None
+    assert first["line_used"] is None
+    assert "no spread_line_1h in dataset" in first["line_unavailable_reason"]
+    assert first["clv"] is None
+    assert first["clv_unavailable_reason"] == "missing spread_line_1h"
+
+
+def test_walk_forward_regress_prices_at_dataset_line_when_present() -> None:
+    preds = walk_forward_regress_predict(_build_frame(with_segment_lines=True), "over_1h")
+    assert preds
+    for pred in preds:
+        assert pred["line_used"] == 21.5
+        assert pred["line_convention"] == "total"
+        assert 0.0 < pred["p_calibrated"] < 1.0
+        assert pred["p_push"] == 0.0  # half line: no push mass
+        assert pred["side"] in {"over", "under"}
+
+
+def _regression_rows(n: int, *, mu_offset: float, sigma: float) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for i in range(n):
+        actual = 20.0 + (i % 7) - 3.0
+        rows.append(
+            {
+                "outcome_actual": actual,
+                "mu": actual + mu_offset * ((-1) ** i),
+                "sigma": sigma,
+                "train_outcome_mean": 10.0,
+            }
+        )
+    return rows
+
+
+def test_promote_regression_quality_blocks_small_sample() -> None:
+    quality, blockers = promote_regression_quality([])
+    assert quality == REGRESSION_STUB_QUALITY
+    assert any("insufficient prediction rows" in b for b in blockers)
+
+
+def test_promote_regression_quality_blocks_when_no_skill() -> None:
+    rows = _regression_rows(220, mu_offset=0.5, sigma=1.0)
+    for row in rows:
+        row["train_outcome_mean"] = float(row["outcome_actual"]) + 0.1  # near-perfect baseline
+    quality, blockers = promote_regression_quality(rows)
+    assert quality == REGRESSION_STUB_QUALITY
+    assert any("no skill over training-mean baseline" in b for b in blockers)
+
+
+def test_promote_regression_quality_blocks_when_baseline_rmse_is_zero() -> None:
+    rows = _regression_rows(220, mu_offset=0.5, sigma=1.0)
+    for row in rows:
+        row["train_outcome_mean"] = row["outcome_actual"]
+    quality, blockers = promote_regression_quality(rows)
+    assert quality == REGRESSION_STUB_QUALITY
+    assert "baseline RMSE is zero; skill undefined" in blockers
+
+
+def test_promote_regression_quality_blocks_mis_stated_sigma() -> None:
+    rows = _regression_rows(220, mu_offset=0.5, sigma=100.0)  # everything within 1 sigma
+    quality, blockers = promote_regression_quality(rows)
+    assert quality == REGRESSION_STUB_QUALITY
+    assert any("1-sigma coverage" in b for b in blockers)
+
+
+def test_promote_regression_quality_candidate_when_thresholds_met() -> None:
+    rows = _regression_rows(220, mu_offset=1.0, sigma=1.0)
+    # push ~30% of rows just outside 1 sigma so coverage lands in-bounds
+    for i, row in enumerate(rows):
+        if i % 10 < 3:
+            row["mu"] = float(row["outcome_actual"]) + 1.5
+    quality, blockers = promote_regression_quality(rows)
+    assert blockers == ()
+    assert quality == REGRESSION_CANDIDATE_QUALITY
