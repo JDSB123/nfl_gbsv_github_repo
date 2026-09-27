@@ -558,8 +558,18 @@ def _score_row(
         "p_model_home": round(p_home, 6) if config.selection_mode == "home_away" else None,
         "p_model_over": round(p_home, 6) if config.selection_mode == "over_under" else None,
         "p_market_pick_no_vig": round(market_pick, 6),
-        "p_market_home_no_vig": round(consensus_home, 6),
-        "p_market_away_no_vig": round(consensus_away, 6),
+        "p_market_home_no_vig": (
+            round(consensus_home, 6) if config.selection_mode == "home_away" else None
+        ),
+        "p_market_away_no_vig": (
+            round(consensus_away, 6) if config.selection_mode == "home_away" else None
+        ),
+        "p_market_over_no_vig": (
+            round(consensus_home, 6) if config.selection_mode == "over_under" else None
+        ),
+        "p_market_under_no_vig": (
+            round(consensus_away, 6) if config.selection_mode == "over_under" else None
+        ),
         "edge": round(edge, 6),
         "home_moneyline": _json_safe(feature.get("home_moneyline")),
         "away_moneyline": _json_safe(feature.get("away_moneyline")),
