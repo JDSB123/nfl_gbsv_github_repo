@@ -11,7 +11,7 @@ def test_evaluate_baseline_generates_metrics(mock_build: MagicMock, tmp_path: Pa
     data: list[dict[str, object]] = []
     for season in [2025]:
         for week in [1, 2, 3, 4]:
-            for game_idx in range(15):
+            for game_idx in range(30):
                 data.append(
                     {
                         "game_id": f"game_{season}_{week}_{game_idx}",
@@ -29,6 +29,7 @@ def test_evaluate_baseline_generates_metrics(mock_build: MagicMock, tmp_path: Pa
                         "rest_diff": 0,
                         "div_game": False,
                         "short_week": False,
+                        "market_home_prob_novig": 0.5 + game_idx / 100.0,
                     }
                 )
 

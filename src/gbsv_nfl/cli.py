@@ -957,6 +957,11 @@ def weekly_dry_run(
             "prediction_count": len(target_preds),
             "fold_skip_count": len(fold_skips),
         }
+        if quality_blockers:
+            typer.echo(
+                f"TARGET {target_column} failed promotion with blockers: {quality_blockers}",
+                err=True,
+            )
         for p in target_preds:
             p["model_quality"] = model_quality
             p["model_quality_blockers"] = list(quality_blockers)

@@ -897,6 +897,16 @@ def walk_forward_train_predict(
         raise KeyError(f"target column {target!r} is not present in the dataset")
 
     feature_cols = _available_feature_columns(df)
+    if target.startswith("home_win"):
+        allowed = {
+            "market_home_prob_novig",
+            "home_off_epa_roll_3",
+            "away_off_epa_roll_3",
+            "home_def_epa_roll_3",
+            "away_def_epa_roll_3",
+        }
+        feature_cols = [c for c in feature_cols if c in allowed]
+    
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
     df = df.dropna(subset=list(CORE_FEATURE_COLS)).copy()
     if dropped_core:
@@ -947,10 +957,12 @@ def walk_forward_train_predict(
         y_train = train_df[target]
 
         # Train base model
-        base_model = LogisticRegression(random_state=42, max_iter=1000, C=0.25)
-
-        # Calibrate out of fold
-        calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
+        if target.startswith("home_win"):
+            base_model = LogisticRegression(random_state=42, max_iter=1000, C=1.0)
+            calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
+        else:
+            base_model = LogisticRegression(random_state=42, max_iter=1000, C=0.25)
+            calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
 
         # Need at least 2 classes in all folds
         if len(y_train.unique()) < 2:
@@ -1190,6 +1202,9 @@ def walk_forward_regress_predict(
     df["_outcome"] = regression_outcome(df, target)
 
     feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
+    if line_column in df.columns and line_column not in feature_cols:
+        feature_cols.append(line_column)
+
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
     df = df.dropna(subset=list(CORE_FEATURE_COLS)).copy()
     if dropped_core:

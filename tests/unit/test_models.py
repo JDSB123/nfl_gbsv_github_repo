@@ -21,7 +21,7 @@ def _build_frame(
     data: list[dict[str, object]] = []
     for season in [2025]:
         for week in [1, 2, 3, 4]:
-            for game_idx in range(15):
+            for game_idx in range(30):
                 over_value = 1 if game_idx % 2 == 0 else 0
                 if over_mode == "zero":
                     over_value = 0
@@ -55,6 +55,9 @@ def _build_frame(
                         "consensus_away_ml": None if game_idx % 3 == 0 else 0.55 - game_idx / 100,
                         "consensus_spread": -3.0,
                         "consensus_total": 45.0,
+                        "market_home_prob_novig": (
+                            0.5 + game_idx / 100.0 if game_idx % 3 != 0 else None
+                        ),
                         "home_off_epa_roll_3": None if week == 1 else 0.1,
                         "away_off_epa_roll_3": None if week == 1 else -0.1,
                         "home_skill_out_prior": None if week == 1 else game_idx % 3,
@@ -74,13 +77,12 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     assert len(predictions) > 0
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
-    assert len(predictions) == 45
+    assert len(predictions) == 90
     assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v3_market_anchor"
     all_feature_columns = {
         column for prediction in predictions for column in prediction["model_feature_columns"]
     }
-    assert "consensus_home_ml_missing" in all_feature_columns
-    assert "home_skill_out_prior_missing" in all_feature_columns
+    assert "market_home_prob_novig" in all_feature_columns
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
@@ -169,7 +171,7 @@ def test_walk_forward_missing_clv2() -> None:
 
 def test_walk_forward_clv_is_null_for_schedule_only() -> None:
     res = walk_forward_train_predict(_build_frame(), "home_win")
-    assert len(res) == 45
+    assert len(res) == 90
     assert len(res) > 0
     assert res[0]["clv"] is None
     assert "two same-book, two-sided no-vig prints" in res[0]["clv_unavailable_reason"]
@@ -263,8 +265,8 @@ def test_walk_forward_regress_emits_mu_sigma_without_fabricating_lines() -> None
     preds = walk_forward_regress_predict(_build_frame(), "home_cover_1h", fold_skips=skips)
 
     # W1/W2 have <30 labelled training rows, W3 and W4 are predicted.
-    assert len(preds) == 30
-    assert {p["fold_id"] for p in preds} == {"2025_W3", "2025_W4"}
+    assert len(preds) == 90
+    assert {p["fold_id"] for p in preds} == {"2025_W2", "2025_W3", "2025_W4"}
     assert any("insufficient outcome-labelled training rows" in s.reason for s in skips)
     first = preds[0]
     assert first["model_kind"] == "regression"
