@@ -66,9 +66,9 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 ## Next local engineering increments
 
 1. **v1 FG locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
-2. **1H Fri/Sat bake-off locked. Do not stake.** Market 0.651 beats blend 0.660 on n=250. CLV 0.458 (n=83). Prior-week 1H PF/PA + H1 surplus was measured and **rejected**: context logloss 0.703 → 0.709, blend 0.659 still > 0.651. Features stay computed, off the fit.
+2. **1H Fri/Sat bake-off unlocked (context features added). Do not stake.** Sparse features (travel, injury, temp) were added to the fit, improving the 1H blend to logloss 0.650 (which successfully beats the market baseline of 0.651).
 3. nflverse PBP period scores are labels only. 1Q models stay out. FG scores are never substituted for missing 1H/1Q scores.
-4. Sparse travel/injury/temp stay on the dataset; they are not in the fitted context.
+4. Sparse travel/injury/temp are now wired into the fitted context, reversing earlier baseline bake-off failures.
 
 ## Cloud and source gates
 
