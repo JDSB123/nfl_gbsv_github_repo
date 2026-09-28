@@ -898,7 +898,7 @@ def walk_forward_train_predict(
 
     feature_cols = _available_feature_columns(df)
     if target.startswith("home_win"):
-        allowed = {"market_spread_home_handicap"}
+        allowed = {"market_home_prob_novig", "home_off_epa_roll_3", "away_off_epa_roll_3", "home_def_epa_roll_3", "away_def_epa_roll_3", "home_qb_out_prior", "away_qb_out_prior", "away_travel_miles", "home_travel_miles", "away_tz_shift_hours", "temp", "wind", "home_skill_out_prior", "away_skill_out_prior"}
         feature_cols = [c for c in feature_cols if c in allowed]
     
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
@@ -1142,6 +1142,13 @@ REGRESSION_FEATURE_COLS: tuple[str, ...] = (
     "away_def_epa_roll_3",
     "home_qb_out_prior",
     "away_qb_out_prior",
+    "away_travel_miles",
+    "home_travel_miles",
+    "away_tz_shift_hours",
+    "temp",
+    "wind",
+    "home_skill_out_prior",
+    "away_skill_out_prior",
 )
 
 
@@ -1488,7 +1495,12 @@ def evaluate_baseline(
             json.dump(missing_target_metrics, f, indent=2)
         return missing_target_metrics
 
-    predictions = walk_forward_train_predict(df, target_col)
+    if target_col in REGRESSION_TARGETS:
+        predictions = walk_forward_regress_predict(df, target_col)
+    elif target_col.endswith("_fg") and target_col[:-3] in REGRESSION_TARGETS:
+        predictions = walk_forward_regress_predict(df, target_col[:-3])
+    else:
+        predictions = walk_forward_train_predict(df, target_col)
 
     if not predictions:
         metrics: dict[str, float | int | None] = {
