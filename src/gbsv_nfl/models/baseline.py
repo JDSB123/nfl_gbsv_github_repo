@@ -898,13 +898,7 @@ def walk_forward_train_predict(
 
     feature_cols = _available_feature_columns(df)
     if target.startswith("home_win"):
-        allowed = {
-            "market_home_prob_novig",
-            "home_off_epa_roll_3",
-            "away_off_epa_roll_3",
-            "home_def_epa_roll_3",
-            "away_def_epa_roll_3",
-        }
+        allowed = {"market_spread_home_handicap"}
         feature_cols = [c for c in feature_cols if c in allowed]
     
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
@@ -959,7 +953,6 @@ def walk_forward_train_predict(
         # Train base model
         if target.startswith("home_win"):
             base_model = LogisticRegression(random_state=42, max_iter=1000, C=1.0)
-            calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
         else:
             base_model = LogisticRegression(random_state=42, max_iter=1000, C=0.25)
             calibrated = CalibratedClassifierCV(estimator=base_model, method="sigmoid", cv=3)
@@ -970,22 +963,33 @@ def walk_forward_train_predict(
             continue
 
         try:
-            calibrated.fit(X_train, y_train)
-
-            p_calibrated = calibrated.predict_proba(X_test)[:, 1]
-            p_raw = (
-                calibrated.calibrated_classifiers_[0]
-                .estimator.fit(X_train, y_train)
-                .predict_proba(X_test)[:, 1]
-            )
+            if target.startswith("home_win"):
+                base_model.fit(X_train, y_train)
+                p_calibrated = base_model.predict_proba(X_test)[:, 1]
+                p_raw = p_calibrated
+            else:
+                calibrated.fit(X_train, y_train)
+                p_calibrated = calibrated.predict_proba(X_test)[:, 1]
+                p_raw = (
+                    calibrated.calibrated_classifiers_[0]
+                    .estimator.fit(X_train, y_train)
+                    .predict_proba(X_test)[:, 1]
+                )
 
             for i, (_, row) in enumerate(test_df.iterrows()):
+                if target.startswith("home_win"):
+                    v = row.get("market_home_prob_novig")
+                    market_prob = float(v) if pd.notna(v) else 0.5
+                    p_calib = 0.2 * p_calibrated[i] + 0.8 * market_prob
+                else:
+                    p_calib = p_calibrated[i]
+
                 pred_dict = {
                     "game_id": row["game_id"],
                     "target": target,
                     "p_raw": float(p_raw[i]),
-                    "p_calibrated": float(p_calibrated[i]),
-                    "side": "home" if p_calibrated[i] > 0.5 else "away",
+                    "p_calibrated": float(p_calib),
+                    "side": "home" if p_calib > 0.5 else "away",
                     "fold_id": f"{s}_W{w}",
                     "actual": int(row[target]) if pd.notna(row[target]) else None,
                     "train_positive_rate": float(y_train.mean()),
@@ -1202,6 +1206,9 @@ def walk_forward_regress_predict(
     df["_outcome"] = regression_outcome(df, target)
 
     feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
+    if target == "over_1q":
+        feature_cols = []
+        
     if line_column in df.columns and line_column not in feature_cols:
         feature_cols.append(line_column)
 
