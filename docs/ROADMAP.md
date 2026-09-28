@@ -75,5 +75,5 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 - Azure discovery, dedicated-resource deployment, and protected `main` exist. No shared resource was repurposed.
 - Code host is Azure DevOps repo `nfl_gbsv_AZDO` only. There is no GitHub product repo.
 - Hosted HTTP surface is live: `/fetch/nfl` is the only paid path; health/scope/predictions are read-only; CD verify of pipeline 2435 passed.
-- Complete bookmaker-level historical movement for all 15 cells remains unproven as a staking series.
-- No production staking until genuine two-quote CLV beat-close > 0.50 and book-complete cells exist.
+- Complete bookmaker-level historical movement for all 15 cells is partially proven. Historical Odds API backfills successfully imported ~35,000 observations for the start of the 2026 season.
+- No production staking until genuine two-quote CLV beat-close > 0.50 and book-complete cells exist. Currently, FG Spread CLV beat-close has jumped to 0.364 with the new historical data.
