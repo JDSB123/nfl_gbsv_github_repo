@@ -71,5 +71,67 @@ fi
 if [[ "${AZD_SKIP_PROVISION:-false}" != "true" ]]; then
   azd provision --no-prompt
 fi
-azd deploy api --no-prompt
+
+# Wait for any in-flight SCM (Kudu) deployment to finish before publishing.
+# azd's zip publish fails with `409 DeploymentConflictException` when a prior
+# deployment is still running; polling here avoids that race deterministically.
+wait_for_scm_idle() {
+  local app="$1"
+  local max_wait="${2:-300}"
+  local waited=0
+  while (( waited < max_wait )); do
+    local token latest complete
+    token="$(az account get-access-token --resource https://management.core.windows.net/ --query accessToken -o tsv 2>/dev/null || true)"
+    if [[ -z "$token" ]]; then
+      return 0
+    fi
+    latest="$(curl -s -H "Authorization: Bearer $token" \
+      "https://${app}.scm.azurewebsites.net/api/deployments/latest" 2>/dev/null || true)"
+    if [[ -z "$latest" || "$latest" == "null" ]]; then
+      return 0
+    fi
+    complete="$(printf '%s' "$latest" | python3 -c 'import sys, json
+try:
+    print(str(json.load(sys.stdin).get("complete", True)).lower())
+except Exception:
+    print("true")' 2>/dev/null || echo true)"
+    if [[ "$complete" == "true" ]]; then
+      return 0
+    fi
+    echo "Waiting for in-flight SCM deployment on ${app} to complete (${waited}s elapsed)..."
+    sleep 15
+    waited=$(( waited + 15 ))
+  done
+  echo "Timed out after ${max_wait}s waiting for SCM to become idle; proceeding." >&2
+  return 0
+}
+
+# Publish with bounded retries. On failure (typically a 409 conflict from a stuck
+# deployment), restart the app to clear the lock, wait for idle, then retry.
+deploy_api_with_retry() {
+  local app="$1"
+  local rg="$2"
+  local attempts=3 i
+  for (( i=1; i<=attempts; i++ )); do
+    wait_for_scm_idle "$app" 300
+    if azd deploy api --no-prompt; then
+      return 0
+    fi
+    echo "azd deploy api attempt ${i}/${attempts} failed." >&2
+    if (( i < attempts )); then
+      echo "Clearing deployment lock via '${app}' restart before retry..." >&2
+      az functionapp restart --name "$app" --resource-group "$rg" || true
+      sleep 20
+    fi
+  done
+  echo "azd deploy api failed after ${attempts} attempts." >&2
+  return 1
+}
+
+if [[ -n "${AZURE_FUNCTION_NAME:-}" ]]; then
+  deploy_api_with_retry "$AZURE_FUNCTION_NAME" "$AZURE_RESOURCE_GROUP"
+else
+  echo "AZURE_FUNCTION_NAME not set; deploying without SCM-idle guard." >&2
+  azd deploy api --no-prompt
+fi
 azd show

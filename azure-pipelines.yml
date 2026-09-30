@@ -77,6 +77,7 @@ stages:
                       export AZD_ENV_NAME="$(azdEnvironmentName)"
                       export AZURE_LOCATION="$(azureLocation)"
                       export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                       export AZD_PREVIEW="false"
                       export AZD_SKIP_PROVISION="true"
                       scripts/ado/deploy_nonprod.sh
