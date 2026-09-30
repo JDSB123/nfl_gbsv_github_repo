@@ -1228,9 +1228,6 @@ def walk_forward_regress_predict(
     df["_outcome"] = regression_outcome(df, target)
 
     feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
-    if target == "over_1q":
-        feature_cols = []
-        
     if line_column in df.columns and line_column not in feature_cols:
         feature_cols.append(line_column)
 
