@@ -181,7 +181,7 @@ def promote_model_quality(
     *,
     min_prediction_rows: int = 200,
     min_labeled_rows: int = 100,
-    max_logloss: float = 0.90,
+    max_logloss: float = 0.85,
     min_skill_vs_constant: float = 0.0,
 ) -> tuple[str, tuple[str, ...]]:
     """Promote a classification target only with out-of-sample skill.
@@ -898,7 +898,22 @@ def walk_forward_train_predict(
 
     feature_cols = _available_feature_columns(df)
     if target.startswith("home_win"):
-        allowed = {"market_home_prob_novig", "home_off_epa_roll_3", "away_off_epa_roll_3", "home_def_epa_roll_3", "away_def_epa_roll_3", "home_qb_out_prior", "away_qb_out_prior", "away_travel_miles", "home_travel_miles", "away_tz_shift_hours", "temp", "wind", "home_skill_out_prior", "away_skill_out_prior"}
+        allowed = {
+            "market_home_prob_novig",
+            "home_off_epa_roll_3",
+            "away_off_epa_roll_3",
+            "home_def_epa_roll_3",
+            "away_def_epa_roll_3",
+            "home_qb_out_prior",
+            "away_qb_out_prior",
+            "away_travel_miles",
+            "home_travel_miles",
+            "away_tz_shift_hours",
+            "temp",
+            "wind",
+            "home_skill_out_prior",
+            "away_skill_out_prior",
+        }
         feature_cols = [c for c in feature_cols if c in allowed]
     
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
@@ -1255,8 +1270,11 @@ def walk_forward_regress_predict(
             train_df, test_df, feature_cols
         )
         y_train = train_df["_outcome"].astype(float)
+        weeks_ago = (s - train_df["season"]) * 18 + (w - train_df["week"])
+        sample_weight = (0.85 ** weeks_ago).values
+
         model = RidgeCV(alphas=REGRESSION_ALPHA_GRID)
-        model.fit(X_train, y_train)
+        model.fit(X_train, y_train, sample_weight=sample_weight)
         ridge_alpha = float(model.alpha_)
         residuals = y_train - model.predict(X_train)
         dof = max(len(residuals) - X_train.shape[1] - 1, 1)

@@ -385,10 +385,6 @@ def coverage_report(
     )
 
 
-if __name__ == "__main__":
-    app()
-
-
 @reports.command("freshness")
 def freshness_report(
     provider_timestamp_date: Annotated[
@@ -1078,3 +1074,7 @@ def _required_string(payload: dict[str, object], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"missing required string field: {key}")
     return value
+
+
+if __name__ == "__main__":
+    app()

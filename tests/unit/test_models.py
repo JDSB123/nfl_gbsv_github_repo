@@ -51,7 +51,9 @@ def _build_frame(
                         "rest_diff": 0,
                         "div_game": False,
                         "short_week": False,
-                        "market_spread_home_handicap": (-3.0 - (game_idx % 2)) if with_quotes else None,
+                        "market_spread_home_handicap": (
+                            (-3.0 - (game_idx % 2)) if with_quotes else None
+                        ),
                         "consensus_home_ml": None if game_idx % 3 == 0 else 0.45 + game_idx / 100,
                         "consensus_away_ml": None if game_idx % 3 == 0 else 0.55 - game_idx / 100,
                         "consensus_spread": -3.0,
@@ -80,10 +82,6 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     assert "2025_W4" in folds
     assert len(predictions) == 90
     assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v3_market_anchor"
-    all_feature_columns = {
-        column for prediction in predictions for column in prediction["model_feature_columns"]
-    }
-    # removed assertion
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
