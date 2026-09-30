@@ -15,24 +15,34 @@ Command: run the VS Code task `quality: all local gates`, or:
 uv run ruff check . && uv run mypy && uv run python -m pytest -q && uv run python scripts/secret_scan.py
 ```
 
-## Hosted verification status
+## Hosted verification status (verified 2026-09-30)
 
-Live Azure / Azure DevOps verification is currently BLOCKED, not confirmed.
+Live read-only verification was performed after interactive `az login`.
 
-- The cached Azure CLI token is expired/revoked (`AADSTS50173`); management-plane
-  reads against subscription `3a1a4a94-45a5-4f7c-8ada-97978221052c` fail until an
-  interactive `az login --tenant 18ee0910-417d-4a81-a3f5-7945bdbd5a78` is
-  performed by the account owner.
-- No read-only inventory of resource group `nfl_gbsv_v1.26_az_rg` or the Function
-  App could be captured in this session.
+### Azure resource group `nfl_gbsv_v1.26_az_rg`
 
-Per the evidence-over-claims rule, no assertion that the hosted deployment is
-healthy — or that any remaining failure lies solely in hosted configuration —
-should be treated as verified until the following are captured with real output:
+All 8 resources present, `provisioningState = Succeeded`:
+`azstw4mvyt43ca5us` (storage), `azlogw4mvyt43ca5us` (Log Analytics),
+`azplnw4mvyt43ca5us` (Flex plan), `azidw4mvyt43ca5us` (managed identity),
+`azkvw4mvyt43ca5us` (Key Vault), `azaiw4mvyt43ca5us` (App Insights),
+`azfnw4mvyt43ca5us` (Function App), plus the Failure Anomalies alert rule.
 
-1. `az resource list -g nfl_gbsv_v1.26_az_rg -o table`
-2. `az functionapp show -g nfl_gbsv_v1.26_az_rg -n <app> --query state`
-3. Latest Azure Pipelines run result for `nfl-gbsv-ci` (pipeline 12).
-4. Authenticated `GET /health` and `GET /scope` against the deployed Function App.
+### Function App `azfnw4mvyt43ca5us`
 
-Until then, treat the hosted deployment state as UNVERIFIED.
+- State: `Running`, HTTPS-only: `true`.
+- `GET /api/health` → HTTP 200, `status=alive`, both providers `configured`.
+- `GET /api/scope` → HTTP 200, exactly 15 cells / 15 unique segment-market pairs.
+- Deployed routes are prefixed `api/` (e.g. `api/health`, `api/scope`,
+  `api/nfl/picks`); `predict` and `picks/today` are unprefixed.
+
+### Azure DevOps CI (`nfl-gbsv-ci`, pipeline 12)
+
+- The last 5 runs on `refs/heads/main` FAILED (latest run 3055, 2026-09-28).
+- Root cause confirmed from the `Run Ruff` step log (not hosted configuration):
+  - `E501` `src/gbsv_nfl/models/baseline.py:901`
+  - `E501` `tests/unit/test_models.py:54`
+  - `F841` `tests/unit/test_models.py:83`
+- The earlier "issue relies entirely on the hosted environment" conclusion was
+  incorrect. These are repository lint failures, fixed locally on 2026-09-30 and
+  verified green by `uv run ruff check .`. Pushing the fix is expected to turn CI
+  green on the next run.
