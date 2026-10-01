@@ -12,6 +12,7 @@ import typer
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.cli_models import models_app
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
+from gbsv_nfl.evaluation.clv_report import GameMeta
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
 from gbsv_nfl.evaluation.picks import (
     DEFAULT_LOOKAHEAD_HOURS,
@@ -1023,6 +1024,17 @@ def weekly_dry_run(
     # Also write features
     df.to_json(out_dir / "features.json", orient="records", indent=2)
 
+    # Join captured same-book two-sided prints to populate real per-prediction CLV,
+    # replacing the modelling-stage ``clv=None`` placeholders where the silver store
+    # has comparable prints. Informational only: CLV is not a promotion gate input.
+    _enrich_predictions_with_clv(settings, out_dir, preds)
+    with open(out_dir / "predictions.json", "w") as f:
+        json.dump(preds, f, indent=2, allow_nan=False)
+
+    # Recompute the informational CLV metrics from the real joined values so
+    # model_quality.json agrees with predictions.json. CLV is not a gate input.
+    _apply_real_clv_metrics(preds, quality_by_target)
+
     # Read-only forward CLV diagnostic over captured same-book two-sided prints.
     # Not a promotion gate; records whether the model's picked sides beat the close.
     _write_clv_report(settings, out_dir)
@@ -1070,13 +1082,92 @@ def weekly_dry_run(
     )
 
 
+def _game_meta_from_feature_rows(
+    features: list[dict[str, object]],
+) -> dict[str, GameMeta]:
+    """Build the game_id -> GameMeta map used by the CLV join and report."""
+    game_meta: dict[str, GameMeta] = {}
+    for feature_row in features:
+        game_id = feature_row.get("game_id")
+        home_team_id = feature_row.get("home_team_id")
+        away_team_id = feature_row.get("away_team_id")
+        kickoff_raw = feature_row.get("kickoff_utc")
+        if not (game_id and home_team_id and away_team_id and kickoff_raw):
+            continue
+        game_meta[str(game_id)] = GameMeta(
+            home_team_id=str(home_team_id),
+            away_team_id=str(away_team_id),
+            kickoff_utc=datetime.fromisoformat(str(kickoff_raw)),
+        )
+    return game_meta
+
+
+def _enrich_predictions_with_clv(
+    settings: Settings, run_dir: Path, predictions: list[dict[str, object]]
+) -> None:
+    """Populate real per-prediction ``clv`` from captured same-book prints.
+
+    Mutates ``predictions`` in place. Where a comparable same-book, two-sided
+    no-vig CLV exists it replaces the modelling-stage ``clv=None`` placeholder and
+    clears the stale ``clv_unavailable_reason``; otherwise it records the concrete
+    missingness reason from the silver join. Never raises: the pipeline must not
+    fail on this informational enrichment.
+    """
+    try:
+        from gbsv_nfl.evaluation.clv_report import per_prediction_clv
+
+        features = json.loads((run_dir / "features.json").read_text())
+        game_meta = _game_meta_from_feature_rows(features)
+        observations = ObservationStore(settings.gbsv_nfl_data_dir).all()
+        outcomes = per_prediction_clv(predictions, game_meta, observations)
+        for prediction in predictions:
+            key = (str(prediction.get("game_id")), str(prediction.get("target")))
+            outcome = outcomes.get(key)
+            if outcome is None:
+                continue
+            prediction["clv"] = outcome.signed_clv
+            if outcome.signed_clv is not None:
+                prediction.pop("clv_unavailable_reason", None)
+            else:
+                prediction["clv_unavailable_reason"] = outcome.unavailable_reason
+    except Exception as error:  # informational only; must not fail the pipeline
+        typer.echo(f"CLV enrichment skipped: {type(error).__name__}: {error}", err=True)
+
+
+def _apply_real_clv_metrics(
+    predictions: list[dict[str, object]],
+    quality_by_target: dict[str, dict[str, object]],
+) -> None:
+    """Recompute ``clv_mean``/``clv_median`` per target from joined CLV values.
+
+    Keeps ``model_quality.json`` consistent with the real per-prediction CLV now
+    in ``predictions.json``. Informational only: never affects promotion state.
+    """
+    from statistics import fmean, median
+
+    clv_by_target: dict[str, list[float]] = {}
+    for prediction in predictions:
+        value = prediction.get("clv")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            clv_by_target.setdefault(str(prediction.get("target")), []).append(float(value))
+    for target, quality in quality_by_target.items():
+        metrics = quality.get("metrics")
+        if not isinstance(metrics, dict):
+            continue
+        values = clv_by_target.get(target, [])
+        metrics["clv_mean"] = fmean(values) if values else None
+        metrics["clv_median"] = float(median(values)) if values else None
+        metrics["clv_sample_n"] = len(values)
+
+
+
 def _build_clv_report_payload(settings: Settings, run_dir: Path) -> dict[str, object]:
     """Build the read-only CLV report payload from a pipeline run directory.
 
     Shared by the ``reports clv`` command and the pipeline writer so both use one
     code path. Not a promotion gate.
     """
-    from gbsv_nfl.evaluation.clv_report import GameMeta, build_clv_report, report_to_dict
+    from gbsv_nfl.evaluation.clv_report import build_clv_report, report_to_dict
 
     data_dir = settings.gbsv_nfl_data_dir
     predictions_raw = json.loads((run_dir / "predictions.json").read_text())
@@ -1088,19 +1179,7 @@ def _build_clv_report_payload(settings: Settings, run_dir: Path) -> dict[str, ob
         raise RuntimeError(f"{run_dir / 'predictions.json'} does not contain a prediction list")
 
     features = json.loads((run_dir / "features.json").read_text())
-    game_meta: dict[str, GameMeta] = {}
-    for feature_row in features:
-        game_id = feature_row.get("game_id")
-        home_team_id = feature_row.get("home_team_id")
-        away_team_id = feature_row.get("away_team_id")
-        kickoff_raw = feature_row.get("kickoff_utc")
-        if not (game_id and home_team_id and away_team_id and kickoff_raw):
-            continue
-        game_meta[game_id] = GameMeta(
-            home_team_id=home_team_id,
-            away_team_id=away_team_id,
-            kickoff_utc=datetime.fromisoformat(kickoff_raw),
-        )
+    game_meta = _game_meta_from_feature_rows(features)
 
     observations = ObservationStore(data_dir).all()
     report = build_clv_report(predictions, game_meta, observations)

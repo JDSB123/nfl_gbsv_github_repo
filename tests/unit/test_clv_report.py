@@ -10,6 +10,7 @@ from gbsv_nfl.evaluation.clv_report import (
     target_to_cell,
 )
 from gbsv_nfl.settings import Settings
+from gbsv_nfl.storage.observations import ObservationStore
 
 KICKOFF = datetime(2026, 9, 22, 0, tzinfo=UTC)
 
@@ -184,4 +185,90 @@ def test_write_clv_report_is_resilient_and_always_writes_json(tmp_path: Path) ->
     payload = json.loads(report_path.read_text())
     assert "error" in payload
     assert payload["note"] == "read-only diagnostic; not a promotion gate"
+
+
+def test_per_prediction_clv_populates_real_values_and_reasons() -> None:
+    from gbsv_nfl.evaluation.clv_report import REASON_NO_OBSERVATIONS, per_prediction_clv
+
+    opening = KICKOFF - timedelta(hours=6)
+    closing = KICKOFF - timedelta(minutes=10)
+    observations = (
+        # g1 moneyline: home steams in -> positive CLV for home.
+        _quote(opening, "IND", 2.0, game_id="g1"),
+        _quote(opening, "BAL", 2.0, game_id="g1"),
+        _quote(closing, "IND", 1.8, game_id="g1"),
+        _quote(closing, "BAL", 2.2, game_id="g1"),
+    )
+    predictions: list[dict[str, object]] = [
+        {"game_id": "g1", "target": "home_win", "side": "home"},
+        # g1 total has no captured prints -> no_observations reason.
+        {"game_id": "g1", "target": "over", "side": "over"},
+        # g2 has meta but no prints at all.
+        {"game_id": "g2", "target": "home_win", "side": "home"},
+        # invalid side is skipped entirely (caller keeps its existing value).
+        {"game_id": "g1", "target": "home_cover", "side": None},
+    ]
+    game_meta = {
+        "g1": GameMeta(home_team_id="IND", away_team_id="BAL", kickoff_utc=KICKOFF),
+        "g2": GameMeta(home_team_id="KC", away_team_id="DEN", kickoff_utc=KICKOFF),
+    }
+    outcomes = per_prediction_clv(predictions, game_meta, observations)
+
+    scored = outcomes[("g1", "home_win")]
+    assert scored.signed_clv is not None
+    assert scored.signed_clv > 0.0
+    assert scored.unavailable_reason is None
+
+    assert outcomes[("g1", "over")].signed_clv is None
+    assert outcomes[("g1", "over")].unavailable_reason == REASON_NO_OBSERVATIONS
+    assert outcomes[("g2", "home_win")].unavailable_reason == REASON_NO_OBSERVATIONS
+    # Invalid side row is omitted so the caller does not overwrite its value.
+    assert ("g1", "home_cover") not in outcomes
+
+
+def test_enrich_predictions_with_clv_replaces_placeholders(tmp_path: Path) -> None:
+    import json
+
+    from gbsv_nfl import cli
+
+    opening = KICKOFF - timedelta(hours=6)
+    closing = KICKOFF - timedelta(minutes=10)
+    observations = [
+        _quote(opening, "IND", 2.0, game_id="g1"),
+        _quote(opening, "BAL", 2.0, game_id="g1"),
+        _quote(closing, "IND", 1.8, game_id="g1"),
+        _quote(closing, "BAL", 2.2, game_id="g1"),
+    ]
+    data_dir = tmp_path
+    store = ObservationStore(data_dir)
+    store.persist(observations)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    features = [
+        {
+            "game_id": "g1",
+            "home_team_id": "IND",
+            "away_team_id": "BAL",
+            "kickoff_utc": KICKOFF.isoformat(),
+        }
+    ]
+    (run_dir / "features.json").write_text(json.dumps(features))
+
+    predictions: list[dict[str, object]] = [
+        {
+            "game_id": "g1",
+            "target": "home_win",
+            "side": "home",
+            "clv": None,
+            "clv_unavailable_reason": "signed CLV requires two same-book prints",
+        }
+    ]
+    settings = Settings(gbsv_nfl_data_dir=data_dir)
+    cli._enrich_predictions_with_clv(settings, run_dir, predictions)
+
+    assert predictions[0]["clv"] is not None
+    assert float(predictions[0]["clv"]) > 0.0  # type: ignore[arg-type]
+    assert "clv_unavailable_reason" not in predictions[0]
+
 
