@@ -385,6 +385,80 @@ def coverage_report(
     )
 
 
+@reports.command("clv")
+def clv_report(
+    pipeline_dir: Annotated[
+        str | None,
+        typer.Option(
+            "--pipeline-dir",
+            help="Pipeline run directory with predictions.json and features.json; "
+            "defaults to the latest under data/pipeline/",
+        ),
+    ] = None,
+) -> None:
+    """Emit a read-only, strict same-book CLV report for a pipeline run.
+
+    Diagnostic only: this report is not wired into any model promotion gate. CLV is
+    reported exactly where two comparable same-book, two-sided no-vig pre-kickoff
+    prints exist; no line-value equivalence is assumed where lines moved.
+    """
+    from gbsv_nfl.evaluation.clv_report import GameMeta, build_clv_report, report_to_dict
+
+    settings = get_settings()
+    if pipeline_dir is not None:
+        run_dir = Path(pipeline_dir)
+    else:
+        candidates = sorted(
+            p for p in (settings.gbsv_nfl_data_dir / "pipeline").glob("*") if p.is_dir()
+        )
+        if not candidates:
+            raise typer.BadParameter("no pipeline run directories found under data/pipeline/")
+        run_dir = candidates[-1]
+
+    predictions_path = run_dir / "predictions.json"
+    features_path = run_dir / "features.json"
+    if not predictions_path.exists():
+        raise typer.BadParameter(f"missing {predictions_path}")
+    if not features_path.exists():
+        raise typer.BadParameter(f"missing {features_path}")
+
+    predictions_raw = json.loads(predictions_path.read_text())
+    if isinstance(predictions_raw, dict):
+        predictions = predictions_raw.get("predictions", predictions_raw.get("rows", []))
+    else:
+        predictions = predictions_raw
+    if not isinstance(predictions, list):
+        raise typer.BadParameter(f"{predictions_path} does not contain a prediction list")
+
+    features = json.loads(features_path.read_text())
+    game_meta: dict[str, GameMeta] = {}
+    for feature_row in features:
+        game_id = feature_row.get("game_id")
+        home_team_id = feature_row.get("home_team_id")
+        away_team_id = feature_row.get("away_team_id")
+        kickoff_raw = feature_row.get("kickoff_utc")
+        if not (game_id and home_team_id and away_team_id and kickoff_raw):
+            continue
+        game_meta[game_id] = GameMeta(
+            home_team_id=home_team_id,
+            away_team_id=away_team_id,
+            kickoff_utc=datetime.fromisoformat(kickoff_raw),
+        )
+
+    observations = ObservationStore(settings.gbsv_nfl_data_dir).all()
+    report = build_clv_report(predictions, game_meta, observations)
+    typer.echo(
+        json.dumps(
+            {
+                "pipeline_dir": str(run_dir),
+                "note": "read-only diagnostic; not a promotion gate",
+                **report_to_dict(report),
+            },
+            indent=2,
+        )
+    )
+
+
 @reports.command("freshness")
 def freshness_report(
     provider_timestamp_date: Annotated[
