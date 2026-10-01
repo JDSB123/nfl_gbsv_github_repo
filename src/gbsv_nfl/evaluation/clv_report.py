@@ -175,6 +175,51 @@ def game_signed_clv_across_books(
     ).signed_clv
 
 
+def per_prediction_clv(
+    predictions: Sequence[Mapping[str, object]],
+    game_meta: Mapping[str, GameMeta],
+    observations: Sequence[OddsObservation],
+) -> dict[tuple[str, str], GameClvOutcome]:
+    """Real per-``(game_id, target)`` signed CLV from captured same-book prints.
+
+    Drives the strict :func:`same_book_two_sided_clv` primitive (via
+    :func:`game_clv_outcome_across_books`) for every prediction that carries a
+    valid picked side and game metadata. Rows without a valid side or metadata
+    are omitted so callers keep their existing value. Rows with metadata but no
+    captured prints are returned with ``REASON_NO_OBSERVATIONS`` so missingness
+    is surfaced rather than hidden. No line-value equivalence is assumed.
+    """
+    index = _index_observations(observations)
+    outcomes: dict[tuple[str, str], GameClvOutcome] = {}
+    for prediction in predictions:
+        target = prediction.get("target")
+        side = prediction.get("side")
+        game_id = prediction.get("game_id")
+        if not isinstance(target, str) or not isinstance(game_id, str):
+            continue
+        if side not in _VALID_SELECTIONS:
+            continue
+        meta = game_meta.get(game_id)
+        if meta is None:
+            continue
+        segment, market = target_to_cell(target)
+        observations_for_cell = index.get((game_id, segment, market), [])
+        if not observations_for_cell:
+            outcomes[(game_id, target)] = GameClvOutcome(
+                signed_clv=None, unavailable_reason=REASON_NO_OBSERVATIONS
+            )
+            continue
+        outcomes[(game_id, target)] = game_clv_outcome_across_books(
+            observations_for_cell,
+            game_id=game_id,
+            segment=segment,
+            market=market,
+            meta=meta,
+            selection_side=side,  # type: ignore[arg-type]
+        )
+    return outcomes
+
+
 def build_clv_report(
     predictions: Sequence[Mapping[str, object]],
     game_meta: Mapping[str, GameMeta],
