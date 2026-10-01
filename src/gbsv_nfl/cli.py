@@ -26,7 +26,7 @@ from gbsv_nfl.evaluation.readiness_strict import (
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
-from gbsv_nfl.settings import get_settings
+from gbsv_nfl.settings import Settings, get_settings
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -402,8 +402,6 @@ def clv_report(
     reported exactly where two comparable same-book, two-sided no-vig pre-kickoff
     prints exist; no line-value equivalence is assumed where lines moved.
     """
-    from gbsv_nfl.evaluation.clv_report import GameMeta, build_clv_report, report_to_dict
-
     settings = get_settings()
     if pipeline_dir is not None:
         run_dir = Path(pipeline_dir)
@@ -422,41 +420,7 @@ def clv_report(
     if not features_path.exists():
         raise typer.BadParameter(f"missing {features_path}")
 
-    predictions_raw = json.loads(predictions_path.read_text())
-    if isinstance(predictions_raw, dict):
-        predictions = predictions_raw.get("predictions", predictions_raw.get("rows", []))
-    else:
-        predictions = predictions_raw
-    if not isinstance(predictions, list):
-        raise typer.BadParameter(f"{predictions_path} does not contain a prediction list")
-
-    features = json.loads(features_path.read_text())
-    game_meta: dict[str, GameMeta] = {}
-    for feature_row in features:
-        game_id = feature_row.get("game_id")
-        home_team_id = feature_row.get("home_team_id")
-        away_team_id = feature_row.get("away_team_id")
-        kickoff_raw = feature_row.get("kickoff_utc")
-        if not (game_id and home_team_id and away_team_id and kickoff_raw):
-            continue
-        game_meta[game_id] = GameMeta(
-            home_team_id=home_team_id,
-            away_team_id=away_team_id,
-            kickoff_utc=datetime.fromisoformat(kickoff_raw),
-        )
-
-    observations = ObservationStore(settings.gbsv_nfl_data_dir).all()
-    report = build_clv_report(predictions, game_meta, observations)
-    typer.echo(
-        json.dumps(
-            {
-                "pipeline_dir": str(run_dir),
-                "note": "read-only diagnostic; not a promotion gate",
-                **report_to_dict(report),
-            },
-            indent=2,
-        )
-    )
+    typer.echo(json.dumps(_build_clv_report_payload(settings, run_dir), indent=2))
 
 
 @reports.command("freshness")
@@ -1059,6 +1023,10 @@ def weekly_dry_run(
     # Also write features
     df.to_json(out_dir / "features.json", orient="records", indent=2)
 
+    # Read-only forward CLV diagnostic over captured same-book two-sided prints.
+    # Not a promotion gate; records whether the model's picked sides beat the close.
+    _write_clv_report(settings, out_dir)
+
     (out_dir / "model_quality.json").write_text(
         json.dumps(
             {
@@ -1100,6 +1068,60 @@ def weekly_dry_run(
         f"Pipeline dry-run complete for season {season} "
         f"(ingestion_errors={len(ingestion_errors)}, source_gaps={len(source_gaps)})"
     )
+
+
+def _build_clv_report_payload(settings: Settings, run_dir: Path) -> dict[str, object]:
+    """Build the read-only CLV report payload from a pipeline run directory.
+
+    Shared by the ``reports clv`` command and the pipeline writer so both use one
+    code path. Not a promotion gate.
+    """
+    from gbsv_nfl.evaluation.clv_report import GameMeta, build_clv_report, report_to_dict
+
+    data_dir = settings.gbsv_nfl_data_dir
+    predictions_raw = json.loads((run_dir / "predictions.json").read_text())
+    if isinstance(predictions_raw, dict):
+        predictions = predictions_raw.get("predictions", predictions_raw.get("rows", []))
+    else:
+        predictions = predictions_raw
+    if not isinstance(predictions, list):
+        raise RuntimeError(f"{run_dir / 'predictions.json'} does not contain a prediction list")
+
+    features = json.loads((run_dir / "features.json").read_text())
+    game_meta: dict[str, GameMeta] = {}
+    for feature_row in features:
+        game_id = feature_row.get("game_id")
+        home_team_id = feature_row.get("home_team_id")
+        away_team_id = feature_row.get("away_team_id")
+        kickoff_raw = feature_row.get("kickoff_utc")
+        if not (game_id and home_team_id and away_team_id and kickoff_raw):
+            continue
+        game_meta[game_id] = GameMeta(
+            home_team_id=home_team_id,
+            away_team_id=away_team_id,
+            kickoff_utc=datetime.fromisoformat(kickoff_raw),
+        )
+
+    observations = ObservationStore(data_dir).all()
+    report = build_clv_report(predictions, game_meta, observations)
+    return {
+        "pipeline_dir": str(run_dir),
+        "note": "read-only diagnostic; not a promotion gate",
+        **report_to_dict(report),
+    }
+
+
+def _write_clv_report(settings: Settings, out_dir: Path) -> None:
+    """Persist clv_report.json for a completed pipeline run; never raises."""
+    try:
+        payload = _build_clv_report_payload(settings, out_dir)
+    except Exception as error:  # diagnostic only; must not fail the pipeline
+        payload = {
+            "pipeline_dir": str(out_dir),
+            "note": "read-only diagnostic; not a promotion gate",
+            "error": f"{type(error).__name__}: {error}",
+        }
+    (out_dir / "clv_report.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def _write_readiness_artifact(data_dir: Path, stem: str, payload: dict[str, object]) -> None:

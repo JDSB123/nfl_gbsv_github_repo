@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
@@ -8,6 +9,7 @@ from gbsv_nfl.evaluation.clv_report import (
     game_signed_clv_across_books,
     target_to_cell,
 )
+from gbsv_nfl.settings import Settings
 
 KICKOFF = datetime(2026, 9, 22, 0, tzinfo=UTC)
 
@@ -123,3 +125,22 @@ def test_build_clv_report_skips_games_without_meta() -> None:
     assert report.games_with_meta == 0
     assert report.games_scored == 0
     assert report.beat_close_rate is None
+
+
+def test_write_clv_report_is_resilient_and_always_writes_json(tmp_path: Path) -> None:
+    import json
+
+    from gbsv_nfl import cli
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # Intentionally missing predictions.json/features.json: must not raise.
+    settings = Settings(gbsv_nfl_data_dir=tmp_path)
+    cli._write_clv_report(settings, run_dir)
+
+    report_path = run_dir / "clv_report.json"
+    assert report_path.exists()
+    payload = json.loads(report_path.read_text())
+    assert "error" in payload
+    assert payload["note"] == "read-only diagnostic; not a promotion gate"
+
