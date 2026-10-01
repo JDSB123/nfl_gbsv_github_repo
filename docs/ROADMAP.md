@@ -65,8 +65,8 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. **v1 FG locked. Do not stake.** Blend logloss 0.623 beats market 0.636; CLV beat-close 0.478.
-2. **1H Fri/Sat bake-off unlocked (context features added). Do not stake.** Sparse features (travel, injury, temp) were added to the fit, improving the 1H blend to logloss 0.650 (which successfully beats the market baseline of 0.651).
+1. **FG moneyline (`home_win`) does NOT beat market. Stub (do not stake).** Latest walk-forward retrain (`data/pipeline/2026-09-30`): model logloss 0.610 vs no-vig market 0.608 → `skill_vs_market` = -0.004. It beats the constant training-rate baseline (skill +0.113) but loses to the market, so the promotion gate correctly holds it at `walk_forward_logistic_stub`. The earlier "0.623 beats 0.636" claim is superseded; the time-decay weighting + hack-removal changes left it just short of the market.
+2. **1H moneyline (`home_win_1h`) is the only required target that beats market. Do not stake.** Model logloss 0.650 vs market 0.652 → `skill_vs_market` = +0.003 (candidate). The margin is thin; context features (travel, injury, temp) provide the edge.
 3. nflverse PBP period scores are labels only. 1Q models stay out. FG scores are never substituted for missing 1H/1Q scores.
 4. Sparse travel/injury/temp are now wired into the fitted context, reversing earlier baseline bake-off failures.
 
