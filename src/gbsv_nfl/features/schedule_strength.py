@@ -81,7 +81,10 @@ def rolling_margin_for_team(
     if len(prior) < window:
         return None
     recent = prior.tail(window)
-    return float(recent["margin"].mean())
+    value = recent["margin"].mean()
+    if pd.isna(value):
+        return None
+    return float(value)
 
 
 def attach_prior_margins(frame: pd.DataFrame, *, window: int = MARGIN_WINDOW) -> pd.DataFrame:
@@ -188,7 +191,10 @@ def _rolling_profile_value(
     prior = history[(history["team_id"] == team_id) & (history["chrono_key"] < cutoff)]
     if len(prior) < window:
         return None
-    return float(prior.tail(window)[column].mean())
+    value = prior.tail(window)[column].mean()
+    if pd.isna(value):
+        return None
+    return float(value)
 
 
 def attach_prior_period_profile(

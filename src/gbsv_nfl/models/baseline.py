@@ -1435,7 +1435,7 @@ def _prepare_feature_frames(
                 continue
             transformed_train[f"{column}_missing"] = train_values.isna().astype(float)
             transformed_test[f"{column}_missing"] = test_values.isna().astype(float)
-        fill_value = train_values.median()
+        fill_value = train_values.median() if train_values.notna().any() else float("nan")
         if pd.isna(fill_value):
             fill_value = 0.0
         transformed_train[column] = train_values.fillna(float(fill_value)).astype(float)
