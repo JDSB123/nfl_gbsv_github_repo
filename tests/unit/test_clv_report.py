@@ -127,6 +127,47 @@ def test_build_clv_report_skips_games_without_meta() -> None:
     assert report.beat_close_rate is None
 
 
+def test_build_clv_report_records_line_changed_reason() -> None:
+    from gbsv_nfl.evaluation.clv_report import REASON_LINE_CHANGED
+
+    opening = KICKOFF - timedelta(hours=6)
+    closing = KICKOFF - timedelta(minutes=10)
+    observations = (
+        _quote(opening, "IND", 1.91, market=Market.SPREAD, line=-2.5),
+        _quote(opening, "BAL", 1.91, market=Market.SPREAD, line=2.5),
+        _quote(closing, "IND", 1.91, market=Market.SPREAD, line=-3.5),
+        _quote(closing, "BAL", 1.91, market=Market.SPREAD, line=3.5),
+    )
+    predictions = [{"game_id": "g1", "target": "home_cover", "side": "home"}]
+    game_meta = {"g1": GameMeta(home_team_id="IND", away_team_id="BAL", kickoff_utc=KICKOFF)}
+    report = build_clv_report(predictions, game_meta, observations)
+
+    assert report.games_scored == 0
+    assert report.unavailable_reasons.get(REASON_LINE_CHANGED) == 1
+    spread_cell = next(
+        c
+        for c in report.cells
+        if c.segment == Segment.FULL_GAME.value and c.market == Market.SPREAD.value
+    )
+    assert spread_cell.unavailable_reasons.get(REASON_LINE_CHANGED) == 1
+
+
+def test_build_clv_report_records_no_observations_reason() -> None:
+    from gbsv_nfl.evaluation.clv_report import REASON_NO_OBSERVATIONS
+
+    # Observation exists for moneyline only; the total cell has no prints.
+    observations = (
+        _quote(KICKOFF - timedelta(hours=1), "IND", 2.0),
+        _quote(KICKOFF - timedelta(hours=1), "BAL", 2.0),
+    )
+    predictions = [{"game_id": "g1", "target": "over", "side": "over"}]
+    game_meta = {"g1": GameMeta(home_team_id="IND", away_team_id="BAL", kickoff_utc=KICKOFF)}
+    report = build_clv_report(predictions, game_meta, observations)
+
+    assert report.games_scored == 0
+    assert report.unavailable_reasons.get(REASON_NO_OBSERVATIONS) == 1
+
+
 def test_write_clv_report_is_resilient_and_always_writes_json(tmp_path: Path) -> None:
     import json
 

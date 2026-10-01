@@ -30,12 +30,34 @@ _BASE_TO_MARKET: dict[str, Market] = {
 
 _VALID_SELECTIONS: frozenset[str] = frozenset({"home", "away", "over", "under"})
 
+# Stable buckets for why a game-cell could not be scored ("missingness is data").
+REASON_NO_OBSERVATIONS = "no_observations"
+REASON_INSUFFICIENT_SNAPSHOTS = "insufficient_snapshots"
+REASON_LINE_CHANGED = "line_changed"
+REASON_OTHER = "other"
+
+
+def _classify_reason(reason: str | None) -> str:
+    if reason is None:
+        return REASON_OTHER
+    if "fewer than two" in reason:
+        return REASON_INSUFFICIENT_SNAPSHOTS
+    if "line changed" in reason:
+        return REASON_LINE_CHANGED
+    return REASON_OTHER
+
 
 @dataclass(frozen=True, slots=True)
 class GameMeta:
     home_team_id: str
     away_team_id: str
     kickoff_utc: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class GameClvOutcome:
+    signed_clv: float | None
+    unavailable_reason: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +70,7 @@ class CellClvSummary:
     beat_close_rate: float | None
     mean_signed_clv: float | None
     median_signed_clv: float | None
+    unavailable_reasons: dict[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +81,7 @@ class ClvReport:
     beat_close_games: int
     beat_close_rate: float | None
     mean_signed_clv: float | None
+    unavailable_reasons: dict[str, int]
 
 
 def target_to_cell(target: str) -> tuple[Segment, Market]:
@@ -86,7 +110,7 @@ def _index_observations(
     return index
 
 
-def game_signed_clv_across_books(
+def game_clv_outcome_across_books(
     observations: Sequence[OddsObservation],
     *,
     game_id: str,
@@ -94,14 +118,16 @@ def game_signed_clv_across_books(
     market: Market,
     meta: GameMeta,
     selection_side: SelectionSide,
-) -> float | None:
-    """Median signed CLV across every book that yields a computable same-book value.
+) -> GameClvOutcome:
+    """Median signed CLV across books, plus the dominant reason when unavailable.
 
     Each book's value is an independent strict same-book, two-sided measurement.
-    Returns ``None`` when no book has two comparable same-line pre-kickoff prints.
+    When no book is computable, the most common per-book unavailability reason is
+    reported so missingness is surfaced rather than hidden.
     """
     bookmakers = sorted({observation.bookmaker for observation in observations})
     per_book: list[float] = []
+    reason_counts: dict[str, int] = defaultdict(int)
     for bookmaker in bookmakers:
         result = same_book_two_sided_clv(
             observations,
@@ -116,9 +142,37 @@ def game_signed_clv_across_books(
         )
         if result.available and result.signed_clv is not None:
             per_book.append(result.signed_clv)
-    if not per_book:
-        return None
-    return float(median(per_book))
+        else:
+            reason_counts[_classify_reason(result.reason)] += 1
+    if per_book:
+        return GameClvOutcome(signed_clv=float(median(per_book)), unavailable_reason=None)
+    if not reason_counts:
+        return GameClvOutcome(signed_clv=None, unavailable_reason=REASON_NO_OBSERVATIONS)
+    dominant = max(sorted(reason_counts), key=lambda reason: reason_counts[reason])
+    return GameClvOutcome(signed_clv=None, unavailable_reason=dominant)
+
+
+def game_signed_clv_across_books(
+    observations: Sequence[OddsObservation],
+    *,
+    game_id: str,
+    segment: Segment,
+    market: Market,
+    meta: GameMeta,
+    selection_side: SelectionSide,
+) -> float | None:
+    """Median signed CLV across every book that yields a computable same-book value.
+
+    Thin wrapper over :func:`game_clv_outcome_across_books` that drops the reason.
+    """
+    return game_clv_outcome_across_books(
+        observations,
+        game_id=game_id,
+        segment=segment,
+        market=market,
+        meta=meta,
+        selection_side=selection_side,
+    ).signed_clv
 
 
 def build_clv_report(
@@ -130,6 +184,9 @@ def build_clv_report(
     index = _index_observations(observations)
     cell_scored: dict[tuple[Segment, Market], list[float]] = defaultdict(list)
     cell_with_meta: dict[tuple[Segment, Market], int] = defaultdict(int)
+    cell_reasons: dict[tuple[Segment, Market], dict[str, int]] = defaultdict(
+        lambda: defaultdict(int)
+    )
 
     for prediction in predictions:
         target = prediction.get("target")
@@ -146,8 +203,9 @@ def build_clv_report(
         cell_with_meta[(segment, market)] += 1
         observations_for_cell = index.get((game_id, segment, market), [])
         if not observations_for_cell:
+            cell_reasons[(segment, market)][REASON_NO_OBSERVATIONS] += 1
             continue
-        signed = game_signed_clv_across_books(
+        outcome = game_clv_outcome_across_books(
             observations_for_cell,
             game_id=game_id,
             segment=segment,
@@ -155,19 +213,25 @@ def build_clv_report(
             meta=meta,
             selection_side=side,  # type: ignore[arg-type]
         )
-        if signed is not None:
-            cell_scored[(segment, market)].append(signed)
+        if outcome.signed_clv is not None:
+            cell_scored[(segment, market)].append(outcome.signed_clv)
+        else:
+            cell_reasons[(segment, market)][outcome.unavailable_reason or REASON_OTHER] += 1
 
     cells: list[CellClvSummary] = []
     all_signed: list[float] = []
+    overall_reasons: dict[str, int] = defaultdict(int)
     total_with_meta = 0
     for segment in Segment:
         for market in Market:
             key = (segment, market)
             with_meta = cell_with_meta.get(key, 0)
             scored_values = cell_scored.get(key, [])
+            reasons = dict(cell_reasons.get(key, {}))
             total_with_meta += with_meta
             all_signed.extend(scored_values)
+            for reason, count in reasons.items():
+                overall_reasons[reason] += count
             beat = sum(1 for value in scored_values if value > 0.0)
             cells.append(
                 CellClvSummary(
@@ -179,6 +243,7 @@ def build_clv_report(
                     beat_close_rate=(beat / len(scored_values)) if scored_values else None,
                     mean_signed_clv=(fmean(scored_values)) if scored_values else None,
                     median_signed_clv=(float(median(scored_values))) if scored_values else None,
+                    unavailable_reasons=reasons,
                 )
             )
 
@@ -190,6 +255,7 @@ def build_clv_report(
         beat_close_games=beat_total,
         beat_close_rate=(beat_total / len(all_signed)) if all_signed else None,
         mean_signed_clv=(fmean(all_signed)) if all_signed else None,
+        unavailable_reasons=dict(overall_reasons),
     )
 
 
@@ -200,5 +266,6 @@ def report_to_dict(report: ClvReport) -> dict[str, object]:
         "beat_close_games": report.beat_close_games,
         "beat_close_rate": report.beat_close_rate,
         "mean_signed_clv": report.mean_signed_clv,
+        "unavailable_reasons": report.unavailable_reasons,
         "cells": [asdict(cell) for cell in report.cells],
     }
