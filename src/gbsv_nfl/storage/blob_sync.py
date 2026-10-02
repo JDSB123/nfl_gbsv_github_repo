@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
@@ -11,6 +12,15 @@ from typing import Protocol
 logger = logging.getLogger(__name__)
 
 LATEST_BOARD_BLOB = "predictions/latest.json"
+
+# Artifacts the operator/CI may publish to the hydration blob. Mirrors the host's
+# ``_DATA_UPLOAD_BLOB_PATTERN``: latest board, odds store, and the per-run
+# pipeline JSON set. Never model weights, raw provider payloads, or secrets.
+_PUBLISHABLE_BLOB_PATTERN = re.compile(
+    r"^(predictions/latest\.json"
+    r"|silver/odds_observations\.sqlite3"
+    r"|pipeline/\d{4}-\d{2}-\d{2}/(features|model_quality|predictions|pipeline_run)\.json)$"
+)
 
 
 class BlobContainer(Protocol):
@@ -44,14 +54,38 @@ def open_container() -> BlobContainer | None:
     return AzureBlobContainer()
 
 
+def publish_persistence_configured() -> bool:
+    account = _first_env(
+        "GBSV_NFL_BLOB_ACCOUNT",
+        "AzureWebJobsStorage__accountName",
+        "AZUREWEBJOBSSTORAGE__ACCOUNTNAME",
+    )
+    container = _first_env("GBSV_NFL_BLOB_CONTAINER")
+    return bool(account and container)
+
+
+def open_publish_container() -> BlobContainer | None:
+    """Open the hydration container for operator/CI publishing.
+
+    Unlike :func:`open_container` (host managed-identity only, mandatory MI client
+    id), this uses ``DefaultAzureCredential`` so an operator ``az login`` or a CI
+    federated identity can authenticate, and managed identity still works on the
+    host. Returns ``None`` when blob env is not configured.
+    """
+    if not publish_persistence_configured():
+        return None
+    return AzureBlobContainer(require_managed_identity=False)
+
+
 class AzureBlobContainer:
     """User-assigned managed-identity client for the GBSV data container."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, require_managed_identity: bool = True) -> None:
         from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
 
         account = _first_env(
+            "GBSV_NFL_BLOB_ACCOUNT",
             "AzureWebJobsStorage__accountName",
             "AZUREWEBJOBSSTORAGE__ACCOUNTNAME",
         )
@@ -62,9 +96,16 @@ class AzureBlobContainer:
         )
         if not account or not container_name:
             raise RuntimeError("blob persistence is not configured")
-        if not client_id:
-            raise RuntimeError("AzureWebJobsStorage__clientId is required for blob persistence")
-        credential = DefaultAzureCredential(managed_identity_client_id=client_id)
+        if require_managed_identity:
+            if not client_id:
+                raise RuntimeError(
+                    "AzureWebJobsStorage__clientId is required for blob persistence"
+                )
+            credential = DefaultAzureCredential(managed_identity_client_id=client_id)
+        elif client_id:
+            credential = DefaultAzureCredential(managed_identity_client_id=client_id)
+        else:
+            credential = DefaultAzureCredential()
         service = BlobServiceClient(
             account_url=f"https://{account}.blob.core.windows.net",
             credential=credential,
@@ -134,4 +175,65 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         client.upload_blob(relative, path.read_bytes())
         count += 1
     logger.info("persisted %d files from %s to blob", count, data_dir)
+    return count
+
+
+def _latest_pipeline_date_dir(data_dir: Path) -> str | None:
+    root = data_dir / "pipeline"
+    if not root.is_dir():
+        return None
+    dirs = sorted(
+        p.name
+        for p in root.iterdir()
+        if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
+    )
+    return dirs[-1] if dirs else None
+
+
+def publishable_blob_names(data_dir: Path, *, only_latest_pipeline: bool = True) -> list[str]:
+    """Return allowlisted artifact blob names present under ``data_dir``.
+
+    When ``only_latest_pipeline`` is true, restricts ``pipeline/<date>/`` files to
+    the newest date directory so publishing does not re-upload the entire history.
+    """
+    if not data_dir.exists():
+        return []
+    latest = _latest_pipeline_date_dir(data_dir) if only_latest_pipeline else None
+    names: list[str] = []
+    for path in sorted(data_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(data_dir).as_posix()
+        if not _PUBLISHABLE_BLOB_PATTERN.fullmatch(relative):
+            continue
+        if (
+            only_latest_pipeline
+            and relative.startswith("pipeline/")
+            and (latest is None or not relative.startswith(f"pipeline/{latest}/"))
+        ):
+            continue
+        names.append(relative)
+    return names
+
+
+def publish_artifacts(
+    data_dir: Path,
+    container: BlobContainer | None = None,
+    *,
+    only_latest_pipeline: bool = True,
+) -> int:
+    """Upload genuine latest-retrain artifacts to the hydration blob.
+
+    Uploads only the allowlisted set (see :data:`_PUBLISHABLE_BLOB_PATTERN`).
+    Returns the number of blobs uploaded; ``0`` when blob env is unconfigured.
+    """
+    client = container if container is not None else open_publish_container()
+    if client is None:
+        return 0
+    names = publishable_blob_names(data_dir, only_latest_pipeline=only_latest_pipeline)
+    count = 0
+    for relative in names:
+        client.upload_blob(relative, (data_dir / relative).read_bytes())
+        count += 1
+    logger.info("published %d artifacts from %s to blob", count, data_dir)
     return count

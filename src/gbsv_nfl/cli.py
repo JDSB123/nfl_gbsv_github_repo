@@ -743,6 +743,48 @@ def prediction_board(
     typer.echo(json.dumps(asdict(result), indent=2, allow_nan=False))
 
 
+@pipeline.command("publish")
+def pipeline_publish(
+    all_pipeline_dirs: Annotated[
+        bool,
+        typer.Option(
+            "--all-pipeline-dirs",
+            help=(
+                "Publish every pipeline/<date>/ artifact set instead of only the newest "
+                "(default). Use only for backfills; the host hydrates all of them."
+            ),
+        ),
+    ] = False,
+) -> None:
+    """Publish genuine latest-retrain artifacts to the hydration blob.
+
+    Reproducible, auditable replacement for one-off ``az storage blob upload``.
+    Run after ``weekly-dry-run`` so the host hydrates real, fresh artifacts.
+    """
+    from gbsv_nfl.storage.blob_sync import (
+        publish_artifacts,
+        publish_persistence_configured,
+        publishable_blob_names,
+    )
+
+    settings = get_settings()
+    data_dir = settings.gbsv_nfl_data_dir
+    if not publish_persistence_configured():
+        typer.echo(
+            "blob persistence not configured (set GBSV_NFL_BLOB_ACCOUNT or "
+            "AzureWebJobsStorage__accountName, and GBSV_NFL_BLOB_CONTAINER); nothing published"
+        )
+        raise typer.Exit(code=1)
+
+    names = publishable_blob_names(data_dir, only_latest_pipeline=not all_pipeline_dirs)
+    if not names:
+        typer.echo(f"no publishable artifacts found under {data_dir}")
+        raise typer.Exit(code=1)
+
+    count = publish_artifacts(data_dir, only_latest_pipeline=not all_pipeline_dirs)
+    typer.echo(json.dumps({"published_count": count, "blobs": names}, indent=2))
+
+
 @pipeline.command("weekly-dry-run")
 def weekly_dry_run(
     season: Annotated[int, typer.Option(help="Season to dry-run")],

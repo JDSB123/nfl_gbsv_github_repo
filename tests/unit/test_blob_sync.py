@@ -6,6 +6,8 @@ from gbsv_nfl.storage.blob_sync import (
     hydrate_data_dir,
     hydrate_latest_board,
     persist_data_dir,
+    publish_artifacts,
+    publishable_blob_names,
 )
 
 
@@ -57,3 +59,56 @@ def test_hydrate_latest_board_writes_only_that_blob(tmp_path: Path) -> None:
     assert hydrate_latest_board(tmp_path, container=container) is True
     assert (tmp_path / LATEST_BOARD_BLOB).read_bytes() == b'{"run_id":"only"}'
     assert not (tmp_path / "raw" / "other.json.gz").exists()
+
+
+def _seed_publishable_tree(root: Path) -> None:
+    (root / "predictions").mkdir(parents=True)
+    (root / "silver").mkdir(parents=True)
+    (root / "predictions" / "latest.json").write_text('{"run_id":"x"}', encoding="utf-8")
+    (root / "silver" / "odds_observations.sqlite3").write_bytes(b"sqlite")
+    for day in ("2026-09-30", "2026-10-01"):
+        day_dir = root / "pipeline" / day
+        day_dir.mkdir(parents=True)
+        for name in ("features", "model_quality", "predictions", "pipeline_run"):
+            (day_dir / f"{name}.json").write_text("{}", encoding="utf-8")
+    # Non-allowlisted noise that must never be published.
+    (root / "pipeline" / "2026-10-01" / "clv_report.json").write_text("{}", encoding="utf-8")
+    (root / "silver").joinpath("models").mkdir()
+    (root / "silver" / "models" / "weights.bin").write_bytes(b"secretweights")
+
+
+def test_publishable_blob_names_latest_only(tmp_path: Path) -> None:
+    _seed_publishable_tree(tmp_path)
+    names = set(publishable_blob_names(tmp_path, only_latest_pipeline=True))
+    assert names == {
+        "predictions/latest.json",
+        "silver/odds_observations.sqlite3",
+        "pipeline/2026-10-01/features.json",
+        "pipeline/2026-10-01/model_quality.json",
+        "pipeline/2026-10-01/predictions.json",
+        "pipeline/2026-10-01/pipeline_run.json",
+    }
+
+
+def test_publishable_blob_names_all_dirs(tmp_path: Path) -> None:
+    _seed_publishable_tree(tmp_path)
+    names = set(publishable_blob_names(tmp_path, only_latest_pipeline=False))
+    assert "pipeline/2026-09-30/pipeline_run.json" in names
+    assert "pipeline/2026-10-01/pipeline_run.json" in names
+    assert "pipeline/2026-10-01/clv_report.json" not in names
+    assert "silver/models/weights.bin" not in names
+
+
+def test_publish_artifacts_uploads_only_allowlisted(tmp_path: Path) -> None:
+    _seed_publishable_tree(tmp_path)
+    container = MemoryContainer()
+    count = publish_artifacts(tmp_path, container=container, only_latest_pipeline=True)
+    assert count == 6
+    assert "silver/models/weights.bin" not in container.blobs
+    assert "pipeline/2026-09-30/pipeline_run.json" not in container.blobs
+    assert container.blobs["predictions/latest.json"] == b'{"run_id":"x"}'
+
+
+def test_publish_artifacts_noops_without_container(tmp_path: Path) -> None:
+    _seed_publishable_tree(tmp_path)
+    assert publish_artifacts(tmp_path, container=None, only_latest_pipeline=True) == 0
