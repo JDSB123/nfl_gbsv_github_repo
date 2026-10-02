@@ -81,7 +81,7 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
     assert len(predictions) == 90
-    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v3_market_anchor"
+    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v4_stats_segments"
 
 
 def test_unlabeled_future_games_not_in_y() -> None:

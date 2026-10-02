@@ -23,3 +23,29 @@ def test_missing_epa_columns_are_rejected() -> None:
         assert "missing columns" in str(error)
     else:
         raise AssertionError("expected schema error")
+
+
+def test_split_epa_and_turnovers_populated_from_opponent() -> None:
+    csv_payload = (
+        b"season,week,team,opponent_team,game_id,passing_epa,rushing_epa,passing_cpoe,"
+        b"passing_interceptions,fumbles_lost_total\n"
+        b"2024,1,SEA,NE,2024_01_NE_SEA,0.4,0.1,2.5,1,1\n"
+        b"2024,1,NE,SEA,2024_01_NE_SEA,-0.2,0.3,-1.0,2,0\n"
+    )
+    records = normalize_team_week_csv(csv_payload, season=2024)
+    by_team = {record.team_id: record for record in records}
+
+    sea = by_team["SEA"]
+    assert sea.off_passing_epa == 0.4
+    assert sea.off_rushing_epa == 0.1
+    # Defensive mirror comes from the opponent's offensive row (NE).
+    assert sea.def_passing_epa == -0.2
+    assert sea.def_rushing_epa == 0.3
+    # SEA gave the ball away once (INT) + once (fumble lost) = 2; takeaways mirror NE giveaways.
+    assert sea.giveaways == 2.0
+    assert sea.takeaways == 2.0
+
+    ne = by_team["NE"]
+    assert ne.giveaways == 2.0
+    assert ne.takeaways == 2.0
+

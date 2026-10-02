@@ -72,6 +72,20 @@ class GameFeatureRow:
     weather_forecast_for_utc: str | None
     weather_source_ref: str | None
 
+    # Split-EPA and ball-security rolling features (leakage-safe, prior games only).
+    home_off_pass_epa_roll_5: float | None = None
+    away_off_pass_epa_roll_5: float | None = None
+    home_off_rush_epa_roll_5: float | None = None
+    away_off_rush_epa_roll_5: float | None = None
+    home_def_pass_epa_roll_5: float | None = None
+    away_def_pass_epa_roll_5: float | None = None
+    home_def_rush_epa_roll_5: float | None = None
+    away_def_rush_epa_roll_5: float | None = None
+    home_giveaways_roll_5: float | None = None
+    away_giveaways_roll_5: float | None = None
+    home_takeaways_roll_5: float | None = None
+    away_takeaways_roll_5: float | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class TeamGameStats:
@@ -82,3 +96,9 @@ class TeamGameStats:
     off_epa: float
     def_epa: float
     passing_cpoe: float | None = None
+    off_passing_epa: float | None = None
+    off_rushing_epa: float | None = None
+    def_passing_epa: float | None = None
+    def_rushing_epa: float | None = None
+    giveaways: float | None = None
+    takeaways: float | None = None

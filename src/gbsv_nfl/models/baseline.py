@@ -16,8 +16,10 @@ from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.features.builder import build_game_feature_row
 from gbsv_nfl.features.schedule_strength import (
+    SEGMENT_SCORING_FEATURE_COLS,
     attach_context_diffs,
     attach_prior_margins,
+    attach_prior_segment_scoring,
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import attach_situation
@@ -96,8 +98,24 @@ RICH_OPTIONAL_FEATURE_COLS = (
     "cpoe_diff_5",
     "home_h2h_win_pct_prior",
     "home_h2h_games_prior",
+    # Split offense/defense EPA (pass vs rush) and turnover propensity, rolling over
+    # the prior 5 games only. Populated from the nflverse team-week stat set.
+    "home_off_pass_epa_roll_5",
+    "away_off_pass_epa_roll_5",
+    "home_off_rush_epa_roll_5",
+    "away_off_rush_epa_roll_5",
+    "home_def_pass_epa_roll_5",
+    "away_def_pass_epa_roll_5",
+    "home_def_rush_epa_roll_5",
+    "away_def_rush_epa_roll_5",
+    "home_giveaways_roll_5",
+    "away_giveaways_roll_5",
+    "home_takeaways_roll_5",
+    "away_takeaways_roll_5",
+    # Prior-game 1Q/1H scoring profile (points for/against), leakage-safe rolling mean.
+    *SEGMENT_SCORING_FEATURE_COLS,
 )
-MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v3_market_anchor"
+MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v4_stats_segments"
 
 MARKET_ANCHOR_SOURCE_CONSENSUS = "consensus_odds"
 MARKET_ANCHOR_SOURCE_SCHEDULE = "schedule_close"
@@ -584,6 +602,7 @@ def _attach_contextual_enrichment(
     enriched = attach_situation(frame, injury_rows)
     enriched = attach_prior_margins(enriched)
     enriched = attach_context_diffs(enriched)
+    enriched = attach_prior_segment_scoring(enriched)
     return _attach_referee_qb_coach_context(enriched)
 
 

@@ -4,6 +4,7 @@ from gbsv_nfl.features.schedule_strength import (
     attach_context_diffs,
     attach_prior_margins,
     attach_prior_period_profile,
+    attach_prior_segment_scoring,
     expected_calibration_error,
 )
 
@@ -76,6 +77,84 @@ def test_expected_calibration_error_perfectly_calibrated() -> None:
     y_true = pd.Series([0, 0, 1, 1])
     y_prob = pd.Series([0.0, 0.0, 1.0, 1.0])
     assert expected_calibration_error(y_true, y_prob, n_bins=2) == 0.0
+
+
+def _segment_frame() -> pd.DataFrame:
+    # SEA 1Q points for: W1=7, W2=3, W3=0 (as away), current W4 must not leak.
+    return pd.DataFrame(
+        [
+            {
+                "game_id": "g1",
+                "season": 2025,
+                "week": 1,
+                "home_team_id": "SEA",
+                "away_team_id": "NE",
+                "home_score_1q": 7,
+                "away_score_1q": 0,
+                "home_score_1h": 14,
+                "away_score_1h": 3,
+            },
+            {
+                "game_id": "g2",
+                "season": 2025,
+                "week": 2,
+                "home_team_id": "SEA",
+                "away_team_id": "ARI",
+                "home_score_1q": 3,
+                "away_score_1q": 7,
+                "home_score_1h": 10,
+                "away_score_1h": 10,
+            },
+            {
+                "game_id": "g3",
+                "season": 2025,
+                "week": 3,
+                "home_team_id": "LAR",
+                "away_team_id": "SEA",
+                "home_score_1q": 10,
+                "away_score_1q": 0,
+                "home_score_1h": 20,
+                "away_score_1h": 6,
+            },
+            {
+                "game_id": "g4",
+                "season": 2025,
+                "week": 4,
+                "home_team_id": "SEA",
+                "away_team_id": "SF",
+                "home_score_1q": 21,
+                "away_score_1q": 0,
+                "home_score_1h": 35,
+                "away_score_1h": 0,
+            },
+        ]
+    )
+
+
+def test_segment_scoring_rolls_prior_games_and_excludes_current() -> None:
+    frame = attach_prior_segment_scoring(_segment_frame(), window=3)
+    week4 = frame.loc[frame["week"] == 4].iloc[0]
+    # SEA 1Q points for over prior three games: 7 (W1) + 3 (W2) + 0 (W3 away) = 10/3.
+    assert week4["home_seg_1q_pf_roll_5"] == (7 + 3 + 0) / 3
+    # The 21-point current-week explosion must not leak in.
+    assert week4["home_seg_1q_pf_roll_5"] != 21
+    # Insufficient prior history returns null, never zero.
+    assert pd.isna(frame.loc[frame["week"] == 1, "home_seg_1q_pf_roll_5"].iloc[0])
+
+
+def test_segment_scoring_noop_without_period_columns() -> None:
+    frame = pd.DataFrame(
+        {
+            "game_id": ["g1"],
+            "season": [2025],
+            "week": [1],
+            "home_team_id": ["SEA"],
+            "away_team_id": ["NE"],
+        }
+    )
+    out = attach_prior_segment_scoring(frame)
+    assert out["home_seg_1q_pf_roll_5"].isna().all()
+
 
 
 def test_expected_calibration_error_empty() -> None:

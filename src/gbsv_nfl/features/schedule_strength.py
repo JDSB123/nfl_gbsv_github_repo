@@ -265,6 +265,109 @@ def expected_calibration_error(
     return float(ece)
 
 
+SEGMENT_SCORING_FEATURE_COLS = (
+    "home_seg_1q_pf_roll_5",
+    "home_seg_1q_pa_roll_5",
+    "away_seg_1q_pf_roll_5",
+    "away_seg_1q_pa_roll_5",
+    "home_seg_1h_pf_roll_5",
+    "home_seg_1h_pa_roll_5",
+    "away_seg_1h_pf_roll_5",
+    "away_seg_1h_pa_roll_5",
+)
+
+
+def _team_segment_scores(frame: pd.DataFrame, home_col: str, away_col: str) -> pd.DataFrame:
+    """Long per-team prior-game segment points-for/against from production columns."""
+    needed = {"season", "week", "game_id", "home_team_id", "away_team_id", home_col, away_col}
+    empty = pd.DataFrame(columns=["team_id", "season", "week", "game_id", "pf", "pa", "chrono_key"])
+    if frame.empty or not needed.issubset(set(frame.columns)):
+        return empty
+    completed = frame.dropna(subset=[home_col, away_col, "home_team_id", "away_team_id"])
+    if completed.empty:
+        return empty
+    home = pd.DataFrame(
+        {
+            "team_id": completed["home_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "pf": completed[home_col].astype(float),
+            "pa": completed[away_col].astype(float),
+        }
+    )
+    away = pd.DataFrame(
+        {
+            "team_id": completed["away_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "pf": completed[away_col].astype(float),
+            "pa": completed[home_col].astype(float),
+        }
+    )
+    long = pd.concat([home, away], ignore_index=True)
+    long["chrono_key"] = [
+        _chrono_key(season, week) for season, week in zip(long["season"], long["week"], strict=True)
+    ]
+    return long.sort_values(["team_id", "chrono_key", "game_id"]).reset_index(drop=True)
+
+
+def attach_prior_segment_scoring(
+    frame: pd.DataFrame, *, window: int = MARGIN_WINDOW
+) -> pd.DataFrame:
+    """Prior-game 1Q and 1H points-for/against per team from the wide production frame.
+
+    Leakage-safe: ``_rolling_profile_value`` uses strictly earlier (season, week)
+    only and never the current game. Current-game period scores stay labels.
+    """
+    if frame.empty:
+        return frame
+    out = frame.copy()
+    segments = {
+        "1q": ("home_score_1q", "away_score_1q"),
+        "1h": ("home_score_1h", "away_score_1h"),
+    }
+    for seg, (home_col, away_col) in segments.items():
+        hpf = f"home_seg_{seg}_pf_roll_5"
+        hpa = f"home_seg_{seg}_pa_roll_5"
+        apf = f"away_seg_{seg}_pf_roll_5"
+        apa = f"away_seg_{seg}_pa_roll_5"
+        history = _team_segment_scores(out, home_col, away_col)
+        if history.empty or "home_team_id" not in out.columns:
+            out[hpf] = None
+            out[hpa] = None
+            out[apf] = None
+            out[apa] = None
+            continue
+        home_pf: list[float | None] = []
+        home_pa: list[float | None] = []
+        away_pf: list[float | None] = []
+        away_pa: list[float | None] = []
+        for row in out.itertuples(index=False):
+            season = int(row.season)
+            week = int(row.week)
+            home_id = str(row.home_team_id)
+            away_id = str(row.away_team_id)
+            home_pf.append(
+                _rolling_profile_value(history, home_id, season, week, "pf", window=window)
+            )
+            home_pa.append(
+                _rolling_profile_value(history, home_id, season, week, "pa", window=window)
+            )
+            away_pf.append(
+                _rolling_profile_value(history, away_id, season, week, "pf", window=window)
+            )
+            away_pa.append(
+                _rolling_profile_value(history, away_id, season, week, "pa", window=window)
+            )
+        out[hpf] = home_pf
+        out[hpa] = home_pa
+        out[apf] = away_pf
+        out[apa] = away_pa
+    return out
+
+
 def attach_context_diffs(frame: pd.DataFrame) -> pd.DataFrame:
     """Home minus away differentials. Null if either side is null. Never fill 0."""
     if frame.empty:

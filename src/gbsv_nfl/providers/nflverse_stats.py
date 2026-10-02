@@ -87,13 +87,26 @@ def normalize_team_week_csv(csv_payload: bytes, *, season: int) -> tuple[TeamGam
                 "opponent_id": opponent.team_id,
                 "off_epa": off_epa,
                 "passing_cpoe": _optional_float(row, "passing_cpoe"),
+                "off_passing_epa": _optional_float(row, "passing_epa"),
+                "off_rushing_epa": _optional_float(row, "rushing_epa"),
+                "giveaways": _sum_optional_floats(
+                    row, "passing_interceptions", "fumbles_lost_total"
+                ),
             }
         )
+    # Per-(game, team) offensive detail so each team's defensive mirror can be
+    # filled from its opponent's offensive row (same leakage-safe game).
+    offense_detail = {
+        (cast(str, item["game_id"]), cast(str, item["team_id"])): item for item in pending
+    }
     records = []
     for item in pending:
         allowed = offense.get((cast(str, item["game_id"]), cast(str, item["opponent_id"])))
         if allowed is None:
             continue
+        opponent_offense = offense_detail.get(
+            (cast(str, item["game_id"]), cast(str, item["opponent_id"]))
+        )
         records.append(
             TeamGameStats(
                 game_id=cast(str, item["game_id"]),
@@ -103,6 +116,24 @@ def normalize_team_week_csv(csv_payload: bytes, *, season: int) -> tuple[TeamGam
                 off_epa=cast(float, item["off_epa"]),
                 def_epa=allowed,
                 passing_cpoe=cast(float | None, item["passing_cpoe"]),
+                off_passing_epa=cast(float | None, item["off_passing_epa"]),
+                off_rushing_epa=cast(float | None, item["off_rushing_epa"]),
+                def_passing_epa=(
+                    None
+                    if opponent_offense is None
+                    else cast(float | None, opponent_offense["off_passing_epa"])
+                ),
+                def_rushing_epa=(
+                    None
+                    if opponent_offense is None
+                    else cast(float | None, opponent_offense["off_rushing_epa"])
+                ),
+                giveaways=cast(float | None, item["giveaways"]),
+                takeaways=(
+                    None
+                    if opponent_offense is None
+                    else cast(float | None, opponent_offense["giveaways"])
+                ),
             )
         )
     return tuple(records)

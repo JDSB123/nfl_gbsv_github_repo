@@ -66,6 +66,35 @@ def compute_rolling_cpoe(
     return sum(float(value) for value in cpoe_values if value is not None) / len(cpoe_values)
 
 
+def compute_rolling_stat(
+    team_id: str,
+    target_season: int,
+    target_week: int,
+    stats: Sequence[TeamGameStats],
+    window: int,
+    attr: str,
+) -> float | None:
+    """Rolling mean of an optional ``TeamGameStats`` attribute over prior games.
+
+    Leakage-safe: same season, strictly earlier weeks only. Returns None when
+    fewer than ``window`` prior games exist or any windowed value is missing.
+    """
+    prior_games = [
+        s
+        for s in stats
+        if s.team_id == team_id and s.season == target_season and s.week < target_week
+    ]
+    prior_games.sort(key=lambda s: s.week, reverse=True)
+    recent = prior_games[:window]
+    if len(recent) < window:
+        return None
+    values = [getattr(s, attr) for s in recent]
+    if any(value is None for value in values):
+        return None
+    return sum(float(value) for value in values) / len(values)
+
+
+
 def quote_open_close(
     observations: Sequence[OddsObservation],
     home_team_id: str,
@@ -480,4 +509,101 @@ def build_game_feature_row(
         weather_asof_utc=weather_asof_utc,
         weather_forecast_for_utc=weather_forecast_for_utc,
         weather_source_ref=weather_source_ref,
+        home_off_pass_epa_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "off_passing_epa",
+        ),
+        away_off_pass_epa_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "off_passing_epa",
+        ),
+        home_off_rush_epa_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "off_rushing_epa",
+        ),
+        away_off_rush_epa_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "off_rushing_epa",
+        ),
+        home_def_pass_epa_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "def_passing_epa",
+        ),
+        away_def_pass_epa_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "def_passing_epa",
+        ),
+        home_def_rush_epa_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "def_rushing_epa",
+        ),
+        away_def_rush_epa_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "def_rushing_epa",
+        ),
+        home_giveaways_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "giveaways",
+        ),
+        away_giveaways_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "giveaways",
+        ),
+        home_takeaways_roll_5=compute_rolling_stat(
+            record.game.home_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "takeaways",
+        ),
+        away_takeaways_roll_5=compute_rolling_stat(
+            record.game.away_team_id,
+            record.game.season,
+            record.game.week,
+            team_stats,
+            5,
+            "takeaways",
+        ),
     )
+
