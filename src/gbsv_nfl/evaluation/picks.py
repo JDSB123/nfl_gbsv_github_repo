@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from gbsv_nfl.canonical.clock import central_label, central_slate_date
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import GameStatus, OddsObservation
 from gbsv_nfl.evaluation.market_quotes import (
@@ -158,6 +159,8 @@ def build_today_pick_card(
             "candidate_window": {
                 "start_utc": now.isoformat(),
                 "end_utc": (now + timedelta(hours=lookahead_hours)).isoformat(),
+                "start_central": central_label(now),
+                "end_central": central_label(now + timedelta(hours=lookahead_hours)),
                 "candidate_game_count": len(candidate_records),
                 "note": window_note,
             },
@@ -323,6 +326,8 @@ def _build_pick_row(
         "game_id": game.game_id,
         "week": game.week,
         "kickoff_utc": game.scheduled_start_utc.isoformat(),
+        "kickoff_central": central_label(game.scheduled_start_utc),
+        "slate_date_central": central_slate_date(game.scheduled_start_utc).isoformat(),
         "away_team_id": game.away_team_id,
         "home_team_id": game.home_team_id,
         "segment": config.segment,
