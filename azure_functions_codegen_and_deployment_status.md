@@ -1,6 +1,6 @@
 # Azure Functions Code Generation and Deployment Status
 
-Updated: 2026-08-21 UTC
+Updated: 2026-10-03 UTC
 
 | Phase | Status | Evidence |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Updated: 2026-08-21 UTC
 | Azure/ADO discovery | Complete | Dedicated resource boundaries, reusable-vs-isolated decisions, target subscription/project/repository, and non-destructive constraints were audited before provisioning. |
 | Deployment | Complete | Dedicated FC1 stack provisioned; corrected application deployed; no shared resource changed or deleted. |
 | Post-deployment verification | Complete | Two functions indexed; authenticated endpoints, 15-cell invariant, telemetry, RBAC, security posture, tags, and containment passed. |
-| Azure DevOps CI/CD | CI complete; CD + verify + rollback wiring added (pending hosted evidence) | Pipeline 12 (`nfl-gbsv-ci`) hosted run 1571 passed against commit `8aef270`; all 17 timeline tasks succeeded. Root `azure-pipelines.yml` now defines validate, non-production deploy, authenticated post-deploy verify, and failure-triggered rollback-gate stages using shared CI template and azd scripts, but a hosted deployment run with approvals remains required for execution evidence. |
+| Azure DevOps CI/CD | CI + CD + verify + rollback proven in hosted run | Pipeline 12 (`nfl-gbsv-ci`) hosted run **3157** (build `20261003.2`, SHA `51e6823`) completed `succeeded` 2026-10-03: Validate (ruff, strict mypy, tests + coverage, Bicep compile, package), Deploy Non-Production (`azd provision and deploy` to function `azfnw4mvyt43ca5us` in `nfl_gbsv_v1.26_az_rg`), Verify Non-Production Deployment (authenticated endpoint checks), and Rollback Gate (skipped — healthy). No MLB/NBA/NCAAF pipeline or resource was touched. Prior hosted evidence: run 1571 (`8aef270`), run 2435 (`a0907bf`). |
 | VS Code local/AZDO/Azure boundaries | Complete | F5 task chain pins `.venv`, Functions Core Tools 4.11.0, and Azurite 3.36.0; clean host startup, debug port, both endpoints, 15 unique cells, scoped cleanup, Azure DevOps pipeline/policy, azd target, and deployed RG inventory verified. |
 | nflverse schedule foundation | Complete locally | Public commit `3f376514919d24fa00430b0160f44d9cf1134435` produced 272 canonical 2026 games, eight neutral-site observations, exact-byte SHA-256 evidence, strict schema validation, Eastern-to-UTC conversion, and schedule-odds quarantine. No Azure mutation or commercial quota was used. |
 

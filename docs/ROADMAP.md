@@ -1,6 +1,6 @@
 # GBSV NFL Roadmap
 
-Updated: 2026-09-08 UTC
+Updated: 2026-10-03 UTC
 
 ## Delivered locally
 
@@ -62,6 +62,7 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 - FG score-model v0 keep rule registered; team totals stay UNAVAILABLE as trained families
 - Staking policy remains PASS
 - Hosted pipeline **nfl-gbsv-ci 2435** (SHA `a0907bf`) Validate → Deploy → Verify succeeded 2026-09-08. Verify did not invoke `/fetch/nfl`.
+- Hosted pipeline **nfl-gbsv-ci 3157** (build `20261003.2`, SHA `51e6823`) Validate → Deploy Non-Production → Verify Non-Production → Rollback Gate (skipped, healthy) succeeded 2026-10-03 to function `azfnw4mvyt43ca5us` in `nfl_gbsv_v1.26_az_rg`. That commit added: configurable Odds API `--regions` with fail-fast `validate_regions` settings validation (default `us`, no shared-quota drift), Central-time display-only labels on pick cards (UTC stays source of truth; naive inputs rejected), and removal of unused period-scoring feature helpers. No other sport's pipeline or resource was touched.
 
 ## Next local engineering increments
 
