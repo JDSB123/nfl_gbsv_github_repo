@@ -287,44 +287,6 @@ def test_current_game_period_score_is_label_not_feature() -> None:
     assert week2["away_score"] == 17
 
 
-def test_period_profile_does_not_use_current_game_half() -> None:
-    from gbsv_nfl.features.schedule_strength import attach_prior_period_profile
-
-    frame = pd.DataFrame(
-        [
-            {
-                "game_id": "w1",
-                "season": 2025,
-                "week": 1,
-                "segment": "1H",
-                "home_team_id": "SEA",
-                "away_team_id": "NE",
-                "home_score": 14,
-                "away_score": 3,
-                "fg_home_score": 21,
-                "fg_away_score": 17,
-            },
-            {
-                "game_id": "w2",
-                "season": 2025,
-                "week": 2,
-                "segment": "1H",
-                "home_team_id": "SEA",
-                "away_team_id": "ARI",
-                "home_score": 0,
-                "away_score": 28,
-                "fg_home_score": 3,
-                "fg_away_score": 45,
-            },
-        ]
-    )
-    out = attach_prior_period_profile(frame, window=1)
-    week2 = out.loc[out["week"] == 2].iloc[0]
-    assert week2["home_period_pf_roll_5"] == 14.0
-    assert week2["home_h1_surplus_roll_5"] == 18.0
-    assert week2["home_score"] == 0
-
-
 def test_prediction_board_drops_post_kickoff_quotes() -> None:
     from gbsv_nfl.evaluation.predictions import build_prediction_cells
 

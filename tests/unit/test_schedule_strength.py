@@ -3,7 +3,6 @@ import pandas as pd  # type: ignore[import-untyped]
 from gbsv_nfl.features.schedule_strength import (
     attach_context_diffs,
     attach_prior_margins,
-    attach_prior_period_profile,
     attach_prior_segment_scoring,
     expected_calibration_error,
 )
@@ -180,65 +179,3 @@ def test_context_diffs_are_home_minus_away_and_keep_nulls() -> None:
     assert out.loc[0, "cpoe_diff_5"] == 1.0
     assert pd.isna(out.loc[1, "cpoe_diff_5"])
     assert out.loc[0, "margin_diff_5"] == 2.0
-
-
-def _period_frame() -> pd.DataFrame:
-    # SEA H1 +7 FG +14 surplus 0; then H1 +10 FG +4 surplus +16; week 3 must ignore its own -20.
-    return pd.DataFrame(
-        [
-            {
-                "game_id": "g1",
-                "season": 2025,
-                "week": 1,
-                "segment": "1H",
-                "home_team_id": "SEA",
-                "away_team_id": "NE",
-                "home_score": 17,
-                "away_score": 10,
-                "fg_home_score": 27,
-                "fg_away_score": 13,
-            },
-            {
-                "game_id": "g2",
-                "season": 2025,
-                "week": 2,
-                "segment": "1H",
-                "home_team_id": "SEA",
-                "away_team_id": "ARI",
-                "home_score": 20,
-                "away_score": 10,
-                "fg_home_score": 24,
-                "fg_away_score": 20,
-            },
-            {
-                "game_id": "g3",
-                "season": 2025,
-                "week": 3,
-                "segment": "1H",
-                "home_team_id": "SEA",
-                "away_team_id": "SF",
-                "home_score": 3,
-                "away_score": 23,
-                "fg_home_score": 10,
-                "fg_away_score": 40,
-            },
-        ]
-    )
-
-
-def test_period_profile_excludes_current_game_and_uses_prior_halves() -> None:
-    frame = attach_prior_period_profile(_period_frame(), window=2)
-    week3 = frame.loc[frame["week"] == 3].iloc[0]
-    assert week3["home_period_pf_roll_5"] == (17 + 20) / 2
-    assert week3["home_period_pa_roll_5"] == (10 + 10) / 2
-    assert week3["home_h1_surplus_roll_5"] == (0.0 + 16.0) / 2
-    assert week3["home_score"] == 3
-
-
-def test_period_profile_is_noop_on_full_game_segment() -> None:
-    frame = _four_week_frame()
-    frame["segment"] = "FG"
-    frame["fg_home_score"] = frame["home_score"]
-    frame["fg_away_score"] = frame["away_score"]
-    out = attach_prior_period_profile(frame, window=2)
-    assert "home_h1_surplus_roll_5" not in out.columns

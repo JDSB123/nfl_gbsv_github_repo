@@ -5,14 +5,6 @@ from __future__ import annotations
 import pandas as pd  # type: ignore[import-untyped]
 
 MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
-PERIOD_FEATURE_COLS = (
-    "home_period_pf_roll_5",
-    "home_period_pa_roll_5",
-    "away_period_pf_roll_5",
-    "away_period_pa_roll_5",
-    "home_h1_surplus_roll_5",
-    "away_h1_surplus_roll_5",
-)
 DIFF_FEATURE_COLS = ("epa_net_diff_5", "cpoe_diff_5", "margin_diff_5")
 MARGIN_WINDOW = 5
 _TEAM_GAME_COLUMNS = {
@@ -113,69 +105,6 @@ def attach_prior_margins(frame: pd.DataFrame, *, window: int = MARGIN_WINDOW) ->
     return working
 
 
-def _team_period_profile(frame: pd.DataFrame) -> pd.DataFrame:
-    needed = {
-        "season",
-        "week",
-        "game_id",
-        "home_score",
-        "away_score",
-        "fg_home_score",
-        "fg_away_score",
-        "home_team_id",
-        "away_team_id",
-    }
-    if frame.empty or not needed.issubset(set(frame.columns)):
-        return pd.DataFrame(
-            columns=["team_id", "season", "week", "game_id", "pf", "pa", "surplus", "chrono_key"]
-        )
-    completed = frame.dropna(
-        subset=[
-            "home_score",
-            "away_score",
-            "fg_home_score",
-            "fg_away_score",
-            "home_team_id",
-            "away_team_id",
-        ]
-    )
-    if completed.empty:
-        return pd.DataFrame(
-            columns=["team_id", "season", "week", "game_id", "pf", "pa", "surplus", "chrono_key"]
-        )
-    home_1h = completed["home_score"].astype(float) - completed["away_score"].astype(float)
-    home_fg = completed["fg_home_score"].astype(float) - completed["fg_away_score"].astype(float)
-    away_1h = -home_1h
-    away_fg = -home_fg
-    home = pd.DataFrame(
-        {
-            "team_id": completed["home_team_id"],
-            "season": completed["season"],
-            "week": completed["week"],
-            "game_id": completed["game_id"],
-            "pf": completed["home_score"].astype(float),
-            "pa": completed["away_score"].astype(float),
-            "surplus": (2.0 * home_1h) - home_fg,
-        }
-    )
-    away = pd.DataFrame(
-        {
-            "team_id": completed["away_team_id"],
-            "season": completed["season"],
-            "week": completed["week"],
-            "game_id": completed["game_id"],
-            "pf": completed["away_score"].astype(float),
-            "pa": completed["home_score"].astype(float),
-            "surplus": (2.0 * away_1h) - away_fg,
-        }
-    )
-    long = pd.concat([home, away], ignore_index=True)
-    long["chrono_key"] = [
-        _chrono_key(season, week) for season, week in zip(long["season"], long["week"], strict=True)
-    ]
-    return long.sort_values(["team_id", "chrono_key", "game_id"]).reset_index(drop=True)
-
-
 def _rolling_profile_value(
     history: pd.DataFrame,
     team_id: str,
@@ -195,55 +124,6 @@ def _rolling_profile_value(
     if pd.isna(value):
         return None
     return float(value)
-
-
-def attach_prior_period_profile(
-    frame: pd.DataFrame, *, window: int = MARGIN_WINDOW
-) -> pd.DataFrame:
-    """Prior-game period points and H1 surplus. Current-game PBP stays a label."""
-    if frame.empty or "segment" not in frame.columns:
-        return frame
-    segments = {str(value) for value in frame["segment"].dropna().unique()}
-    if segments.isdisjoint({"1H", "1Q"}):
-        return frame
-    history = _team_period_profile(frame)
-    working = frame.copy()
-    home_pf: list[float | None] = []
-    home_pa: list[float | None] = []
-    away_pf: list[float | None] = []
-    away_pa: list[float | None] = []
-    home_surplus: list[float | None] = []
-    away_surplus: list[float | None] = []
-    if history.empty or "home_team_id" not in working.columns:
-        working["home_period_pf_roll_5"] = None
-        working["home_period_pa_roll_5"] = None
-        working["away_period_pf_roll_5"] = None
-        working["away_period_pa_roll_5"] = None
-        working["home_h1_surplus_roll_5"] = None
-        working["away_h1_surplus_roll_5"] = None
-        return working
-    for row in working.itertuples(index=False):
-        season = int(row.season)
-        week = int(row.week)
-        home_id = str(row.home_team_id)
-        away_id = str(row.away_team_id)
-        home_pf.append(_rolling_profile_value(history, home_id, season, week, "pf", window=window))
-        home_pa.append(_rolling_profile_value(history, home_id, season, week, "pa", window=window))
-        away_pf.append(_rolling_profile_value(history, away_id, season, week, "pf", window=window))
-        away_pa.append(_rolling_profile_value(history, away_id, season, week, "pa", window=window))
-        home_surplus.append(
-            _rolling_profile_value(history, home_id, season, week, "surplus", window=window)
-        )
-        away_surplus.append(
-            _rolling_profile_value(history, away_id, season, week, "surplus", window=window)
-        )
-    working["home_period_pf_roll_5"] = home_pf
-    working["home_period_pa_roll_5"] = home_pa
-    working["away_period_pf_roll_5"] = away_pf
-    working["away_period_pa_roll_5"] = away_pa
-    working["home_h1_surplus_roll_5"] = home_surplus
-    working["away_h1_surplus_roll_5"] = away_surplus
-    return working
 
 
 def expected_calibration_error(
@@ -387,8 +267,4 @@ def attach_context_diffs(frame: pd.DataFrame) -> pd.DataFrame:
         out["cpoe_diff_5"] = out["home_cpoe_roll_5"] - out["away_cpoe_roll_5"]
     if "home_margin_roll_5" in out.columns and "away_margin_roll_5" in out.columns:
         out["margin_diff_5"] = out["home_margin_roll_5"] - out["away_margin_roll_5"]
-    if "home_period_pf_roll_5" in out.columns and "away_period_pf_roll_5" in out.columns:
-        out["period_pf_diff_5"] = out["home_period_pf_roll_5"] - out["away_period_pf_roll_5"]
-    if "home_h1_surplus_roll_5" in out.columns and "away_h1_surplus_roll_5" in out.columns:
-        out["h1_surplus_diff_5"] = out["home_h1_surplus_roll_5"] - out["away_h1_surplus_roll_5"]
     return out
