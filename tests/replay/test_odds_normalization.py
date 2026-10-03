@@ -1,4 +1,7 @@
+import logging
 from datetime import UTC, datetime
+
+import pytest
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.evaluation.coverage import coverage_by_cell, coverage_by_event_book_date
@@ -174,3 +177,50 @@ def test_team_totals_split_uses_canonical_team_identity() -> None:
     }
     assert all(not observation.source_quality_flags for observation in observations)
     assert all(observation.bookmaker == "pinnacle" for observation in observations)
+
+
+def test_unresolved_team_total_description_is_dropped_with_audit_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = {
+        "id": "event-1",
+        "home_team": "Philadelphia Eagles",
+        "away_team": "Dallas Cowboys",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "team_totals",
+                        "last_update": "2026-08-14T20:00:00Z",
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "description": "Pinnacle Home Team Scoring",
+                                "price": 1.9,
+                                "point": 21.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "Pinnacle Home Team Scoring",
+                                "price": 1.91,
+                                "point": 21.5,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    with caplog.at_level(logging.WARNING, logger="gbsv_nfl.providers.normalization"):
+        observations = normalize_event_odds(
+            payload,
+            game_id="game-1",
+            raw_payload_ref="raw/test.json.gz#sha256=test-only",
+            ingested_at_utc=datetime(2026, 8, 14, 20, 1, tzinfo=UTC),
+        )
+    assert observations == ()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("dropped unresolved team-total quote" in message for message in messages)
+    assert any("Pinnacle Home Team Scoring" in message for message in messages)
+

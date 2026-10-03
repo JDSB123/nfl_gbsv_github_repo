@@ -25,8 +25,6 @@ class CanonicalBookmaker:
 
 
 _BOOKS: dict[str, CanonicalBookmaker] | None = None
-LIVE_REGIONS = "us,eu"
-HISTORICAL_REGIONS = "us"
 
 
 def _load() -> dict[str, CanonicalBookmaker]:

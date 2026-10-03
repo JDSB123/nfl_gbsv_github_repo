@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from gbsv_nfl.canonical.bookmakers import HISTORICAL_REGIONS
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
@@ -42,7 +41,7 @@ def ingest_historical_featured_snapshot(
     *,
     markets: tuple[str, ...] = FEATURED_MARKET_KEYS,
     ingested_at_utc: datetime | None = None,
-    region: str = HISTORICAL_REGIONS,
+    region: str,
 ) -> HistoricalOddsIngestion:
     now = (ingested_at_utc or datetime.now(UTC)).astimezone(UTC)
     response = adapter.fetch_historical_featured_odds(

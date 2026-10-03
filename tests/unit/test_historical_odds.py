@@ -106,6 +106,7 @@ def test_historical_featured_ingest_matches_canonical_game(tmp_path: Path) -> No
         (_schedule_record(),),
         ObservationStore(tmp_path),
         datetime(2025, 12, 7, 17, tzinfo=UTC),
+        region="us",
     )
     assert result.event_count == 1
     assert result.matched_count == 1

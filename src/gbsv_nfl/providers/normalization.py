@@ -1,6 +1,7 @@
 """Normalize only directly quoted Odds API markets into canonical observations."""
 
 import hashlib
+import logging
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -12,6 +13,8 @@ from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, UtcDatetime
 from gbsv_nfl.pricing.odds import decimal_to_american, implied_probability
+
+logger = logging.getLogger(__name__)
 
 MARKET_KEY_MAP: dict[str, tuple[Segment, Market]] = {
     "spreads_q1": (Segment.FIRST_QUARTER, Market.SPREAD),
@@ -80,6 +83,14 @@ def normalize_event_odds(
                 if market_key.startswith("team_totals"):
                     mapped = _team_total_market(description, home_team, away_team)
                     if mapped is None:
+                        logger.warning(
+                            "dropped unresolved team-total quote: "
+                            "event=%s book=%s market=%s description=%r",
+                            provider_event_id,
+                            book_key,
+                            market_key,
+                            description,
+                        )
                         continue
                     canonical_market = mapped
                 decimal_price = float(outcome["price"])
