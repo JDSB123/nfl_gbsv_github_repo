@@ -444,6 +444,69 @@ def clv_report(
     typer.echo(json.dumps(_build_clv_report_payload(settings, run_dir), indent=2))
 
 
+@reports.command("grade-picks")
+def grade_picks_report(
+    picks_dir: Annotated[
+        str | None,
+        typer.Option(
+            "--picks-dir",
+            help="Directory of <date>/today_card_*.json; defaults to data/picks/",
+        ),
+    ] = None,
+    features: Annotated[
+        str | None,
+        typer.Option(
+            "--features",
+            help=(
+                "features.json carrying realized scores; defaults to the latest "
+                "data/pipeline/*/features.json"
+            ),
+        ),
+    ] = None,
+    output: Annotated[
+        str | None,
+        typer.Option("--output", help="Optional path to write per-pick grades JSON"),
+    ] = None,
+) -> None:
+    """Settle every emitted lean against realized scores. Read-only; not a promotion gate."""
+    from dataclasses import asdict
+
+    from gbsv_nfl.evaluation.pick_grading import grade_pick_cards
+
+    settings = get_settings()
+    picks_path = Path(picks_dir) if picks_dir else settings.gbsv_nfl_data_dir / "picks"
+    if features is not None:
+        features_path = Path(features)
+    else:
+        candidates = sorted(
+            p for p in (settings.gbsv_nfl_data_dir / "pipeline").glob("*/features.json")
+        )
+        if not candidates:
+            raise typer.BadParameter("no features.json found under data/pipeline/")
+        features_path = candidates[-1]
+    if not picks_path.is_dir():
+        raise typer.BadParameter(f"missing picks directory {picks_path}")
+    if not features_path.exists():
+        raise typer.BadParameter(f"missing {features_path}")
+
+    rows = json.loads(features_path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise typer.BadParameter(f"{features_path} must contain a list of feature rows")
+    summary, grades = grade_pick_cards(picks_path, rows)
+    if output is not None:
+        out = Path(output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            json.dumps([g.model_dump(mode="json") for g in grades], indent=2), encoding="utf-8"
+        )
+    payload = {
+        "picks_dir": str(picks_path),
+        "features_path": str(features_path),
+        **asdict(summary),
+    }
+    typer.echo(json.dumps(payload, indent=2, allow_nan=False))
+
+
 @reports.command("freshness")
 def freshness_report(
     provider_timestamp_date: Annotated[

@@ -66,10 +66,28 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 
 ## Next local engineering increments
 
-1. **FG moneyline (`home_win`) does NOT beat market. Stub (do not stake).** Latest walk-forward retrain (`data/pipeline/2026-09-30`): model logloss 0.610 vs no-vig market 0.608 → `skill_vs_market` = -0.004. It beats the constant training-rate baseline (skill +0.113) but loses to the market, so the promotion gate correctly holds it at `walk_forward_logistic_stub`. The earlier "0.623 beats 0.636" claim is superseded; the time-decay weighting + hack-removal changes left it just short of the market.
-2. **1H moneyline (`home_win_1h`) is the only required target that beats market. Do not stake.** Model logloss 0.650 vs market 0.652 → `skill_vs_market` = +0.003 (candidate). The margin is thin; context features (travel, injury, temp) provide the edge.
-3. nflverse PBP period scores are labels only. 1Q models stay out. FG scores are never substituted for missing 1H/1Q scores.
-4. Sparse travel/injury/temp are now wired into the fitted context, reversing earlier baseline bake-off failures.
+0. **Realized-outcome grading of emitted leans (2026-10-03, `reports grade-picks`).** Every lean the
+   serving layer emitted on Sep 27–28 (5 cards, 93 raw leans, 54 unique game/segment/market/side)
+   settled against nflverse scores: **23-31-0 (42.6%)**, −10.32 units (moneyline at stored price
+   −1.32u; spread/total/team-total at a labelled −110 assumption −9.00u). On the leaned side the
+   model was *worse* calibrated than the no-vig market (logloss 0.736 vs 0.706, Brier 0.271 vs
+   0.256) despite a mean claimed edge of +0.089. FG spread 0-2, 1H spread 0-3. Only 1H totals
+   (3-1) and 1Q spread (4-3) were positive on tiny samples. **This is direct evidence the leans
+   are not stake-able**; the PASS policy is correct. Re-run after every graded week.
+1. **FG moneyline (`home_win`) does NOT beat market. Stub (do not stake).** Walk-forward retrain
+   2026-10-03 (through Week 4, n=1154): logloss 0.6105 vs no-vig market 0.6079 →
+   `skill_vs_market` = −0.0043. Beats constant baseline (+0.113) but loses to the market, so
+   promotion correctly holds at `walk_forward_logistic_stub`.
+2. **1H moneyline (`home_win_1h`) edges market by +0.0027 (n=1071); 1Q moneyline +0.0064 (n=902,
+   ECE 0.048).** Both candidate; margins are within noise. Do not stake.
+3. Regression candidates (`home_cover`, `over`, 1H/FG team totals) pass the paired-MSE gate against
+   the *training-mean* baseline, not against the market line. Every 1Q regression target and
+   `over_1h` fail the 95% paired-MSE gate and stay stubs.
+4. Strict CLV diagnostic (read-only): 990 games scored, beat-close 25.8%, mean signed CLV −0.0014;
+   5,979 games have no two-snapshot history. The multi-event capture fix (run 3169) is the
+   prerequisite for growing this sample; it needs ≥2 captures per game per week.
+5. nflverse PBP period scores are labels only. FG scores are never substituted for missing
+   1H/1Q scores (enforced in grading and pick grading).
 
 ## Cloud and source gates
 
