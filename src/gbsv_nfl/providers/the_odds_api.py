@@ -12,6 +12,34 @@ BASE_URL = "https://api.the-odds-api.com/v4"
 NFL_SPORT_KEY = "americanfootball_nfl"
 QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
 
+# Official Odds API regions. `us2` adds additional US books; `eu` is where the
+# sharpest closing line (Pinnacle) is quoted. Quota cost scales with the number
+# of regions, so the production default is a deliberate configuration choice.
+ALLOWED_REGIONS: frozenset[str] = frozenset({"us", "us2", "uk", "eu", "au"})
+
+
+def validate_regions(value: str) -> str:
+    """Normalize and validate a comma-separated regions string against the catalog.
+
+    Returns a cleaned, order-preserving, de-duplicated comma-joined string.
+    Raises ValueError on any unknown region rather than silently spending quota
+    on a request the provider will reject.
+    """
+    tokens = [token.strip().lower() for token in value.split(",") if token.strip()]
+    if not tokens:
+        raise ValueError("regions must contain at least one Odds API region")
+    unknown = [token for token in tokens if token not in ALLOWED_REGIONS]
+    if unknown:
+        raise ValueError(
+            f"unknown Odds API region(s): {', '.join(sorted(set(unknown)))}; "
+            f"allowed: {', '.join(sorted(ALLOWED_REGIONS))}"
+        )
+    seen: list[str] = []
+    for token in tokens:
+        if token not in seen:
+            seen.append(token)
+    return ",".join(seen)
+
 # These names are documented by the official market catalog. Actual NFL/book
 # availability must come from the event-markets endpoint and odds responses.
 DOCUMENTED_MARKET_KEYS: dict[str, tuple[str, ...]] = {

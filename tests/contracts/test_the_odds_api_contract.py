@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from gbsv_nfl.providers.the_odds_api import BASE_URL, NFL_SPORT_KEY, TheOddsApi
+from gbsv_nfl.providers.the_odds_api import BASE_URL, NFL_SPORT_KEY, TheOddsApi, validate_regions
 from gbsv_nfl.storage.raw import RawObjectStore
 
 
@@ -58,6 +58,16 @@ def test_adapter_rejects_unverified_or_empty_market_requests(tmp_path: Path) -> 
         adapter.fetch_event_odds("event-1", ("guessed_market",))
     with pytest.raises(ValueError, match="documented scope"):
         adapter.fetch_event_odds("event-1", ())
+
+
+def test_validate_regions_normalizes_and_rejects_unknown() -> None:
+    assert validate_regions("us") == "us"
+    assert validate_regions(" US , Eu , us2 ") == "us,eu,us2"
+    assert validate_regions("us,us,eu") == "us,eu"
+    with pytest.raises(ValueError, match="at least one"):
+        validate_regions("  ,  ")
+    with pytest.raises(ValueError, match="unknown Odds API region"):
+        validate_regions("us,mars")
 
 
 def test_capabilities_distinguish_documentation_from_actual_availability(tmp_path: Path) -> None:

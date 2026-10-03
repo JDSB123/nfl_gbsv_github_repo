@@ -26,7 +26,7 @@ from gbsv_nfl.evaluation.readiness_strict import (
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
-from gbsv_nfl.providers.the_odds_api import TheOddsApi
+from gbsv_nfl.providers.the_odds_api import TheOddsApi, validate_regions
 from gbsv_nfl.settings import Settings, get_settings
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -192,6 +192,7 @@ def ingest_odds_snapshot(
         adapter,
         schedule.records,
         ObservationStore(settings.gbsv_nfl_data_dir),
+        region=settings.the_odds_api_regions,
         max_events=max_events,
         detail_event_limit=detail_event_limit,
     )
@@ -221,12 +222,20 @@ def ingest_odds_history_backfill(
     start_date: Annotated[str, typer.Option(help="UTC date YYYY-MM-DD inclusive")],
     end_date: Annotated[str, typer.Option(help="UTC date YYYY-MM-DD inclusive")],
     max_events_per_day: Annotated[int, typer.Option(min=1, help="Max matched events/day")] = 16,
+    regions: Annotated[
+        str,
+        typer.Option(help="Odds API regions; empty uses THE_ODDS_API_REGIONS setting"),
+    ] = "",
 ) -> None:
     """Backfill historical event odds in a bounded UTC date window."""
     settings = get_settings()
     if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
         typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)
         raise typer.Exit(2)
+    try:
+        region = validate_regions(regions or settings.the_odds_api_regions)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
 
     try:
         start_day = date.fromisoformat(start_date)
@@ -289,6 +298,7 @@ def ingest_odds_history_backfill(
                         "team_totals",
                     ),
                     snapshot_utc,
+                    region=region,
                 )
             except httpx.HTTPStatusError:
                 continue
@@ -327,6 +337,7 @@ def ingest_odds_history_backfill(
 
     result = {
         "season": season,
+        "regions": region,
         "window_start": start_day.isoformat(),
         "window_end": end_day.isoformat(),
         "processed_days": processed_days,
@@ -887,6 +898,7 @@ def weekly_dry_run(
                 adapter_odds,
                 schedule.records,
                 obs_store,
+                region=settings.the_odds_api_regions,
                 detail_event_limit=5,
             )
         except Exception as error:

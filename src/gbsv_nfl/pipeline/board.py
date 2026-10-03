@@ -77,7 +77,11 @@ def run_prediction_board(
         adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
         try:
             result = capture_next_odds_snapshot(
-                adapter, schedule.records, observation_store, now_utc=now
+                adapter,
+                schedule.records,
+                observation_store,
+                region=settings.the_odds_api_regions,
+                now_utc=now,
             )
             capture = {
                 "game_id": result.game_id,

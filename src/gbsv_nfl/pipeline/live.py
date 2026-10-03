@@ -50,7 +50,11 @@ def run_live_dry_run(
         last_error: str | None = None
         try:
             result = capture_next_odds_snapshot(
-                adapter, schedule.records, observation_store, now_utc=now
+                adapter,
+                schedule.records,
+                observation_store,
+                region=settings.the_odds_api_regions,
+                now_utc=now,
             )
             capture = {
                 "game_id": result.game_id,

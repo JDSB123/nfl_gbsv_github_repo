@@ -14,6 +14,7 @@ from gbsv_nfl.providers.the_odds_api import (
     DOCUMENTED_MARKET_KEYS,
     DOCUMENTED_REQUEST_MARKET_KEYS,
     TheOddsApi,
+    validate_regions,
 )
 from gbsv_nfl.storage.observations import ObservationStore, ObservationWriteResult
 
@@ -50,17 +51,21 @@ def capture_next_odds_snapshot(
     schedule_records: tuple[NflverseScheduleRecord, ...],
     observation_store: ObservationStore,
     *,
+    region: str = "us",
     now_utc: datetime | None = None,
 ) -> OddsSnapshotIngestion:
     """Persist one next upcoming event with only markets returned by the provider."""
+    region = validate_regions(region)
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     event, record = _select_next_matching_event(adapter.list_events().data, schedule_records, now)
     provider_event_id = _required_string(event, "id")
-    market_discovery = adapter.list_event_markets(provider_event_id)
+    market_discovery = adapter.list_event_markets(provider_event_id, region=region)
     requested_market_keys = _documented_returned_market_keys(market_discovery.data)
     if not requested_market_keys:
         raise ValueError("event market discovery returned no documented 15-cell market keys")
-    odds_response = adapter.fetch_event_odds(provider_event_id, requested_market_keys)
+    odds_response = adapter.fetch_event_odds(
+        provider_event_id, requested_market_keys, region=region
+    )
     if not isinstance(odds_response.data, dict) or odds_response.raw_payload_ref is None:
         raise ValueError("event odds response is missing an immutable raw payload reference")
     observations = normalize_event_odds(
@@ -90,11 +95,13 @@ def capture_upcoming_odds_snapshots(
     schedule_records: tuple[NflverseScheduleRecord, ...],
     observation_store: ObservationStore,
     *,
+    region: str = "us",
     max_events: int | None = None,
     detail_event_limit: int = 5,
     now_utc: datetime | None = None,
 ) -> OddsSnapshotBatchIngestion:
     """Persist directly quoted odds for upcoming matched events from one sport-wide snapshot."""
+    region = validate_regions(region)
     if max_events is not None and max_events < 1:
         raise ValueError("max_events must be at least 1 when provided")
     if detail_event_limit < 0:
@@ -114,7 +121,7 @@ def capture_upcoming_odds_snapshots(
     market_request_attempts: list[dict[str, Any]] = []
     for market_keys in _sport_market_key_negotiation_candidates():
         try:
-            sport_odds_response = adapter.fetch_sport_odds(market_keys)
+            sport_odds_response = adapter.fetch_sport_odds(market_keys, region=region)
             requested_market_keys = market_keys
             market_request_attempts.append(
                 {"market_keys": list(market_keys), "status": "accepted"}
@@ -175,11 +182,13 @@ def capture_upcoming_odds_snapshots(
             )
 
         if needs_event_detail_completion and detail_budget > 0:
-            market_discovery = adapter.list_event_markets(provider_event_id)
+            market_discovery = adapter.list_event_markets(provider_event_id, region=region)
             detail_keys = _documented_returned_market_keys(market_discovery.data)
             quota_header_names.update(market_discovery.quota)
             if detail_keys:
-                detail_response = adapter.fetch_event_odds(provider_event_id, detail_keys)
+                detail_response = adapter.fetch_event_odds(
+                    provider_event_id, detail_keys, region=region
+                )
                 quota_header_names.update(detail_response.quota)
                 if (
                     isinstance(detail_response.data, dict)
