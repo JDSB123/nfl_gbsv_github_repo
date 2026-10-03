@@ -3,6 +3,7 @@
 import hashlib
 import logging
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -11,10 +12,21 @@ from pydantic import TypeAdapter
 from gbsv_nfl.canonical.bookmakers import resolve_bookmaker
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation, UtcDatetime
+from gbsv_nfl.domain.models import DroppedQuote, OddsObservation, UtcDatetime
 from gbsv_nfl.pricing.odds import decimal_to_american, implied_probability
 
 logger = logging.getLogger(__name__)
+
+DROP_REASON_UNRESOLVED_TEAM_TOTAL = "UNRESOLVED_TEAM_TOTAL_DESCRIPTION"
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedEventOdds:
+    """Observations that mapped to a 15-cell market plus every quote that did not."""
+
+    observations: tuple[OddsObservation, ...]
+    dropped: tuple[DroppedQuote, ...]
+
 
 MARKET_KEY_MAP: dict[str, tuple[Segment, Market]] = {
     "spreads_q1": (Segment.FIRST_QUARTER, Market.SPREAD),
@@ -58,12 +70,18 @@ def normalize_event_odds(
     game_id: str,
     raw_payload_ref: str,
     ingested_at_utc: datetime,
-) -> tuple[OddsObservation, ...]:
-    """Normalize supported direct quotes; unknown keys are preserved only in raw storage."""
+) -> NormalizedEventOdds:
+    """Normalize supported direct quotes; unknown keys are preserved only in raw storage.
+
+    Quotes on a supported key that cannot be mapped to a canonical cell (currently only
+    team totals with an unresolvable team description) are returned as ``dropped`` so
+    callers can persist them as an audit trail instead of losing them.
+    """
     provider_event_id = str(payload["id"])
     home_team = str(payload["home_team"])
     away_team = str(payload["away_team"])
     observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
     for bookmaker in payload.get("bookmakers", []):
         book_key = str(bookmaker["key"])
         canonical_book = resolve_bookmaker(book_key)
@@ -90,6 +108,38 @@ def normalize_event_odds(
                             book_key,
                             market_key,
                             description,
+                        )
+                        dropped_price = float(outcome["price"])
+                        dropped_id = _observation_id(
+                            (
+                                "dropped",
+                                provider_event_id,
+                                book_key,
+                                market_key,
+                                description,
+                                str(outcome["name"]),
+                                str(outcome.get("point")),
+                                str(dropped_price),
+                                provider_timestamp.isoformat(),
+                            )
+                        )
+                        dropped.append(
+                            DroppedQuote(
+                                dropped_quote_id=dropped_id,
+                                game_id=game_id,
+                                provider="the_odds_api",
+                                provider_event_id=provider_event_id,
+                                bookmaker=canonical_book.key,
+                                provider_market_key=market_key,
+                                outcome_name=str(outcome["name"]),
+                                description=description,
+                                line=outcome.get("point"),
+                                decimal_price=dropped_price,
+                                provider_timestamp_utc=provider_timestamp,
+                                ingested_at_utc=ingested_at_utc,
+                                reason=DROP_REASON_UNRESOLVED_TEAM_TOTAL,
+                                raw_payload_ref=raw_payload_ref,
+                            )
                         )
                         continue
                     canonical_market = mapped
@@ -131,4 +181,4 @@ def normalize_event_odds(
                         source_quality_flags=tuple(flags),
                     )
                 )
-    return tuple(observations)
+    return NormalizedEventOdds(observations=tuple(observations), dropped=tuple(dropped))

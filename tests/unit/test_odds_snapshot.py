@@ -11,6 +11,7 @@ from gbsv_nfl.ingestion.odds_snapshot import (
     _documented_returned_market_keys,
     _match_event_to_schedule,
     capture_next_odds_snapshot,
+    capture_next_odds_snapshots,
     capture_upcoming_odds_snapshots,
 )
 from gbsv_nfl.providers.base import ProviderResponse
@@ -203,3 +204,210 @@ def test_upcoming_odds_snapshot_ingests_matching_events_from_sport_snapshot(tmp_
     assert result.observed_count == 2
     assert result.inserted_count == 2
     assert result.duplicate_count == 0
+    assert result.dropped_quote_count == 0
+
+
+def _two_game_records() -> tuple[NflverseScheduleRecord, ...]:
+    base = _schedule_record().game
+    second = base.model_copy(
+        update={
+            "game_id": "game-2",
+            "scheduled_start_utc": datetime(2026, 9, 13, 17, 0, tzinfo=UTC),
+            "home_team_id": "PHI",
+            "away_team_id": "DAL",
+        }
+    )
+    third = base.model_copy(
+        update={
+            "game_id": "game-3",
+            "scheduled_start_utc": datetime(2026, 9, 13, 20, 25, tzinfo=UTC),
+            "home_team_id": "MIA",
+            "away_team_id": "BUF",
+        }
+    )
+    return tuple(
+        cast(NflverseScheduleRecord, SimpleNamespace(game=game)) for game in (base, second, third)
+    )
+
+
+def _event_odds(event_id: str, home: str, away: str, kickoff: str) -> dict[str, object]:
+    return {
+        "id": event_id,
+        "sport_key": "americanfootball_nfl",
+        "sport_title": "NFL",
+        "commence_time": kickoff,
+        "home_team": home,
+        "away_team": away,
+        "bookmakers": [
+            {
+                "key": "draftkings",
+                "title": "DraftKings",
+                "last_update": "2026-09-01T12:00:00Z",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "last_update": "2026-09-01T12:00:00Z",
+                        "outcomes": [
+                            {"name": home, "price": 1.91},
+                            {"name": away, "price": 1.91},
+                        ],
+                    },
+                    {
+                        "key": "team_totals",
+                        "last_update": "2026-09-01T12:00:00Z",
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "description": "Unmappable Team Label",
+                                "price": 1.9,
+                                "point": 21.5,
+                            },
+                            {
+                                "name": "Under",
+                                "description": "Unmappable Team Label",
+                                "price": 1.9,
+                                "point": 21.5,
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_capture_next_odds_snapshots_honors_event_budget_and_records_skips(
+    tmp_path: Path,
+) -> None:
+    """max_events=N captures the N nearest matched events; a dead event is a recorded skip."""
+    store = ObservationStore(tmp_path)
+    adapter = MagicMock(spec=TheOddsApi)
+    adapter.list_events.return_value = ProviderResponse(
+        status_code=200,
+        data=[
+            {
+                "id": "event-3",
+                "home_team": "Miami Dolphins",
+                "away_team": "Buffalo Bills",
+                "commence_time": "2026-09-13T20:25:00Z",
+            },
+            {
+                "id": "event-1",
+                "home_team": "Seattle Seahawks",
+                "away_team": "New England Patriots",
+                "commence_time": "2026-09-10T00:20:00Z",
+            },
+            {
+                "id": "event-2",
+                "home_team": "Philadelphia Eagles",
+                "away_team": "Dallas Cowboys",
+                "commence_time": "2026-09-13T17:00:00Z",
+            },
+        ],
+        quota={"x-requests-used": "1"},
+    )
+
+    def list_markets(event_id: str, *, region: str) -> ProviderResponse:
+        del region
+        if event_id == "event-2":
+            # Provider has not opened this event's markets yet.
+            return ProviderResponse(status_code=200, data={"bookmakers": []}, quota={})
+        return ProviderResponse(
+            status_code=200,
+            data={"bookmakers": [{"markets": [{"key": "h2h"}, {"key": "team_totals"}]}]},
+            quota={"x-requests-remaining": "900"},
+        )
+
+    def fetch_odds(event_id: str, market_keys: tuple[str, ...], *, region: str) -> ProviderResponse:
+        del market_keys, region
+        payloads = {
+            "event-1": _event_odds(
+                "event-1",
+                "Seattle Seahawks",
+                "New England Patriots",
+                "2026-09-10T00:20:00Z",
+            ),
+            "event-3": _event_odds(
+                "event-3", "Miami Dolphins", "Buffalo Bills", "2026-09-13T20:25:00Z"
+            ),
+        }
+        return ProviderResponse(
+            status_code=200,
+            data=payloads[event_id],
+            quota={},
+            raw_payload_ref=f"raw/provider=test/sha256={event_id}.json.gz",
+        )
+
+    adapter.list_event_markets.side_effect = list_markets
+    adapter.fetch_event_odds.side_effect = fetch_odds
+    now = datetime(2026, 9, 1, tzinfo=UTC)
+
+    result = capture_next_odds_snapshots(
+        adapter, _two_game_records(), store, max_events=3, now_utc=now
+    )
+
+    assert result.requested_event_limit == 3
+    assert result.candidate_event_count == 3
+    # Nearest-first ordering, not provider ordering.
+    assert result.game_ids == ("game-1", "game-3")
+    assert [item.game_id for item in result.skipped] == ["game-2"]
+    assert "no documented 15-cell market keys" in result.skipped[0].reason
+    assert result.observed_count == 4
+    assert result.inserted_count == 4
+    assert result.dropped_quote_count == 4
+    assert adapter.list_events.call_count == 1
+    assert adapter.fetch_event_odds.call_count == 2
+    assert len(store.all()) == 4
+    assert len(store.dropped_quotes()) == 4
+    assert {item.game_id for item in store.dropped_quotes()} == {"game-1", "game-3"}
+
+    as_dict = result.as_dict()
+    assert as_dict["captured_event_count"] == 2
+    assert as_dict["skipped_event_count"] == 1
+    assert as_dict["game_ids"] == ["game-1", "game-3"]
+    assert as_dict["events"][0]["dropped_quote_count"] == 2
+    assert as_dict["skipped"][0]["game_id"] == "game-2"
+
+    # A smaller budget captures only the nearest event and never calls the others.
+    adapter.fetch_event_odds.reset_mock()
+    single = capture_next_odds_snapshots(
+        adapter, _two_game_records(), store, max_events=1, now_utc=now
+    )
+    assert single.game_ids == ("game-1",)
+    assert single.skipped == ()
+    assert adapter.fetch_event_odds.call_count == 1
+
+
+def test_capture_next_odds_snapshots_rejects_zero_budget(tmp_path: Path) -> None:
+    adapter = MagicMock(spec=TheOddsApi)
+    with pytest.raises(ValueError, match="at least 1"):
+        capture_next_odds_snapshots(
+            adapter, (_schedule_record(),), ObservationStore(tmp_path), max_events=0
+        )
+    adapter.list_events.assert_not_called()
+
+
+def test_capture_next_odds_snapshot_single_raises_skip_reason(tmp_path: Path) -> None:
+    adapter = MagicMock(spec=TheOddsApi)
+    adapter.list_events.return_value = ProviderResponse(
+        status_code=200,
+        data=[
+            {
+                "id": "event-1",
+                "home_team": "Seattle Seahawks",
+                "away_team": "New England Patriots",
+                "commence_time": "2026-09-10T00:20:00Z",
+            }
+        ],
+        quota={},
+    )
+    adapter.list_event_markets.return_value = ProviderResponse(
+        status_code=200, data={"bookmakers": []}, quota={}
+    )
+    with pytest.raises(ValueError, match="no documented 15-cell market keys"):
+        capture_next_odds_snapshot(
+            adapter,
+            (_schedule_record(),),
+            ObservationStore(tmp_path),
+            now_utc=datetime(2026, 9, 1, tzinfo=UTC),
+        )

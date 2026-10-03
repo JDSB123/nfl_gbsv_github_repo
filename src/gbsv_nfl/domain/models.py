@@ -121,6 +121,31 @@ class OddsObservation(FrozenModel):
     _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(_require_utc)
 
 
+class DroppedQuote(FrozenModel):
+    """A provider quote that could not be mapped to a 15-cell market.
+
+    Preserved as data (never silently discarded) so consensus bias from systematically
+    unmappable books is auditable. The raw payload remains the source of truth.
+    """
+
+    dropped_quote_id: str
+    game_id: str
+    provider: str
+    provider_event_id: str
+    bookmaker: str
+    provider_market_key: str
+    outcome_name: str
+    description: str
+    line: float | None
+    decimal_price: float
+    provider_timestamp_utc: UtcDatetime
+    ingested_at_utc: UtcDatetime
+    reason: str
+    raw_payload_ref: str
+
+    _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(_require_utc)
+
+
 class MarketState(FrozenModel):
     game_id: str
     segment: Segment

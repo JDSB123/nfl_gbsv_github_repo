@@ -9,7 +9,7 @@ from gbsv_nfl.dashboard.render import write_cells_csv, write_cells_html
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, MarketState
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
-from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
+from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
@@ -47,25 +47,24 @@ def run_live_dry_run(
         and settings.the_odds_api_key.get_secret_value()
     ):
         adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-        last_error: str | None = None
         try:
-            result = capture_next_odds_snapshot(
+            result = capture_next_odds_snapshots(
                 adapter,
                 schedule.records,
                 observation_store,
                 region=settings.the_odds_api_regions,
+                max_events=capture_limit,
                 now_utc=now,
             )
-            capture = {
-                "game_id": result.game_id,
-                "provider_event_id": result.provider_event_id,
-                "observed_count": result.observed_count,
-                "inserted_count": result.write_result.inserted_count,
-                "duplicate_count": result.write_result.duplicate_count,
-            }
+            capture = result.as_dict()
         except ValueError as error:
-            last_error = str(error)
-            capture = {"skipped": True, "reason": last_error}
+            capture = {
+                "skipped": True,
+                "reason": str(error),
+                "requested_event_limit": capture_limit,
+                "captured_event_count": 0,
+                "game_ids": [],
+            }
 
     observations = observation_store.all()
     upcoming = tuple(

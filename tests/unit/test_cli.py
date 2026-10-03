@@ -338,6 +338,7 @@ def test_ingest_odds_snapshot_outputs_batch_result(
         observed_count=20,
         inserted_count=20,
         duplicate_count=0,
+        dropped_quote_count=3,
         provider_quote_dates=(),
         quota_header_names=("x-requests-used",),
     )
@@ -350,6 +351,7 @@ def test_ingest_odds_snapshot_outputs_batch_result(
     payload = json.loads(result.stdout)
     assert payload["selected_event_count"] == 2
     assert payload["observed_count"] == 20
+    assert payload["dropped_quote_count"] == 3
 
 
 @patch("gbsv_nfl.cli.NflverseSchedules")

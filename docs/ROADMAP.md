@@ -57,8 +57,8 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 - Book × cell coverage matrix: `uv run gbsv-nfl reports coverage-matrix`
 - Grading: `uv run gbsv-nfl pipeline grade --board <board.json> --fg-home N --fg-away N`
 - Hosted `/api/predictions` returns latest board metadata or explicit UNAVAILABLE
-- **The only production paid capture is `/fetch/nfl`.** Health, scope, predictions, and the timer never capture.
-- TimerTrigger exists as a refuse-only function. `GBSV_NFL_ENABLE_BOARD_TIMER=false`.
+- **The only production paid capture is `/fetch/nfl`.** Health, scope, predictions, and picks routes never capture.
+- No TimerTrigger is registered in `function_app.py`; scheduled capture is intentionally absent (paid calls stay operator-initiated). `GBSV_NFL_ENABLE_BOARD_TIMER` is reserved and currently has no effect.
 - FG score-model v0 keep rule registered; team totals stay UNAVAILABLE as trained families
 - Staking policy remains PASS
 - Hosted pipeline **nfl-gbsv-ci 2435** (SHA `a0907bf`) Validate → Deploy → Verify succeeded 2026-09-08. Verify did not invoke `/fetch/nfl`.

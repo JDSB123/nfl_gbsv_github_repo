@@ -19,6 +19,7 @@ from function_app import (
 )
 from gbsv_nfl.evaluation.readiness_strict import ReadinessReport
 from gbsv_nfl.pipeline.board import BoardRunResult
+from gbsv_nfl.settings import get_settings
 
 
 def _ready_report() -> ReadinessReport:
@@ -124,7 +125,11 @@ def test_predictions_returns_public_board_without_capture(
     assert body["status"] == "AVAILABLE"
     assert body["staking_policy"] == "PASS"
     assert body["production_fetch"] == "/fetch/nfl"
-    mock_public_view.assert_called_once_with(board)
+    # The read-only surface must pass the hosted staleness threshold so the view can label
+    # a stale board instead of serving it silently.
+    mock_public_view.assert_called_once_with(
+        board, max_board_age_hours=get_settings().hosted_picks_max_observation_age_hours
+    )
 
 
 @patch("function_app.public_board_view")
@@ -156,7 +161,9 @@ def test_api_nfl_returns_same_read_only_board_contract(
     }
     mock_hydrate.assert_called_once()
     mock_load_board.assert_called_once()
-    mock_public_view.assert_called_once_with(board)
+    mock_public_view.assert_called_once_with(
+        board, max_board_age_hours=get_settings().hosted_picks_max_observation_age_hours
+    )
 
 
 def test_fetch_nfl_requires_odds_key(

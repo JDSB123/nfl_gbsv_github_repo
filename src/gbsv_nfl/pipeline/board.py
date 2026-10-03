@@ -15,7 +15,7 @@ from gbsv_nfl.evaluation.coverage_matrix import build_coverage_matrix, matrix_di
 from gbsv_nfl.evaluation.grading import CellGrade, grade_board
 from gbsv_nfl.evaluation.policy import MODEL_VERSION
 from gbsv_nfl.evaluation.predictions import PredictionCell, build_prediction_cells
-from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshot
+from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
@@ -76,22 +76,23 @@ def run_prediction_board(
     ):
         adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
         try:
-            result = capture_next_odds_snapshot(
+            result = capture_next_odds_snapshots(
                 adapter,
                 schedule.records,
                 observation_store,
                 region=settings.the_odds_api_regions,
+                max_events=capture_limit,
                 now_utc=now,
             )
-            capture = {
-                "game_id": result.game_id,
-                "provider_event_id": result.provider_event_id,
-                "observed_count": result.observed_count,
-                "inserted_count": result.write_result.inserted_count,
-                "duplicate_count": result.write_result.duplicate_count,
-            }
+            capture = result.as_dict()
         except ValueError as error:
-            capture = {"skipped": True, "reason": str(error)}
+            capture = {
+                "skipped": True,
+                "reason": str(error),
+                "requested_event_limit": capture_limit,
+                "captured_event_count": 0,
+                "game_ids": [],
+            }
 
     observations = observation_store.all()
     selected = _select_games(schedule.records, now)
@@ -264,14 +265,32 @@ def _sharp_square_summary(cells: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
-    """Compact hosted view. Full cells only for the captured game."""
+def _captured_game_ids(capture: Any) -> frozenset[str]:
+    """Game ids captured in this run. Reads ``game_ids`` (current) or ``game_id`` (boards
+    persisted before multi-event capture); both shapes exist in hosted blob storage."""
+    if not isinstance(capture, dict):
+        return frozenset()
+    ids = capture.get("game_ids")
+    if isinstance(ids, list):
+        return frozenset(value for value in ids if isinstance(value, str))
+    single = capture.get("game_id")
+    return frozenset({single}) if isinstance(single, str) else frozenset()
+
+
+def public_board_view(
+    payload: dict[str, Any],
+    *,
+    now_utc: datetime | None = None,
+    max_board_age_hours: int | None = None,
+) -> dict[str, Any]:
+    """Compact hosted view. Full cells only for games captured in this run.
+
+    Freshness is reported explicitly so a board that stopped refreshing is never
+    indistinguishable from a current one. ``freshness`` is ``"FRESH"``, ``"STALE"``, or
+    ``"UNKNOWN"`` (no ``generated_at_utc`` on the artifact, or no threshold supplied).
+    """
     capture = payload.get("capture")
-    captured_game_id: str | None = None
-    if isinstance(capture, dict):
-        game_id = capture.get("game_id")
-        if isinstance(game_id, str):
-            captured_game_id = game_id
+    captured_game_ids = _captured_game_ids(capture)
     games_in = payload.get("games")
     games = games_in if isinstance(games_in, list) else []
     quoted_cell_games = 0
@@ -291,7 +310,8 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
         game_obj = entry.get("game")
         game = game_obj if isinstance(game_obj, dict) else {}
         game_id = game.get("game_id")
-        include = quoted > 0 or (captured_game_id is not None and game_id == captured_game_id)
+        is_captured = isinstance(game_id, str) and game_id in captured_game_ids
+        include = quoted > 0 or is_captured
         if not include:
             continue
         summary: dict[str, Any] = {
@@ -301,8 +321,9 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
             "home_team_id": game.get("home_team_id"),
             "away_team_id": game.get("away_team_id"),
             "quoted_cell_count": quoted,
+            "captured_this_run": is_captured,
         }
-        if captured_game_id is not None and game_id == captured_game_id:
+        if is_captured:
             cells_in = entry.get("cells")
             cells: list[dict[str, Any]] = []
             if isinstance(cells_in, list):
@@ -311,12 +332,19 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
                         cells.append({key: cell.get(key) for key in _CELL_VIEW_KEYS})
             summary["cells"] = cells
             summary["sharp_square"] = _sharp_square_summary(cells)
-            captured_cells = cells
+            captured_cells.extend(cells)
         quoted_games.append(summary)
     coverage_in = payload.get("coverage_matrix")
     coverage_src = coverage_in if isinstance(coverage_in, dict) else {}
+    generated_at_utc, board_age_seconds, freshness = _board_freshness(
+        payload.get("generated_at_utc"), now_utc=now_utc, max_age_hours=max_board_age_hours
+    )
     return {
         "status": "AVAILABLE",
+        "freshness": freshness,
+        "generated_at_utc": generated_at_utc,
+        "board_age_seconds": board_age_seconds,
+        "max_board_age_hours": max_board_age_hours,
         "staking_policy": payload.get("staking_policy", "PASS"),
         "model_version": payload.get("model_version"),
         "run_id": payload.get("run_id"),
@@ -337,6 +365,28 @@ def public_board_view(payload: dict[str, Any]) -> dict[str, Any]:
         "sharp_square": _sharp_square_summary(captured_cells),
         "quoted_games": quoted_games,
     }
+
+
+def _board_freshness(
+    generated_at: Any,
+    *,
+    now_utc: datetime | None,
+    max_age_hours: int | None,
+) -> tuple[str | None, int | None, str]:
+    if not isinstance(generated_at, str):
+        return None, None, "UNKNOWN"
+    try:
+        generated = datetime.fromisoformat(generated_at)
+    except ValueError:
+        return generated_at, None, "UNKNOWN"
+    if generated.utcoffset() is None:
+        return generated_at, None, "UNKNOWN"
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    age_seconds = int((now - generated.astimezone(UTC)).total_seconds())
+    if max_age_hours is None:
+        return generated_at, age_seconds, "UNKNOWN"
+    stale = age_seconds > max_age_hours * 3600
+    return generated_at, age_seconds, "STALE" if stale else "FRESH"
 
 
 def load_latest_board(data_dir: Path) -> dict[str, Any] | None:

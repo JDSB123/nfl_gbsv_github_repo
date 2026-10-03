@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from gbsv_nfl.canonical.teams import resolve_team
-from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.providers.normalization import normalize_event_odds
@@ -31,6 +31,7 @@ class HistoricalOddsIngestion:
     unmatched_event_ids: tuple[str, ...]
     quota_header_names: tuple[str, ...]
     regions: str
+    dropped_quote_count: int = 0
 
 
 def ingest_historical_featured_snapshot(
@@ -53,6 +54,7 @@ def ingest_historical_featured_snapshot(
     if not isinstance(events, list):
         raise ValueError("historical odds payload data must be a list of events")
     observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
     unmatched: list[str] = []
     matched = 0
     for event in events:
@@ -69,15 +71,15 @@ def ingest_historical_featured_snapshot(
             raise ValueError(
                 "historical odds response is missing an immutable raw payload reference"
             )
-        observations.extend(
-            normalize_event_odds(
-                event,
-                game_id=record.game.game_id,
-                raw_payload_ref=response.raw_payload_ref,
-                ingested_at_utc=now,
-            )
+        normalized = normalize_event_odds(
+            event,
+            game_id=record.game.game_id,
+            raw_payload_ref=response.raw_payload_ref,
+            ingested_at_utc=now,
         )
-    write_result = observation_store.persist(observations)
+        observations.extend(normalized.observations)
+        dropped.extend(normalized.dropped)
+    silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
         as_of_utc=as_of_utc.astimezone(UTC),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
@@ -86,10 +88,11 @@ def ingest_historical_featured_snapshot(
         matched_count=matched,
         unmatched_count=len(unmatched),
         observed_count=len(observations),
-        write_result=write_result,
+        write_result=silver.observations,
         unmatched_event_ids=tuple(unmatched),
         quota_header_names=tuple(sorted(response.quota)),
         regions=region,
+        dropped_quote_count=len(dropped),
     )
 
 
@@ -239,6 +242,7 @@ def _ingest_event_list(
     region: str,
 ) -> HistoricalOddsIngestion:
     observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
     unmatched: list[str] = []
     matched = 0
     for event in events:
@@ -251,15 +255,15 @@ def _ingest_event_list(
                 unmatched.append(event_id)
             continue
         matched += 1
-        observations.extend(
-            normalize_event_odds(
-                event,
-                game_id=record.game.game_id,
-                raw_payload_ref=raw_payload_ref,
-                ingested_at_utc=now,
-            )
+        normalized = normalize_event_odds(
+            event,
+            game_id=record.game.game_id,
+            raw_payload_ref=raw_payload_ref,
+            ingested_at_utc=now,
         )
-    write_result = observation_store.persist(observations)
+        observations.extend(normalized.observations)
+        dropped.extend(normalized.dropped)
+    silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
         as_of_utc=as_of_utc.astimezone(UTC),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
@@ -268,10 +272,11 @@ def _ingest_event_list(
         matched_count=matched,
         unmatched_count=len(unmatched),
         observed_count=len(observations),
-        write_result=write_result,
+        write_result=silver.observations,
         unmatched_event_ids=tuple(unmatched),
         quota_header_names=quota_names,
         regions=region,
+        dropped_quote_count=len(dropped),
     )
 
 
@@ -293,6 +298,7 @@ def _ingest_period_event_level(
         if isinstance(event, dict) and event.get("id")
     ] if isinstance(payload, list) else []
     observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
     unmatched: list[str] = []
     matched = 0
     last_quota: dict[str, str] = listed.quota
@@ -313,15 +319,15 @@ def _ingest_period_event_level(
             unmatched.append(event_id)
             continue
         matched += 1
-        observations.extend(
-            normalize_event_odds(
-                event,
-                game_id=record.game.game_id,
-                raw_payload_ref=odds.raw_payload_ref,
-                ingested_at_utc=now,
-            )
+        normalized = normalize_event_odds(
+            event,
+            game_id=record.game.game_id,
+            raw_payload_ref=odds.raw_payload_ref,
+            ingested_at_utc=now,
         )
-    write_result = observation_store.persist(observations)
+        observations.extend(normalized.observations)
+        dropped.extend(normalized.dropped)
+    silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
         as_of_utc=as_of_utc.astimezone(UTC),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
@@ -330,10 +336,11 @@ def _ingest_period_event_level(
         matched_count=matched,
         unmatched_count=len(unmatched),
         observed_count=len(observations),
-        write_result=write_result,
+        write_result=silver.observations,
         unmatched_event_ids=tuple(unmatched),
         quota_header_names=tuple(sorted(last_quota)),
         regions=region,
+        dropped_quote_count=len(dropped),
     )
 
 

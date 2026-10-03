@@ -206,6 +206,7 @@ def ingest_odds_snapshot(
                 "observed_count": result.observed_count,
                 "inserted_count": result.inserted_count,
                 "duplicate_count": result.duplicate_count,
+                "dropped_quote_count": result.dropped_quote_count,
                 "provider_quote_dates": [
                     value.isoformat() for value in result.provider_quote_dates
                 ],
@@ -253,6 +254,7 @@ def ingest_odds_history_backfill(
     total_observed = 0
     total_inserted = 0
     total_duplicates = 0
+    total_dropped = 0
     processed_days: list[dict[str, object]] = []
     blocked_days: list[dict[str, object]] = []
 
@@ -277,6 +279,7 @@ def ingest_odds_history_backfill(
         day_observed = 0
         day_inserted = 0
         day_duplicates = 0
+        day_dropped = 0
 
         for event_payload, record in matched:
             try:
@@ -308,18 +311,21 @@ def ingest_odds_history_backfill(
 
             from gbsv_nfl.providers.normalization import normalize_event_odds
 
-            observations = normalize_event_odds(
+            normalized = normalize_event_odds(
                 odds_response.data,
                 game_id=record.game.game_id,
                 raw_payload_ref=odds_response.raw_payload_ref,
                 ingested_at_utc=datetime.now(UTC),
             )
-            if not observations:
+            if not normalized.observations:
                 continue
-            write_result = observation_store.persist(observations)
-            day_observed += len(observations)
-            day_inserted += write_result.inserted_count
-            day_duplicates += write_result.duplicate_count
+            silver = observation_store.persist_normalized(
+                normalized.observations, normalized.dropped
+            )
+            day_observed += len(normalized.observations)
+            day_inserted += silver.observations.inserted_count
+            day_duplicates += silver.observations.duplicate_count
+            day_dropped += len(normalized.dropped)
 
         processed_days.append(
             {
@@ -328,11 +334,13 @@ def ingest_odds_history_backfill(
                 "observed_count": day_observed,
                 "inserted_count": day_inserted,
                 "duplicate_count": day_duplicates,
+                "dropped_quote_count": day_dropped,
             }
         )
         total_observed += day_observed
         total_inserted += day_inserted
         total_duplicates += day_duplicates
+        total_dropped += day_dropped
         day += timedelta(days=1)
 
     result = {
@@ -346,6 +354,7 @@ def ingest_odds_history_backfill(
             "observed_count": total_observed,
             "inserted_count": total_inserted,
             "duplicate_count": total_duplicates,
+            "dropped_quote_count": total_dropped,
         },
     }
     _write_readiness_artifact(settings.gbsv_nfl_data_dir, "historical_backfill", result)

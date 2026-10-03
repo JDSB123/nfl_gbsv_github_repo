@@ -6,13 +6,22 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 
 
 @dataclass(frozen=True, slots=True)
 class ObservationWriteResult:
     inserted_count: int
     duplicate_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SilverWriteResult:
+    """One persist call covering mapped observations and unmappable (dropped) quotes."""
+
+    observations: ObservationWriteResult
+    dropped_inserted_count: int
+    dropped_duplicate_count: int
 
 
 class ObservationStore:
@@ -46,6 +55,66 @@ class ObservationStore:
             inserted_count=inserted_count,
             duplicate_count=len(rows) - inserted_count,
         )
+
+    def persist_dropped(self, dropped: Iterable[DroppedQuote]) -> tuple[int, int]:
+        """Idempotently store unmappable quotes; returns (inserted, duplicate) counts."""
+        rows = tuple(dropped)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            inserted_count = 0
+            for quote in rows:
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO dropped_quotes "
+                    "(dropped_quote_id, game_id, reason, provider_timestamp_date, dropped_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        quote.dropped_quote_id,
+                        quote.game_id,
+                        quote.reason,
+                        quote.provider_timestamp_utc.date().isoformat(),
+                        quote.model_dump_json(),
+                    ),
+                )
+                inserted_count += cursor.rowcount
+            connection.commit()
+        finally:
+            connection.close()
+        return inserted_count, len(rows) - inserted_count
+
+    def persist_normalized(
+        self,
+        observations: Iterable[OddsObservation],
+        dropped: Iterable[DroppedQuote],
+    ) -> SilverWriteResult:
+        write_result = self.persist(observations)
+        dropped_inserted, dropped_duplicate = self.persist_dropped(dropped)
+        return SilverWriteResult(
+            observations=write_result,
+            dropped_inserted_count=dropped_inserted,
+            dropped_duplicate_count=dropped_duplicate,
+        )
+
+    def dropped_quotes(self, *, game_id: str | None = None) -> tuple[DroppedQuote, ...]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            if game_id is None:
+                rows = connection.execute(
+                    "SELECT dropped_json FROM dropped_quotes "
+                    "ORDER BY provider_timestamp_date, dropped_quote_id"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT dropped_json FROM dropped_quotes WHERE game_id = ? "
+                    "ORDER BY provider_timestamp_date, dropped_quote_id",
+                    (game_id,),
+                ).fetchall()
+        finally:
+            connection.close()
+        return tuple(DroppedQuote.model_validate_json(row[0]) for row in rows)
 
     def for_provider_timestamp_date(self, observation_date: str) -> tuple[OddsObservation, ...]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,4 +186,15 @@ class ObservationStore:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS odds_observations_by_timestamp_date "
             "ON odds_observations(provider_timestamp_date)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS dropped_quotes ("
+            "dropped_quote_id TEXT PRIMARY KEY, "
+            "game_id TEXT NOT NULL, "
+            "reason TEXT NOT NULL, "
+            "provider_timestamp_date TEXT NOT NULL, "
+            "dropped_json TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS dropped_quotes_by_game ON dropped_quotes(game_id)"
         )

@@ -155,7 +155,10 @@ def _prediction_board_response() -> func.HttpResponse:
             }
         )
 
-    view = public_board_view(board)
+    view = public_board_view(
+        board,
+        max_board_age_hours=settings.hosted_picks_max_observation_age_hours,
+    )
     return _json_response({"production_fetch": "/fetch/nfl", **view})
 
 

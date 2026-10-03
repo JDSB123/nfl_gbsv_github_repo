@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation
@@ -119,3 +120,85 @@ def test_public_board_view_includes_sharp_square_keys() -> None:
     assert view["sharp_square"]["cells_compared"] == 1
     assert view["sharp_square"]["cells_line_disagree"] == 1
     assert view["staking_policy"] == "PASS"
+    # Legacy single-game capture shape from older persisted boards still resolves.
+    assert view["quoted_games"][0]["captured_this_run"] is True
+    assert view["freshness"] == "UNKNOWN"
+    assert view["generated_at_utc"] is None
+
+
+def _game_entry(game_id: str, quoted: int, *, status: str = "sharp_only") -> dict[str, Any]:
+    return {
+        "game": {"game_id": game_id, "week": 1, "home_team_id": "SEA", "away_team_id": "NE"},
+        "quoted_cell_count": quoted,
+        "cells": [
+            {
+                "segment": "FG",
+                "market": "spread",
+                "availability": "AVAILABLE" if quoted else "UNAVAILABLE",
+                "decision": "PASS" if quoted else "UNAVAILABLE",
+                "sharp_square_status": status,
+            }
+        ],
+    }
+
+
+def test_public_board_view_exposes_cells_for_every_captured_game() -> None:
+    payload = {
+        "generated_at_utc": "2026-10-03T12:00:00+00:00",
+        "capture": {"game_ids": ["game-1", "game-2"], "captured_event_count": 2},
+        "games": [
+            _game_entry("game-1", 1),
+            _game_entry("game-2", 0, status="unavailable"),
+            _game_entry("game-3", 1),
+            _game_entry("game-4", 0, status="unavailable"),
+        ],
+    }
+    view = public_board_view(
+        payload,
+        now_utc=datetime(2026, 10, 3, 14, 0, tzinfo=UTC),
+        max_board_age_hours=8,
+    )
+    by_id = {entry["game_id"]: entry for entry in view["quoted_games"]}
+    # Captured games always appear with cells, quoted-but-not-captured appear without cells,
+    # unquoted-and-uncaptured are omitted.
+    assert set(by_id) == {"game-1", "game-2", "game-3"}
+    assert by_id["game-1"]["captured_this_run"] is True and "cells" in by_id["game-1"]
+    assert by_id["game-2"]["captured_this_run"] is True and "cells" in by_id["game-2"]
+    assert by_id["game-3"]["captured_this_run"] is False and "cells" not in by_id["game-3"]
+    # Sharp/square summary aggregates across all captured games, not just the first.
+    assert view["sharp_square"]["cells_sharp_only"] == 1
+    assert view["freshness"] == "FRESH"
+    assert view["board_age_seconds"] == 2 * 3600
+    assert view["max_board_age_hours"] == 8
+
+
+def test_public_board_view_flags_stale_board() -> None:
+    payload: dict[str, Any] = {
+        "generated_at_utc": "2026-10-01T12:00:00+00:00",
+        "games": [],
+        "capture": None,
+    }
+    view = public_board_view(
+        payload,
+        now_utc=datetime(2026, 10, 3, 14, 0, tzinfo=UTC),
+        max_board_age_hours=8,
+    )
+    assert view["status"] == "AVAILABLE"
+    assert view["freshness"] == "STALE"
+    assert view["board_age_seconds"] == 50 * 3600
+
+
+def test_public_board_view_freshness_unknown_without_threshold_or_naive_timestamp() -> None:
+    no_threshold = public_board_view(
+        {"generated_at_utc": "2026-10-03T12:00:00+00:00", "games": []},
+        now_utc=datetime(2026, 10, 3, 14, 0, tzinfo=UTC),
+    )
+    assert no_threshold["freshness"] == "UNKNOWN"
+    assert no_threshold["board_age_seconds"] == 2 * 3600
+    naive = public_board_view(
+        {"generated_at_utc": "2026-10-03T12:00:00", "games": []},
+        now_utc=datetime(2026, 10, 3, 14, 0, tzinfo=UTC),
+        max_board_age_hours=8,
+    )
+    assert naive["freshness"] == "UNKNOWN"
+    assert naive["board_age_seconds"] is None
