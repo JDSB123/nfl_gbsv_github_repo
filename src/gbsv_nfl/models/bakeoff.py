@@ -52,6 +52,40 @@ ALL_TARGETS: tuple[str, ...] = (
 
 PRODUCTION_VARIANT = f"independent:{CURATED_RIDGE}"
 
+# Per-cell production variant. Change an entry ONLY with a bakeoff.json verdict showing the
+# challenger passes the gate and strictly beats the previous variant (see ``_verdict``).
+PRODUCTION_VARIANTS: dict[str, str] = {target: PRODUCTION_VARIANT for target in ALL_TARGETS}
+
+
+def predict_target_with_variant(
+    df: pd.DataFrame,
+    target: str,
+    *,
+    fold_skips: list[FoldSkip],
+    variants: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Walk-forward predictions for ``target`` using its configured production variant."""
+    variant = (variants or PRODUCTION_VARIANTS).get(target, PRODUCTION_VARIANT)
+    family, _, learner = variant.partition(":")
+    if family == "joint":
+        segment = target.rsplit("_", 1)[1] if target.endswith(("_1h", "_1q")) else "fg"
+        joint = walk_forward_joint_score_predict(
+            df, segment, fold_skips=fold_skips, learner=learner
+        )
+        return joint[target]
+    if family != "independent":
+        raise ValueError(f"unknown variant family {family!r} for target {target!r}")
+    # Resolve through the module at call time so test patches on ``baseline`` apply.
+    from gbsv_nfl.models import baseline
+
+    if target in REGRESSION_TARGETS:
+        return baseline.walk_forward_regress_predict(
+            df, target, fold_skips=fold_skips, learner=learner
+        )
+    if learner != CURATED_RIDGE:
+        raise ValueError(f"classification target {target!r} has one production learner")
+    return baseline.walk_forward_train_predict(df, target, fold_skips=fold_skips)
+
 
 def _hit_rate_vs_line(predictions: list[dict[str, Any]]) -> tuple[float | None, int]:
     """Share of priced predictions whose side matched the realised outcome vs the line."""

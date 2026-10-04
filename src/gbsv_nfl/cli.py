@@ -915,13 +915,12 @@ def weekly_dry_run(
     from gbsv_nfl.canonical.venues import resolve_venue
     from gbsv_nfl.domain.models import GameStatus
     from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
+    from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS, predict_target_with_variant
     from gbsv_nfl.models.baseline import (
         DEFAULT_TRAIN_MIN_SEASON,
         REGRESSION_TARGETS,
         FoldSkip,
         build_dataset,
-        walk_forward_regress_predict,
-        walk_forward_train_predict,
     )
     from gbsv_nfl.models.quality import (
         classification_quality_metrics,
@@ -1094,15 +1093,12 @@ def weekly_dry_run(
     fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
     for target_column in target_columns:
         fold_skips: list[FoldSkip] = []
+        target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
         if target_column in REGRESSION_TARGETS:
-            target_preds = walk_forward_regress_predict(
-                df, target_column, fold_skips=fold_skips
-            )
             model_quality, quality_blockers = strict_regression_promotion(target_preds)
             quality_metrics = regression_quality_metrics(target_preds)
             model_kind = "regression"
         else:
-            target_preds = walk_forward_train_predict(df, target_column, fold_skips=fold_skips)
             model_quality, quality_blockers = promote_classification_quality(
                 target_preds,
                 require_market_baseline=target_column.startswith("home_win"),
@@ -1112,6 +1108,7 @@ def weekly_dry_run(
         fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips]
         quality_by_target[target_column] = {
             "model_kind": model_kind,
+            "model_variant": PRODUCTION_VARIANTS.get(target_column),
             "model_quality": model_quality,
             "quality_blockers": list(quality_blockers),
             "metrics": quality_metrics,

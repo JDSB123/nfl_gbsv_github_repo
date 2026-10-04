@@ -17,6 +17,7 @@ from gbsv_nfl.models.bakeoff import (
 )
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
+    GBM_FULL,
     LASSO_SELECT_RIDGE,
     REGRESSION_LEARNERS,
     fit_regressor,
@@ -202,3 +203,30 @@ def test_run_bakeoff_end_to_end(tmp_path: Path) -> None:
 def test_load_feature_frame_missing(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_feature_frame(tmp_path)
+
+
+def test_production_variants_default_to_curated_ridge_for_all_15_cells() -> None:
+    from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
+
+    assert set(PRODUCTION_VARIANTS) == set(ALL_TARGETS)
+    assert set(PRODUCTION_VARIANTS.values()) == {PRODUCTION_VARIANT}
+
+
+def test_predict_target_with_variant_routes_families() -> None:
+    from gbsv_nfl.models.bakeoff import predict_target_with_variant
+
+    df = _noisy_frame()
+    prod = predict_target_with_variant(df, "home_cover", fold_skips=[])
+    assert prod and prod[0]["model_learner"] == CURATED_RIDGE
+    joint = predict_target_with_variant(
+        df, "over", fold_skips=[], variants={"over": f"joint:{CURATED_RIDGE}"}
+    )
+    assert joint and joint[0]["model_feature_family"] == JOINT_SCORE_MODEL_FAMILY
+    ml = predict_target_with_variant(df, "home_win", fold_skips=[])
+    assert ml
+    with pytest.raises(ValueError):
+        predict_target_with_variant(df, "home_win", fold_skips=[], variants={"home_win": "x:y"})
+    with pytest.raises(ValueError):
+        predict_target_with_variant(
+            df, "home_win", fold_skips=[], variants={"home_win": f"independent:{GBM_FULL}"}
+        )
