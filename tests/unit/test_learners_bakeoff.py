@@ -1,0 +1,204 @@
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd  # type: ignore[import-untyped]
+import pytest
+
+from gbsv_nfl.models.bakeoff import (
+    ALL_TARGETS,
+    PRODUCTION_VARIANT,
+    _hit_rate_vs_line,
+    _verdict,
+    load_feature_frame,
+    render_table,
+    run_bakeoff,
+    write_bakeoff,
+)
+from gbsv_nfl.models.learners import (
+    CURATED_RIDGE,
+    LASSO_SELECT_RIDGE,
+    REGRESSION_LEARNERS,
+    fit_regressor,
+)
+from gbsv_nfl.models.score_distribution import (
+    JOINT_SCORE_MODEL_FAMILY,
+    segment_targets,
+    walk_forward_joint_score_predict,
+)
+
+
+def _build_frame() -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for week in (1, 2, 3, 4):
+        for i in range(30):
+            rows.append(
+                {
+                    "game_id": f"g_{week}_{i}",
+                    "season": 2025,
+                    "week": week,
+                    "home_score": 24,
+                    "away_score": 17,
+                    "home_score_1h": 10 + (i % 4),
+                    "away_score_1h": 7 + (i % 3),
+                    "home_score_1q": 3 + (i % 2) * 4,
+                    "away_score_1q": (i % 3) * 3,
+                    "spread_line_1h": None,
+                    "total_line_1h": None,
+                    "home_moneyline": -110,
+                    "away_moneyline": 110,
+                    "spread_line": -3.0,
+                    "total_line": 45.5,
+                    "home_win": 1 if i % 2 == 0 else 0,
+                    "home_cover": 1 if i % 2 == 0 else 0,
+                    "over": 1 if i % 2 == 0 else 0,
+                    "rest_diff": 0,
+                    "div_game": False,
+                    "short_week": False,
+                    "market_spread_home_handicap": -3.0 - (i % 2),
+                    "consensus_home_ml": None if i % 3 == 0 else 0.45 + i / 100,
+                    "consensus_away_ml": None if i % 3 == 0 else 0.55 - i / 100,
+                    "consensus_spread": -3.0,
+                    "consensus_total": 45.0,
+                    "market_home_prob_novig": 0.5 + i / 100.0 if i % 3 != 0 else None,
+                    "home_off_epa_roll_3": None if week == 1 else 0.1,
+                    "away_off_epa_roll_3": None if week == 1 else -0.1,
+                    "home_skill_out_prior": None if week == 1 else i % 3,
+                    "away_skill_out_prior": None if week == 1 else i % 2,
+                    "home_qb_out_prior": None if week == 1 else 0,
+                    "away_qb_out_prior": None if week == 1 else 0,
+                    "home_h2h_win_pct_prior": None,
+                    "home_h2h_games_prior": 0,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _xy(n: int = 120, seed: int = 0) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame(rng.normal(size=(n, 6)), columns=[f"f{i}" for i in range(6)])
+    y = pd.Series(2.0 * X["f0"] - X["f1"] + rng.normal(scale=0.5, size=n))
+    return X.iloc[:-20], y.iloc[:-20], X.iloc[-20:]
+
+
+@pytest.mark.parametrize("learner", REGRESSION_LEARNERS)
+def test_fit_regressor_returns_sigma_and_predictions(learner: str) -> None:
+    X_train, y_train, X_test = _xy()
+    fitted = fit_regressor(learner, X_train, y_train, X_test, sample_weight=np.ones(len(X_train)))
+    assert fitted.learner == learner
+    assert len(fitted.mu_test) == len(X_test)
+    assert fitted.sigma > 0
+    assert len(fitted.train_residuals) == len(X_train)
+    assert set(fitted.selected_columns) <= set(X_train.columns)
+
+
+def test_lasso_keeps_anchor_columns() -> None:
+    X_train, y_train, X_test = _xy()
+    fitted = fit_regressor(
+        LASSO_SELECT_RIDGE,
+        X_train,
+        y_train,
+        X_test,
+        sample_weight=np.ones(len(X_train)),
+        always_keep=("f5",),
+    )
+    assert "f5" in fitted.selected_columns
+    assert "f0" in fitted.selected_columns
+
+
+def test_fit_regressor_rejects_unknown_learner() -> None:
+    X_train, y_train, X_test = _xy()
+    with pytest.raises((ValueError, KeyError)):
+        fit_regressor("nope", X_train, y_train, X_test, sample_weight=np.ones(len(X_train)))
+
+
+def test_walk_forward_regress_accepts_learners() -> None:
+    from gbsv_nfl.models.baseline import walk_forward_regress_predict
+
+    df = _build_frame()
+    for learner in (LASSO_SELECT_RIDGE,):
+        preds = walk_forward_regress_predict(df, "home_cover", learner=learner)
+        assert preds
+        assert preds[0]["model_learner"] == learner
+
+
+def test_segment_targets_cover_five_cells() -> None:
+    assert len(segment_targets("fg")) == 5
+    assert set(segment_targets("1h").values()) == {
+        "home_cover_1h",
+        "over_1h",
+        "home_team_total_1h",
+        "away_team_total_1h",
+        "home_win_1h",
+    }
+    with pytest.raises(ValueError):
+        segment_targets("2h")
+
+
+def _noisy_frame() -> pd.DataFrame:
+    df = _build_frame()
+    rng = np.random.default_rng(1)
+    for col in ("home_score", "away_score"):
+        df[col] = df[col] + rng.integers(-10, 11, size=len(df))
+    return df
+
+
+def test_joint_score_model_prices_all_cells_coherently() -> None:
+    df = _noisy_frame()
+    by_target = walk_forward_joint_score_predict(df, "fg", learner=CURATED_RIDGE)
+    assert set(by_target) == set(segment_targets("fg").values())
+    first = by_target["home_cover"][0]
+    assert first["model_feature_family"] == JOINT_SCORE_MODEL_FAMILY
+    js = first["joint_score"]
+    assert js["sigma_home"] > 0 and js["sigma_away"] > 0 and -1 <= js["rho"] <= 1
+    total = by_target["over"][0]
+    assert total["mu"] == pytest.approx(js["mu_home"] + js["mu_away"])
+    ml = by_target["home_win"][0]
+    assert 0.0 < ml["p_calibrated"] < 1.0
+
+
+def test_hit_rate_vs_line() -> None:
+    rows: list[dict[str, Any]] = [
+        {"side": "home", "line_used": -3.0, "outcome_actual": 7, "regression_kind": "spread"},
+        {"side": "away", "line_used": -3.0, "outcome_actual": 7, "regression_kind": "spread"},
+        {"side": "over", "line_used": 44.5, "outcome_actual": 50, "regression_kind": "total"},
+        {"side": "over", "line_used": 44.0, "outcome_actual": 44, "regression_kind": "total"},
+        {"side": None, "line_used": 44.0, "outcome_actual": 44, "regression_kind": "total"},
+    ]
+    rate, n = _hit_rate_vs_line(rows)
+    assert n == 3
+    assert rate == pytest.approx(2 / 3)
+    assert _hit_rate_vs_line([]) == (None, 0)
+
+
+def test_verdict_prefers_production_on_ties_and_blockers() -> None:
+    prod = {"quality_blockers": [], "metrics": {"skill_vs_training_mean": 0.05}}
+    tie = {"quality_blockers": [], "metrics": {"skill_vs_training_mean": 0.05}}
+    blocked = {"quality_blockers": ["x"], "metrics": {"skill_vs_training_mean": 0.9}}
+    better = {"quality_blockers": [], "metrics": {"skill_vs_training_mean": 0.06}}
+    v = _verdict("over", {PRODUCTION_VARIANT: prod, "a": tie, "b": blocked})
+    assert v["recommended_variant"] == PRODUCTION_VARIANT and not v["changed"]
+    v = _verdict("over", {PRODUCTION_VARIANT: prod, "a": better})
+    assert v["recommended_variant"] == "a" and v["changed"]
+
+
+def test_run_bakeoff_end_to_end(tmp_path: Path) -> None:
+    df = _noisy_frame()
+    payload = run_bakeoff(
+        df, learners=(CURATED_RIDGE,), include_joint=True, targets=("home_cover", "home_win")
+    )
+    assert payload["production_variant"] == PRODUCTION_VARIANT
+    assert PRODUCTION_VARIANT in payload["targets"]["home_cover"]
+    assert f"joint:{CURATED_RIDGE}" in payload["targets"]["home_win"]
+    assert set(payload["verdicts"]) == {"home_cover", "home_win"}
+    out = tmp_path / "bakeoff.json"
+    write_bakeoff(payload, out)
+    assert out.exists()
+    table = render_table(payload)
+    assert "home_cover" in table
+    assert len(ALL_TARGETS) == 15
+
+
+def test_load_feature_frame_missing(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        load_feature_frame(tmp_path)

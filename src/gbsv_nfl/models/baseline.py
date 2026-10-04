@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd  # type: ignore
 import sklearn.metrics as skmetrics  # type: ignore
 from sklearn.calibration import CalibratedClassifierCV  # type: ignore
-from sklearn.linear_model import LogisticRegression, RidgeCV  # type: ignore
+from sklearn.linear_model import LogisticRegression  # type: ignore
 
 from gbsv_nfl.canonical.identities import canonical_optional_text_token
 from gbsv_nfl.canonical.teams import resolve_team
@@ -23,6 +23,12 @@ from gbsv_nfl.features.schedule_strength import (
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import attach_situation
+from gbsv_nfl.models.learners import (
+    CURATED_RIDGE,
+    FULL_FEATURE_LEARNERS,
+    REGRESSION_LEARNERS,
+    fit_regressor,
+)
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.pricing.odds import american_to_decimal, proportional_no_vig
 from gbsv_nfl.pricing.sides import classify_quote_side
@@ -1217,17 +1223,24 @@ def walk_forward_regress_predict(
     target: str,
     *,
     fold_skips: list[FoldSkip] | None = None,
+    learner: str = CURATED_RIDGE,
 ) -> list[dict[str, Any]]:
-    """Walk-forward ridge regression on the continuous outcome behind ``target``.
+    """Walk-forward regression on the continuous outcome behind ``target``.
 
     Each prediction carries ``mu`` and ``sigma`` (train residual standard deviation) so a
     probability can be derived at the market's actual line. When the dataset row already
     has a consensus line (``spread_line_<period>``/``total_line_<period>``), ``p_calibrated``
     and ``line_used`` are filled at that line; otherwise both are ``None`` with an explicit
     ``line_unavailable_reason``.
+
+    ``learner`` selects the estimator (see ``gbsv_nfl.models.learners``). The default
+    ``curated_ridge`` is the production RidgeCV on ``REGRESSION_FEATURE_COLS``; the
+    full-feature learners consume every available rich column and exist for bake-offs.
     """
     if target not in REGRESSION_TARGETS:
         raise KeyError(f"{target!r} is not a regression target: {sorted(REGRESSION_TARGETS)}")
+    if learner not in REGRESSION_LEARNERS:
+        raise KeyError(f"unknown learner {learner!r}; known: {REGRESSION_LEARNERS}")
     skips = fold_skips if fold_skips is not None else []
     if df.empty:
         skips.append(FoldSkip("*", "dataset is empty"))
@@ -1246,9 +1259,22 @@ def walk_forward_regress_predict(
     df = df.copy()
     df["_outcome"] = regression_outcome(df, target)
 
-    feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
+    if learner in FULL_FEATURE_LEARNERS:
+        feature_cols = _available_feature_columns(df)
+    else:
+        feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
     if line_column in df.columns and line_column not in feature_cols:
         feature_cols.append(line_column)
+    anchor_cols = tuple(
+        c
+        for c in (
+            "market_spread_home_handicap",
+            "market_total",
+            "market_home_prob_novig",
+            line_column,
+        )
+        if c in feature_cols
+    )
 
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
     df = df.dropna(subset=list(CORE_FEATURE_COLS)).copy()
@@ -1289,17 +1315,22 @@ def walk_forward_regress_predict(
         weeks_ago = (s - train_df["season"]) * 18 + (w - train_df["week"])
         sample_weight = (0.85 ** weeks_ago).values
 
-        model = RidgeCV(alphas=REGRESSION_ALPHA_GRID)
-        model.fit(X_train, y_train, sample_weight=sample_weight)
-        ridge_alpha = float(model.alpha_)
-        residuals = y_train - model.predict(X_train)
-        dof = max(len(residuals) - X_train.shape[1] - 1, 1)
-        sigma = float(math.sqrt(float((residuals**2).sum()) / dof))
+        fitted = fit_regressor(
+            learner,
+            X_train,
+            y_train,
+            X_test,
+            sample_weight=sample_weight,
+            always_keep=anchor_cols,
+        )
+        sigma = fitted.sigma
+        ridge_alpha = fitted.details.get("ridge_alpha")
         if not math.isfinite(sigma) or sigma <= 0.0:
             skips.append(FoldSkip(fold_id, "degenerate residual variance"))
             continue
         train_mean = float(y_train.mean())
-        mu_values = model.predict(X_test)
+        mu_values = fitted.mu_test
+        model_feature_cols = list(fitted.selected_columns)
 
         for i, (_, row) in enumerate(test_df.iterrows()):
             mu = float(mu_values[i])
@@ -1322,6 +1353,7 @@ def walk_forward_regress_predict(
                 "actual": int(actual) if pd.notna(actual) else None,
                 "model_probability_method": REGRESSION_PROBABILITY_METHOD,
                 "model_feature_family": REGRESSION_MODEL_FAMILY,
+                "model_learner": learner,
                 "model_feature_count": len(model_feature_cols),
                 "model_feature_columns": model_feature_cols,
                 "line_convention": line_convention,

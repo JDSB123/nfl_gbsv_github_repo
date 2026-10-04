@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import Any
 
 import pandas as pd  # type: ignore[import-untyped]
@@ -182,6 +183,116 @@ def strict_regression_promotion(
     if quality not in {REGRESSION_STUB_QUALITY, REGRESSION_CANDIDATE_QUALITY}:
         raise ValueError(f"unexpected regression quality label: {quality}")
     return quality, blockers
+
+
+# --- Opening-line CLV gate (ADR_CLV_BENCHMARK_METHODOLOGY, Option B) -------------------
+#
+# Pre-registered, additive OR-path. A target that fails the closing-line check may still
+# promote iff ALL hold on forward same-book two-sided no-vig CLV for that exact cell:
+#   1. games_scored >= CLV_GATE_MIN_GAMES
+#   2. one-sided 95% BCa-bootstrap LOWER bound on mean signed CLV > 0
+#   3. beat_close_rate >= CLV_GATE_MIN_BEAT_RATE
+# The closing-line check itself is never modified. Constants are pre-registered; do not
+# tune them to make a cell pass.
+
+CLV_GATE_MIN_GAMES = 200
+CLV_GATE_MIN_BEAT_RATE = 0.50
+CLV_GATE_BOOTSTRAP_RESAMPLES = 10_000
+CLV_GATE_CONFIDENCE = 0.95
+CLV_GATE_SEED = 20261001
+CLV_CANDIDATE_QUALITY = "candidate_v4_forward_clv_gate"
+
+
+def bca_lower_bound(
+    values: list[float],
+    *,
+    confidence: float = CLV_GATE_CONFIDENCE,
+    resamples: int = CLV_GATE_BOOTSTRAP_RESAMPLES,
+    seed: int = CLV_GATE_SEED,
+) -> float:
+    """One-sided lower BCa bootstrap bound on the mean of ``values``.
+
+    Bias-corrected and accelerated (Efron). Falls back to the percentile bound when the
+    acceleration denominator or bias term is degenerate (all-equal resamples).
+    """
+    import numpy as np
+
+    normal = NormalDist()
+    data = np.asarray(values, dtype=float)
+    n = data.size
+    if n < 2:
+        raise ValueError("BCa bound requires at least two observations")
+    rng = np.random.default_rng(seed)
+    theta_hat = float(data.mean())
+    idx = rng.integers(0, n, size=(resamples, n))
+    boot = data[idx].mean(axis=1)
+    # Bias correction.
+    prop_below = float((boot < theta_hat).mean())
+    if prop_below <= 0.0 or prop_below >= 1.0:
+        return float(np.quantile(boot, 1.0 - confidence))
+    z0 = float(normal.inv_cdf(prop_below))
+    # Acceleration via jackknife.
+    total = data.sum()
+    jack = (total - data) / (n - 1)
+    jack_mean = jack.mean()
+    diffs = jack_mean - jack
+    denom = 6.0 * float((diffs**2).sum()) ** 1.5
+    accel = float((diffs**3).sum()) / denom if denom > 0.0 else 0.0
+    z_alpha = float(normal.inv_cdf(1.0 - confidence))
+    adj = z0 + (z0 + z_alpha) / (1.0 - accel * (z0 + z_alpha))
+    alpha_adj = float(normal.cdf(adj))
+    alpha_adj = min(max(alpha_adj, 0.0), 1.0)
+    return float(np.quantile(boot, alpha_adj))
+
+
+def clv_gate_metrics(clv_values: list[float]) -> dict[str, Any]:
+    """Inputs and outcome of the forward CLV gate for one target (auditable block)."""
+    scored = [float(v) for v in clv_values if isinstance(v, (int, float)) and math.isfinite(v)]
+    metrics: dict[str, Any] = {
+        "games_scored": len(scored),
+        "min_games": CLV_GATE_MIN_GAMES,
+        "mean_signed_clv": None,
+        "lower_95_bca": None,
+        "beat_close_rate": None,
+        "min_beat_close_rate": CLV_GATE_MIN_BEAT_RATE,
+        "passed": False,
+        "blockers": [],
+    }
+    blockers: list[str] = []
+    if len(scored) < CLV_GATE_MIN_GAMES:
+        blockers.append(
+            f"insufficient forward CLV games: {len(scored)} < {CLV_GATE_MIN_GAMES}"
+        )
+    if len(scored) >= 2:
+        mean_clv = sum(scored) / len(scored)
+        lower = bca_lower_bound(scored)
+        beat_rate = sum(1 for v in scored if v > 0.0) / len(scored)
+        metrics["mean_signed_clv"] = mean_clv
+        metrics["lower_95_bca"] = lower
+        metrics["beat_close_rate"] = beat_rate
+        if lower <= 0.0:
+            blockers.append(
+                f"BCa lower-95 bound on mean signed CLV not positive: {lower:.5f}"
+            )
+        if beat_rate < CLV_GATE_MIN_BEAT_RATE:
+            blockers.append(
+                f"beat-close rate {beat_rate:.3f} < {CLV_GATE_MIN_BEAT_RATE}"
+            )
+    else:
+        blockers.append("fewer than two forward CLV observations")
+    metrics["blockers"] = blockers
+    metrics["passed"] = not blockers
+    return metrics
+
+
+def promote_clv_quality(clv_values: list[float]) -> tuple[str | None, dict[str, Any]]:
+    """Return ``(quality_label_or_None, clv_gate_block)``.
+
+    ``None`` means the CLV path does not promote; the caller keeps the closing-line
+    verdict. Never weakens a closing-line pass.
+    """
+    metrics = clv_gate_metrics(clv_values)
+    return (CLV_CANDIDATE_QUALITY if metrics["passed"] else None), metrics
 
 
 def _probability(value: Any) -> float | None:

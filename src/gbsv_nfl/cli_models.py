@@ -86,3 +86,58 @@ def evaluate_score_model(
         frame = pd.DataFrame()
     metrics = walk_forward_score_mae(frame, season)
     typer.echo(json.dumps(metrics, indent=2))
+
+
+@models_app.command("bakeoff")
+def bakeoff_models(
+    pipeline_dir: Annotated[
+        str | None,
+        typer.Option(
+            help="Pipeline run dir with features.json; default = latest data/pipeline/<date>"
+        ),
+    ] = None,
+    learners: Annotated[
+        str,
+        typer.Option(help="Comma-separated regression learners to compare"),
+    ] = "curated_ridge,lasso_select_ridge,full_ridge,gbm_full",
+    no_joint: Annotated[bool, typer.Option("--no-joint", help="Skip joint score model")] = False,
+    out: Annotated[
+        str | None, typer.Option(help="Output JSON path; default <pipeline_dir>/bakeoff.json")
+    ] = None,
+) -> None:
+    """Compare candidate learners against production on identical walk-forward folds.
+
+    Read-only diagnostic: writes bakeoff.json and prints a table. Changes nothing in
+    production; adoption of a variant requires a separate, recorded code change.
+    """
+    from pathlib import Path
+
+    from gbsv_nfl.models.bakeoff import (
+        load_feature_frame,
+        render_table,
+        run_bakeoff,
+        write_bakeoff,
+    )
+    from gbsv_nfl.models.learners import REGRESSION_LEARNERS
+
+    settings = get_settings()
+    if pipeline_dir is None:
+        root = settings.gbsv_nfl_data_dir / "pipeline"
+        candidates = sorted(p for p in root.iterdir() if (p / "features.json").exists())
+        if not candidates:
+            raise typer.BadParameter(f"no pipeline run with features.json under {root}")
+        run_dir = candidates[-1]
+    else:
+        run_dir = Path(pipeline_dir)
+    chosen = tuple(part.strip() for part in learners.split(",") if part.strip())
+    unknown = [name for name in chosen if name not in REGRESSION_LEARNERS]
+    if unknown:
+        raise typer.BadParameter(f"unknown learners {unknown}; known: {REGRESSION_LEARNERS}")
+
+    frame = load_feature_frame(run_dir)
+    payload = run_bakeoff(frame, learners=chosen, include_joint=not no_joint)
+    payload["pipeline_dir"] = str(run_dir)
+    out_path = Path(out) if out else run_dir / "bakeoff.json"
+    write_bakeoff(payload, out_path)
+    typer.echo(render_table(payload))
+    typer.echo(f"wrote {out_path}")

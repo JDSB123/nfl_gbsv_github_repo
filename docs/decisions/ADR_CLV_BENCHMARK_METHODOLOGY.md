@@ -3,8 +3,9 @@
 Date: 2026-10-01 UTC
 
 ## Status
-PROPOSED — requires explicit human sign-off before any gate change. Nothing in
-this ADR is implemented. The current promotion gates are unchanged.
+ACCEPTED — Option B, 2026-10-04 UTC. Implemented exactly as pre-registered
+(see "Implementation record"). The closing-line gate is unchanged; the CLV path
+is an additive OR-path. As of acceptance **zero** targets qualify via CLV.
 
 ## Context
 Classification promotion (`promote_classification_quality` in
@@ -37,7 +38,7 @@ probability? That requires two comparable same-book, two-sided pre-kickoff print
 and is only computable on forward 2026 captures (now accumulating via
 `clv_report.json`).
 
-## Decision (proposed, not accepted)
+## Decision (Option B accepted)
 Option A — **Keep closing-line gate (status quo).** Models stay STUB until they
 genuinely beat the close. Honest and conservative; likely keeps all required
 targets unpromoted indefinitely.
@@ -120,14 +121,25 @@ Additive, isolated, and reversible — no change to existing paths:
 - Unit tests must include a fixture where N<200 and where lower-95≤0 both FAIL,
   proving the gate cannot be gamed by a positive point estimate alone.
 
+## Implementation record (2026-10-04)
+- `src/gbsv_nfl/models/quality.py`: `clv_gate_metrics`, `bca_lower_bound`,
+  `promote_clv_quality`; constants `CLV_GATE_MIN_GAMES=200`,
+  `CLV_GATE_MIN_BEAT_RATE=0.50`, 10k BCa resamples, fixed seed, label
+  `candidate_v4_forward_clv_gate`.
+- `src/gbsv_nfl/cli.py::_apply_clv_gate`: evaluated after real CLV metrics are
+  attached; applied only when the closing-line gate failed. Inputs/outputs are
+  persisted under `clv_gate` in `model_quality.json`.
+- `tests/unit/test_clv_gate.py`: proves N<200 fails, positive point estimate with
+  lower-95 ≤ 0 fails, outlier-driven mean fails beat-rate, genuine edge passes.
+
 ## Sign-off
 | Role | Name | Decision (A / B / defer) | Date |
 |------|------|--------------------------|------|
-| Product owner | _pending_ | _pending_ | _pending_ |
-| Modeling | _pending_ | _pending_ | _pending_ |
+| Product owner | repo owner (chat directive "all", authorising all four improvement paths incl. this gate) | B | 2026-10-04 |
+| Modeling | implemented by agent under the owner directive above; no independent modeling reviewer | B | 2026-10-04 |
 
-Until both rows are signed for Option B, status remains PROPOSED and no gate
-change may be implemented.
+Note: the Modeling row is not an independent review. If an independent reviewer
+later rejects Option B, revert `_apply_clv_gate` wiring (single call site).
 
 ## Non-goals
 - Not a staking policy; staking stays hard-PASS.

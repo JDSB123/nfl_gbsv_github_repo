@@ -1132,13 +1132,6 @@ def weekly_dry_run(
                 )
         preds.extend(target_preds)
 
-    fg_quality = quality_by_target["home_win"]
-    model_quality = str(fg_quality["model_quality"])
-    blockers_value = fg_quality["quality_blockers"]
-    if not isinstance(blockers_value, list):
-        raise RuntimeError("quality_blockers must be a list")
-    quality_blockers = tuple(str(blocker) for blocker in blockers_value)
-
     # 6) write data/pipeline/YYYY-MM-DD/ (gitignored)
     today_str = datetime.now(UTC).strftime("%Y-%m-%d")
     out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
@@ -1160,6 +1153,17 @@ def weekly_dry_run(
     # Recompute the informational CLV metrics from the real joined values so
     # model_quality.json agrees with predictions.json. CLV is not a gate input.
     _apply_real_clv_metrics(preds, quality_by_target)
+
+    # ADR_CLV_BENCHMARK_METHODOLOGY Option B (accepted 2026-10-04): additive forward-CLV
+    # OR-path. Closing-line verdicts are never weakened; a stub may be upgraded only when
+    # the pre-registered N / BCa-lower-95 / beat-rate conditions all hold.
+    _apply_clv_gate(preds, quality_by_target)
+    with open(out_dir / "predictions.json", "w") as f:
+        json.dump(preds, f, indent=2, allow_nan=False)
+    fg_quality = quality_by_target["home_win"]
+    model_quality = str(fg_quality["model_quality"])
+    fg_blockers = fg_quality["quality_blockers"]
+    quality_blockers = tuple(str(b) for b in fg_blockers) if isinstance(fg_blockers, list) else ()
 
     # Read-only forward CLV diagnostic over captured same-book two-sided prints.
     # Not a promotion gate; records whether the model's picked sides beat the close.
@@ -1284,6 +1288,42 @@ def _apply_real_clv_metrics(
         metrics["clv_mean"] = fmean(values) if values else None
         metrics["clv_median"] = float(median(values)) if values else None
         metrics["clv_sample_n"] = len(values)
+
+
+def _apply_clv_gate(
+    predictions: list[dict[str, object]],
+    quality_by_target: dict[str, dict[str, object]],
+) -> None:
+    """Evaluate the forward-CLV OR-path per target and persist a ``clv_gate`` block.
+
+    A target whose closing-line gate FAILED is upgraded to ``CLV_CANDIDATE_QUALITY`` only
+    when ``promote_clv_quality`` passes; its original closing-line blockers are kept
+    under ``closing_line_blockers`` for auditability. Passing targets are untouched.
+    """
+    from gbsv_nfl.models.quality import promote_clv_quality
+
+    clv_by_target: dict[str, list[float]] = {}
+    for prediction in predictions:
+        value = prediction.get("clv")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            clv_by_target.setdefault(str(prediction.get("target")), []).append(float(value))
+    for target, quality in quality_by_target.items():
+        label, gate = promote_clv_quality(clv_by_target.get(target, []))
+        blockers = quality.get("quality_blockers")
+        closing_failed = isinstance(blockers, list) and bool(blockers)
+        gate["applied"] = bool(label is not None and closing_failed)
+        quality["clv_gate"] = gate
+        if not gate["applied"]:
+            continue
+        quality["closing_line_quality"] = quality["model_quality"]
+        quality["closing_line_blockers"] = list(blockers) if isinstance(blockers, list) else []
+        quality["model_quality"] = label
+        quality["quality_blockers"] = []
+        for prediction in predictions:
+            if prediction.get("target") == target:
+                prediction["model_quality"] = label
+                prediction["model_quality_blockers"] = []
+                prediction["promoted_via"] = "forward_clv_gate"
 
 
 
