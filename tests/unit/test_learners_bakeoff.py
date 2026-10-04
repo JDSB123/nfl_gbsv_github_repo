@@ -18,6 +18,7 @@ from gbsv_nfl.models.bakeoff import (
 )
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
+    FULL_RIDGE,
     GBM_FULL,
     LASSO_SELECT_RIDGE,
     REGRESSION_LEARNERS,
@@ -210,11 +211,20 @@ def test_load_feature_frame_missing(tmp_path: Path) -> None:
         load_feature_frame(tmp_path)
 
 
-def test_production_variants_default_to_curated_ridge_for_all_15_cells() -> None:
+def test_production_variants_cover_all_15_cells_with_adopted_overrides() -> None:
     from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 
     assert set(PRODUCTION_VARIANTS) == set(ALL_TARGETS)
-    assert set(PRODUCTION_VARIANTS.values()) == {PRODUCTION_VARIANT}
+    adopted = {
+        "home_win_1h": f"joint:{CURATED_RIDGE}",
+        "home_win_1q": f"joint:{FULL_RIDGE}",
+        "away_team_total": f"joint:{CURATED_RIDGE}",
+        "home_team_total": f"joint:{CURATED_RIDGE}",
+    }
+    for cell, variant in adopted.items():
+        assert PRODUCTION_VARIANTS[cell] == variant
+    held = set(ALL_TARGETS) - set(adopted)
+    assert all(PRODUCTION_VARIANTS[c] == PRODUCTION_VARIANT for c in held)
 
 
 def test_predict_target_with_variant_routes_families() -> None:

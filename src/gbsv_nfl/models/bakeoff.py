@@ -25,7 +25,7 @@ from gbsv_nfl.models.baseline import (
     walk_forward_regress_predict,
     walk_forward_train_predict,
 )
-from gbsv_nfl.models.learners import CURATED_RIDGE, REGRESSION_LEARNERS
+from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_RIDGE, REGRESSION_LEARNERS
 from gbsv_nfl.models.quality import (
     classification_quality_metrics,
     promote_classification_quality,
@@ -60,6 +60,16 @@ PRODUCTION_VARIANT = f"independent:{CURATED_RIDGE}"
 # Per-cell production variant. Change an entry ONLY with a bakeoff.json verdict showing the
 # challenger passes the gate and strictly beats the previous variant (see ``_verdict``).
 PRODUCTION_VARIANTS: dict[str, str] = {target: PRODUCTION_VARIANT for target in ALL_TARGETS}
+# Adopted from data/pipeline/2026-10-04/bakeoff.json: the joint score-distribution model
+# passed the promotion gate and strictly beat independent:curated_ridge on these cells.
+PRODUCTION_VARIANTS.update(
+    {
+        "home_win_1h": f"joint:{CURATED_RIDGE}",
+        "home_win_1q": f"joint:{FULL_RIDGE}",
+        "away_team_total": f"joint:{CURATED_RIDGE}",
+        "home_team_total": f"joint:{CURATED_RIDGE}",
+    }
+)
 
 
 def predict_target_with_variant(

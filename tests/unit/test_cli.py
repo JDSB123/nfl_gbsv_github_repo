@@ -18,6 +18,7 @@ from gbsv_nfl.domain.models import (
     OddsObservation,
     ProviderEventMapping,
 )
+from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS as _PROD_VARIANTS
 from gbsv_nfl.models.baseline import DEFAULT_TRAIN_MIN_SEASON
 from gbsv_nfl.pipeline.board import BoardRunResult
 from gbsv_nfl.pipeline.live import LiveDryRunResult
@@ -558,6 +559,31 @@ _REGRESSION_WEEKLY_TARGETS = [
     target for target in _WEEKLY_TARGETS if target not in _CLASSIFICATION_WEEKLY_TARGETS
 ]
 
+# Which prediction path each cell takes, derived from production routing so the mocks follow
+# PRODUCTION_VARIANTS automatically: independent home_win* -> walk_forward_train_predict,
+# independent spreads/totals -> walk_forward_regress_predict, adopted joint cells ->
+# walk_forward_joint_score_predict.
+_TRAIN_WEEKLY_TARGETS = [
+    t
+    for t in _WEEKLY_TARGETS
+    if _PROD_VARIANTS[t].startswith("independent:") and t.startswith("home_win")
+]
+_REGRESS_WEEKLY_TARGETS = [
+    t
+    for t in _WEEKLY_TARGETS
+    if _PROD_VARIANTS[t].startswith("independent:") and not t.startswith("home_win")
+]
+_JOINT_WEEKLY_TARGETS = [t for t in _WEEKLY_TARGETS if _PROD_VARIANTS[t].startswith("joint:")]
+
+
+def _joint_segment_of(target: str) -> str:
+    return target.rsplit("_", 1)[1] if target.endswith(("_1h", "_1q")) else "fg"
+
+
+_JOINT_TARGETS_BY_SEGMENT: dict[str, list[str]] = {}
+for _joint_target in _JOINT_WEEKLY_TARGETS:
+    _JOINT_TARGETS_BY_SEGMENT.setdefault(_joint_segment_of(_joint_target), []).append(_joint_target)
+
 # Segment spread/total targets go through the regression walk-forward; patched for every
 # test in this module so the CLI never trains on the tiny mocked frame.
 _REGRESS_MOCK = MagicMock()
@@ -568,6 +594,18 @@ def _patch_walk_forward_regress() -> Iterator[MagicMock]:
     _REGRESS_MOCK.reset_mock(return_value=True, side_effect=True)
     with patch("gbsv_nfl.models.baseline.walk_forward_regress_predict", new=_REGRESS_MOCK):
         yield _REGRESS_MOCK
+
+
+# Adopted joint score-distribution cells; patched module-wide so the CLI never runs the real
+# joint model on the tiny mocked frame.
+_JOINT_MOCK = MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def _patch_walk_forward_joint() -> Iterator[MagicMock]:
+    _JOINT_MOCK.reset_mock(return_value=True, side_effect=True)
+    with patch("gbsv_nfl.models.bakeoff.walk_forward_joint_score_predict", new=_JOINT_MOCK):
+        yield _JOINT_MOCK
 
 
 def _weekly_rows(*, with_clv: bool = True) -> list[list[dict[str, object]]]:
@@ -604,8 +642,15 @@ def _arm_weekly_mocks(
     mock_build_dataset.return_value = frame
     rows = _weekly_rows(with_clv=with_clv)
     by_target = {str(target_rows[0]["target"]): target_rows for target_rows in rows}
-    mock_walk_forward.side_effect = [by_target[t] for t in _CLASSIFICATION_WEEKLY_TARGETS]
-    _REGRESS_MOCK.side_effect = [by_target[t] for t in _REGRESSION_WEEKLY_TARGETS]
+    mock_walk_forward.side_effect = [by_target[t] for t in _TRAIN_WEEKLY_TARGETS]
+    _REGRESS_MOCK.side_effect = [by_target[t] for t in _REGRESS_WEEKLY_TARGETS]
+
+    def _joint_side_effect(
+        _df: pd.DataFrame, segment: str, **_kwargs: object
+    ) -> dict[str, list[dict[str, object]]]:
+        return {t: by_target[t] for t in _JOINT_TARGETS_BY_SEGMENT[segment]}
+
+    _JOINT_MOCK.side_effect = _joint_side_effect
     return rows
 
 
@@ -656,13 +701,14 @@ def test_pipeline_weekly_dry_run_mocked(
     assert mock_nflverse.return_value.fetch.call_count == 1
     assert mock_capture.call_count == 1
     assert mock_vc.return_value.fetch_hourly.call_count == 1
-    assert mock_walk_forward.call_count == 3
+    assert mock_walk_forward.call_count == len(_TRAIN_WEEKLY_TARGETS)
     called_targets = [call.args[1] for call in mock_walk_forward.call_args_list]
-    assert called_targets == _CLASSIFICATION_WEEKLY_TARGETS
+    assert called_targets == _TRAIN_WEEKLY_TARGETS
     assert all("fold_skips" in call.kwargs for call in mock_walk_forward.call_args_list)
-    assert _REGRESS_MOCK.call_count == 12
+    assert _REGRESS_MOCK.call_count == len(_REGRESS_WEEKLY_TARGETS)
     regress_targets = [call.args[1] for call in _REGRESS_MOCK.call_args_list]
-    assert regress_targets == _REGRESSION_WEEKLY_TARGETS
+    assert regress_targets == _REGRESS_WEEKLY_TARGETS
+    assert _JOINT_MOCK.call_count == len(_JOINT_WEEKLY_TARGETS)
 
     fg_row = rows[0][0]
     assert fg_row["model_quality"] == "walk_forward_logistic_stub"
