@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
-from gbsv_nfl.pricing.odds import proportional_no_vig
+from gbsv_nfl.pricing.odds import decimal_to_american, proportional_no_vig
 from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
 
 LINE_TOLERANCE = 1e-9
@@ -31,6 +31,8 @@ class TwoSidedConsensus:
     books: tuple[str, ...]
     quote_asof_utc: datetime
     method: str = "consensus_no_vig"
+    primary_price_american: int | None = None
+    secondary_price_american: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,8 @@ def consensus_for_cell(
 
     primary_probs: list[float] = []
     secondary_probs: list[float] = []
+    primary_prices: list[float] = []
+    secondary_prices: list[float] = []
     used_books: list[str] = []
     latest_ts: datetime | None = None
     for book in books:
@@ -143,6 +147,8 @@ def consensus_for_cell(
         )
         primary_probs.append(p_primary)
         secondary_probs.append(p_secondary)
+        primary_prices.append(primary.decimal_price)
+        secondary_prices.append(secondary.decimal_price)
         used_books.append(book)
         book_ts = max(primary.provider_timestamp_utc, secondary.provider_timestamp_utc)
         latest_ts = book_ts if latest_ts is None else max(latest_ts, book_ts)
@@ -167,6 +173,8 @@ def consensus_for_cell(
         book_count=len(used_books),
         books=tuple(used_books),
         quote_asof_utc=latest_ts,
+        primary_price_american=decimal_to_american(statistics.median(primary_prices)),
+        secondary_price_american=decimal_to_american(statistics.median(secondary_prices)),
     )
 
 

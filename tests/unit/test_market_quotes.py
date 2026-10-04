@@ -106,6 +106,9 @@ def test_consensus_moneyline_median_across_books_no_vig() -> None:
     assert result.p_primary == pytest.approx(0.5256, abs=1e-3)
     assert result.quote_asof_utc == TS
     assert result.method == "consensus_no_vig"
+    # median raw book prices per side (a: 1.8/2.1, b: 1.9/2.0 -> 1.85/2.05) in American odds
+    assert result.primary_price_american == -118
+    assert result.secondary_price_american == 105
 
 
 def test_consensus_spread_requires_matching_home_and_negated_away_line() -> None:

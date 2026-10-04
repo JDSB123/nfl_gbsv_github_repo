@@ -180,6 +180,12 @@ def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_p
     assert lean["market_quote_asof_utc"] == QUOTE_TS.isoformat()
     assert lean["p_market_home_no_vig"] == pytest.approx(0.38, abs=1e-6)
     assert lean["model_feature_family"] == "context_market_injury_h2h_v2"
+    # Dashboard-facing: the selected side's book price (home at 1/0.38 decimal -> +163)
+    assert lean["selected_price"] == 163
+    assert lean["selected_price_source"] == "median_consensus_book_price_at_line_used"
+    assert result.payload["date"] == "2026-09-09"
+    assert result.payload["run_id"] == "pipeline-2026-09-09"
+    assert result.payload["model_version"] == "context_market_injury_h2h_v2"
     assert result.payload["candidate_window"]["candidate_game_count"] == 1
     assert result.payload["quote_window"]["max_quote_age_hours"] == 8
 

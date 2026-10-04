@@ -150,10 +150,20 @@ def build_today_pick_card(
     official_bets.sort(key=lambda row: float(row.get("edge") or 0.0), reverse=True)
     staking_policy = PASS_STAKING_POLICY
     picks = tracking_leans[:10]
+    model_families = sorted(
+        {
+            str(row["model_feature_family"])
+            for row in predictions
+            if isinstance(row.get("model_feature_family"), str)
+        }
+    )
     payload = _json_safe(
         {
             "schema_version": "nfl-pick-card-v2",
             "generated_at_utc": now.isoformat(),
+            "date": central_slate_date(now).isoformat(),
+            "run_id": f"pipeline-{artifact_dir.name}",
+            "model_version": "+".join(model_families) if model_families else None,
             "season": season,
             "lookahead_hours": lookahead_hours,
             "candidate_window": {
@@ -544,6 +554,11 @@ def _score_row(
     p_pick = p_home if side in {"home", "over"} else p_other
     market_pick = consensus_home if side in {"home", "over"} else consensus_away
     edge = home_edge if side in {"home", "over"} else other_edge
+    selected_price = (
+        quote.primary_price_american
+        if side in {"home", "over"}
+        else quote.secondary_price_american
+    )
     decision = "PASS"
     reason = "edge below tracking threshold"
     if model_quality.endswith("_stub") or model_quality == "":
@@ -576,6 +591,8 @@ def _score_row(
             round(consensus_away, 6) if config.selection_mode == "over_under" else None
         ),
         "edge": round(edge, 6),
+        "selected_price": selected_price,
+        "selected_price_source": "median_consensus_book_price_at_line_used",
         "home_moneyline": _json_safe(feature.get("home_moneyline")),
         "away_moneyline": _json_safe(feature.get("away_moneyline")),
         "model_quality": model_quality,

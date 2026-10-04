@@ -542,12 +542,16 @@ def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None
         body = json.loads(response.get_body())
 
     assert response.status_code == 200
-    assert body["ready"] is False
+    assert body["ready"] is True
+    assert body["ready_semantics"] == "card_published"
+    assert body["staking_ready"] is False
     assert body["serving_status"] == "DEGRADED_RESEARCH_ONLY"
     assert body["staking_policy"] == "PASS"
     assert body["pick_count"] == 1
     assert body["picks"] == [{"decision": "LEAN"}]
-    assert body["blockers"] == ["test blocker"]
+    assert body["official_bets"] == []
+    assert body["staking_blockers"] == ["test blocker"]
+    assert "blockers" not in body
 
 
 @patch("function_app.build_today_pick_card")

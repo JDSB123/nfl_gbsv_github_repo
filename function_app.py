@@ -481,12 +481,20 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
                         ],
                     }
                 )
+            # Dashboard contract: ``ready`` means "card is published and readable";
+            # ``blockers`` would hide every row client-side. Staking readiness is
+            # reported separately and official_bets stay empty under PASS policy.
             return _json_response(
                 {
-                    "ready": False,
+                    "ready": True,
+                    "ready_semantics": "card_published",
+                    "staking_ready": False,
                     "serving_status": "DEGRADED_RESEARCH_ONLY",
-                    "blockers": list(readiness.blockers),
+                    "staking_blockers": list(readiness.blockers),
+                    "warnings": list(readiness.blockers),
                     **card,
+                    "official_bet_count": 0,
+                    "official_bets": [],
                 }
             )
         status_code = 200 if dashboard_safe else 503
