@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Any
 
@@ -186,7 +187,11 @@ def test_verdict_prefers_production_on_ties_and_blockers() -> None:
 def test_run_bakeoff_end_to_end(tmp_path: Path) -> None:
     df = _noisy_frame()
     payload = run_bakeoff(
-        df, learners=(CURATED_RIDGE,), include_joint=True, targets=("home_cover", "home_win")
+        df,
+        learners=(CURATED_RIDGE,),
+        include_joint=True,
+        targets=("home_cover", "home_win"),
+        max_workers=1,
     )
     assert payload["production_variant"] == PRODUCTION_VARIANT
     assert PRODUCTION_VARIANT in payload["targets"]["home_cover"]
@@ -230,3 +235,42 @@ def test_predict_target_with_variant_routes_families() -> None:
         predict_target_with_variant(
             df, "home_win", fold_skips=[], variants={"home_win": f"independent:{GBM_FULL}"}
         )
+
+
+def test_bakeoff_worker_helpers_in_process() -> None:
+    import gbsv_nfl.models.bakeoff as bk
+
+    df = _noisy_frame()
+
+    assert bk._resolve_workers(None, 1) == 1
+    assert bk._resolve_workers(4, 1) == 1
+    assert bk._resolve_workers(1, 10) == 1
+    assert bk._resolve_workers(100, 3) == 3
+    assert bk._resolve_workers(None, 2) >= 1
+
+    bk._limit_worker_threads()
+    assert os.environ["OMP_NUM_THREADS"] == "1"
+
+    bk._WORKER_FRAME = None
+    with pytest.raises(RuntimeError):
+        bk._worker_frame()
+    bk._init_worker(df)
+    assert bk._worker_frame() is df
+
+    bk._WORKER_TARGETS = frozenset({"home_win"})
+    assert bk._worker_targets() == frozenset({"home_win"})
+
+    indep = bk._indep_entry((CURATED_RIDGE, "home_cover"))
+    assert indep is not None and indep[0] == "home_cover"
+    assert bk._indep_entry((GBM_FULL, "home_win")) is None
+
+    joint = bk._joint_entry((CURATED_RIDGE, "fg"))
+    assert isinstance(joint, list)
+
+    results: dict[str, dict[str, Any]] = {"home_cover": {}}
+    bk._store_cell(results, ("home_cover", "v", {"ok": 1}))
+    bk._store_cell(results, ("unknown", "v", {"ok": 1}))
+    assert results["home_cover"]["v"] == {"ok": 1}
+    assert "unknown" not in results
+
+    bk._log_progress(1, 2, f"independent:{CURATED_RIDGE}", "home_cover")

@@ -101,6 +101,10 @@ def bakeoff_models(
         typer.Option(help="Comma-separated regression learners to compare"),
     ] = "curated_ridge,lasso_select_ridge,full_ridge,gbm_full",
     no_joint: Annotated[bool, typer.Option("--no-joint", help="Skip joint score model")] = False,
+    max_workers: Annotated[
+        int,
+        typer.Option(help="Parallel worker processes (0 = auto = CPU count; 1 = sequential)"),
+    ] = 0,
     out: Annotated[
         str | None, typer.Option(help="Output JSON path; default <pipeline_dir>/bakeoff.json")
     ] = None,
@@ -135,7 +139,12 @@ def bakeoff_models(
         raise typer.BadParameter(f"unknown learners {unknown}; known: {REGRESSION_LEARNERS}")
 
     frame = load_feature_frame(run_dir)
-    payload = run_bakeoff(frame, learners=chosen, include_joint=not no_joint)
+    payload = run_bakeoff(
+        frame,
+        learners=chosen,
+        include_joint=not no_joint,
+        max_workers=None if max_workers <= 0 else max_workers,
+    )
     payload["pipeline_dir"] = str(run_dir)
     out_path = Path(out) if out else run_dir / "bakeoff.json"
     write_bakeoff(payload, out_path)

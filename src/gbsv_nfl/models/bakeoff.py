@@ -9,6 +9,11 @@ adopted for a cell when it beats ``curated_ridge`` on the gate metrics recorded 
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
+import os
+import sys
+import time
+from concurrent.futures import Future, ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -143,36 +148,182 @@ def run_bakeoff(
     learners: tuple[str, ...] = REGRESSION_LEARNERS,
     include_joint: bool = True,
     targets: tuple[str, ...] = ALL_TARGETS,
+    max_workers: int | None = None,
 ) -> dict[str, Any]:
-    """Return ``{target: {variant: summary}}`` plus a per-target verdict block."""
+    """Return ``{target: {variant: summary}}`` plus a per-target verdict block.
+
+    Work units (one per variant x cell for the independent fits, one per variant x
+    segment for the joint fits) are embarrassingly parallel: each re-runs the full
+    walk-forward on the same frame with no shared state. They are distributed across a
+    ``forkserver`` process pool so a 15-cell x 4-learner sweep uses every core instead of
+    one. Pass ``max_workers=1`` to force the in-process sequential path (used by tests and
+    for deterministic debugging).
+    """
     results: dict[str, dict[str, Any]] = {t: {} for t in targets}
 
-    # Independent per-cell fits (production shape) for each learner.
+    indep_tasks: list[tuple[str, str]] = []
     for learner in learners:
         for target in targets:
-            skips: list[FoldSkip] = []
-            if target in REGRESSION_TARGETS:
-                preds = walk_forward_regress_predict(df, target, fold_skips=skips, learner=learner)
-            elif learner == CURATED_RIDGE:
-                preds = walk_forward_train_predict(df, target, fold_skips=skips)
-            else:
-                continue  # moneyline has one production classifier; joint model adds the rest
-            results[target][f"independent:{learner}"] = _summarise(target, preds, skips)
-
-    # Joint bivariate score model per segment and learner.
+            if target in REGRESSION_TARGETS or learner == CURATED_RIDGE:
+                indep_tasks.append((learner, target))
+    joint_tasks: list[tuple[str, str]] = []
     if include_joint:
-        for learner in learners:
-            for segment in SEGMENT_SCORE_COLUMNS:
-                skips = []
-                by_target = walk_forward_joint_score_predict(
-                    df, segment, fold_skips=skips, learner=learner
-                )
-                for target, preds in by_target.items():
-                    if target in results:
-                        results[target][f"joint:{learner}"] = _summarise(target, preds, skips)
+        joint_tasks = [
+            (learner, segment) for learner in learners for segment in SEGMENT_SCORE_COLUMNS
+        ]
+
+    total = len(indep_tasks) + len(joint_tasks)
+    workers = _resolve_workers(max_workers, total)
+
+    if workers == 1:
+        _set_global_frame(df)
+        done = 0
+        for learner, target in indep_tasks:
+            cell = _run_independent_unit(learner, target)
+            done += 1
+            if cell is not None:
+                _store_cell(results, cell)
+            _log_progress(done, total, f"independent:{learner}", target)
+        for learner, segment in joint_tasks:
+            cells = _run_joint_unit(learner, segment)
+            done += 1
+            for cell in cells:
+                _store_cell(results, cell)
+            _log_progress(done, total, f"joint:{learner}", segment)
+    else:
+        _run_parallel(df, indep_tasks, joint_tasks, results, workers, total)
 
     verdicts = {target: _verdict(target, variants) for target, variants in results.items()}
     return {"targets": results, "verdicts": verdicts, "production_variant": PRODUCTION_VARIANT}
+
+
+# --- parallel execution plumbing -------------------------------------------------------
+
+_WORKER_FRAME: pd.DataFrame | None = None
+_WORKER_TARGETS: frozenset[str] = frozenset(ALL_TARGETS)
+_START_MONOTONIC = time.monotonic()
+
+
+def _set_global_frame(df: pd.DataFrame) -> None:
+    global _WORKER_FRAME
+    _WORKER_FRAME = df
+
+
+def _worker_frame() -> pd.DataFrame:
+    if _WORKER_FRAME is None:
+        raise RuntimeError("bake-off worker frame was not initialised before forking")
+    return _WORKER_FRAME
+
+
+def _worker_targets() -> frozenset[str]:
+    return _WORKER_TARGETS
+
+
+def _limit_worker_threads() -> None:
+    """Pin each worker to one BLAS/OpenMP thread so N processes do not oversubscribe."""
+    for var in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(var, "1")
+
+
+def _resolve_workers(max_workers: int | None, total: int) -> int:
+    if total <= 1:
+        return 1
+    if max_workers is not None:
+        return max(1, min(max_workers, total))
+    return max(1, min(os.cpu_count() or 1, total))
+
+
+def _run_independent_unit(learner: str, target: str) -> tuple[str, str, dict[str, Any]] | None:
+    df = _worker_frame()
+    skips: list[FoldSkip] = []
+    if target in REGRESSION_TARGETS:
+        preds = walk_forward_regress_predict(df, target, fold_skips=skips, learner=learner)
+    elif learner == CURATED_RIDGE:
+        preds = walk_forward_train_predict(df, target, fold_skips=skips)
+    else:
+        return None
+    return (target, f"independent:{learner}", _summarise(target, preds, skips))
+
+
+def _run_joint_unit(learner: str, segment: str) -> list[tuple[str, str, dict[str, Any]]]:
+    df = _worker_frame()
+    skips: list[FoldSkip] = []
+    by_target = walk_forward_joint_score_predict(df, segment, fold_skips=skips, learner=learner)
+    return [
+        (target, f"joint:{learner}", _summarise(target, preds, skips))
+        for target, preds in by_target.items()
+        if target in _worker_targets()
+    ]
+
+
+def _store_cell(results: dict[str, dict[str, Any]], cell: tuple[str, str, dict[str, Any]]) -> None:
+    target, variant, summary = cell
+    if target in results:
+        results[target][variant] = summary
+
+
+def _log_progress(done: int, total: int, variant: str, label: str) -> None:
+    elapsed = time.monotonic() - _START_MONOTONIC
+    print(
+        f"[bakeoff] {done:>3d}/{total} ({elapsed:6.0f}s) {variant} {label}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _init_worker(frame: pd.DataFrame) -> None:
+    _limit_worker_threads()
+    _set_global_frame(frame)
+
+
+def _indep_entry(args: tuple[str, str]) -> tuple[str, str, dict[str, Any]] | None:
+    return _run_independent_unit(*args)
+
+
+def _joint_entry(args: tuple[str, str]) -> list[tuple[str, str, dict[str, Any]]]:
+    return _run_joint_unit(*args)
+
+
+def _run_parallel(
+    df: pd.DataFrame,
+    indep_tasks: list[tuple[str, str]],
+    joint_tasks: list[tuple[str, str]],
+    results: dict[str, dict[str, Any]],
+    workers: int,
+    total: int,
+) -> None:
+    global _WORKER_TARGETS
+    _WORKER_TARGETS = frozenset(results)
+    _limit_worker_threads()
+    # ``forkserver`` forks each worker from a clean, single-threaded server process. Plain
+    # ``fork`` would inherit whatever locks the parent holds (coverage/pytest capture
+    # threads under test, logging handlers in production) and deadlock the pool; the
+    # feature frame is small enough that shipping it to workers via ``initargs`` is cheap.
+    ctx = mp.get_context("forkserver")
+    done = 0
+    with ProcessPoolExecutor(
+        max_workers=workers, mp_context=ctx, initializer=_init_worker, initargs=(df,)
+    ) as pool:
+        futures: dict[Future[Any], tuple[str, tuple[str, str]]] = {
+            pool.submit(_indep_entry, task): ("independent", task) for task in indep_tasks
+        }
+        futures.update({pool.submit(_joint_entry, task): ("joint", task) for task in joint_tasks})
+        for future in as_completed(futures):
+            kind, (learner, label) = futures[future]
+            payload = future.result()
+            done += 1
+            if kind == "independent":
+                if isinstance(payload, tuple):
+                    _store_cell(results, payload)
+            else:
+                for cell in payload:
+                    _store_cell(results, cell)
+            _log_progress(done, total, f"{kind}:{learner}", label)
 
 
 def _primary_metric(target: str, summary: dict[str, Any]) -> float | None:
