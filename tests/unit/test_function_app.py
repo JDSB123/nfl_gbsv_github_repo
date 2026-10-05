@@ -10,6 +10,7 @@ from function_app import (
     fetch_nfl,
     health,
     nfl_api,
+    nfl_model_diagnostics,
     nfl_picks,
     picks_today,
     predict,
@@ -346,6 +347,119 @@ def test_api_nfl_fetch_is_dashboard_safe_and_never_runs_paid_capture(
 
     assert response.status_code == 200
     assert body == {"ready": False, "staking_policy": "PASS", "picks": []}
+    mock_picks_response.assert_called_once_with(request, dashboard_safe=True)
+
+
+@patch("function_app._picks_response")
+def test_nfl_model_diagnostics_reuses_safe_card_and_filters_game(
+    mock_picks_response: MagicMock,
+) -> None:
+    mock_picks_response.return_value = func.HttpResponse(
+        json.dumps(
+            {
+                "ready": True,
+                "ready_semantics": "card_published",
+                "serving_status": "DEGRADED_RESEARCH_ONLY",
+                "staking_policy": "PASS",
+                "generated_at_utc": "2026-10-05T19:30:00+00:00",
+                "model_version": "model-v1",
+                "run_id": "pipeline-2026-10-05",
+                "warnings": ["quotes unavailable"],
+                "staking_blockers": ["PASS only"],
+                "model_diagnostics": {
+                    "schema_version": "nfl-model-diagnostics-v1",
+                    "games": [
+                        {"game_id": "game-1", "cells": [{"segment": "FG"}]},
+                        {"game_id": "game-2", "cells": [{"segment": "1H"}]},
+                    ],
+                },
+            }
+        ),
+        status_code=200,
+        mimetype="application/json",
+    )
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/api/nfl/diagnostics?game_id=game-2",
+        params={"game_id": "game-2"},
+        body=b"",
+    )
+
+    response = nfl_model_diagnostics(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["schema_version"] == "nfl-diagnostics-response-v1"
+    assert body["ready"] is True
+    assert body["staking_policy"] == "PASS"
+    assert body["diagnostics_available"] is True
+    assert body["model_diagnostics"]["schema_version"] == "nfl-model-diagnostics-v1"
+    assert body["model_diagnostics"]["games"] == [
+        {"game_id": "game-2", "cells": [{"segment": "1H"}]}
+    ]
+    mock_picks_response.assert_called_once_with(request, dashboard_safe=True)
+
+
+@patch("function_app._picks_response")
+def test_nfl_model_diagnostics_reports_unavailable_without_capture(
+    mock_picks_response: MagicMock,
+) -> None:
+    mock_picks_response.return_value = func.HttpResponse(
+        json.dumps(
+            {
+                "ready": True,
+                "staking_policy": "PASS",
+                "warnings": ["published card is legacy"],
+            }
+        ),
+        status_code=200,
+        mimetype="application/json",
+    )
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/api/nfl/diagnostics",
+        body=b"",
+    )
+
+    response = nfl_model_diagnostics(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["staking_policy"] == "PASS"
+    assert body["diagnostics_available"] is False
+    assert body["model_diagnostics"] is None
+    mock_picks_response.assert_called_once_with(request, dashboard_safe=True)
+
+
+@patch("function_app._picks_response")
+def test_nfl_model_diagnostics_returns_not_found_for_unknown_game(
+    mock_picks_response: MagicMock,
+) -> None:
+    mock_picks_response.return_value = func.HttpResponse(
+        json.dumps(
+            {
+                "ready": True,
+                "staking_policy": "PASS",
+                "model_diagnostics": {"games": [{"game_id": "game-1"}]},
+            }
+        ),
+        status_code=200,
+        mimetype="application/json",
+    )
+    request = func.HttpRequest(
+        method="GET",
+        url="https://localhost/api/nfl/diagnostics?game_id=missing-game",
+        params={"game_id": "missing-game"},
+        body=b"",
+    )
+
+    response = nfl_model_diagnostics(request)
+    body = json.loads(response.get_body())
+
+    assert response.status_code == 404
+    assert body["staking_policy"] == "PASS"
+    assert body["game_id"] == "missing-game"
     mock_picks_response.assert_called_once_with(request, dashboard_safe=True)
 
 

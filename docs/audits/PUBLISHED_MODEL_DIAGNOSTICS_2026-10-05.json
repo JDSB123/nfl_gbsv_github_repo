@@ -1,0 +1,98 @@
+{
+  "audit_schema_version": "published-model-diagnostics-audit-v1",
+  "audit_date_utc": "2026-10-05",
+  "status": "local_validated_not_pushed_or_deployed",
+  "scope": "NFL stored research-card diagnostics",
+  "contracts": {
+    "producer_card_schema": "nfl-model-diagnostics-v1",
+    "producer_endpoint_schema": "nfl-diagnostics-response-v1",
+    "endpoint": "GET /api/nfl/diagnostics",
+    "optional_filter": "game_id"
+  },
+  "invariants": {
+    "diagnostic_cells_per_game": 15,
+    "segments": [
+      "game",
+      "half",
+      "quarter"
+    ],
+    "markets_per_segment": [
+      "moneyline",
+      "spread",
+      "total",
+      "team_total_home",
+      "team_total_away"
+    ],
+    "dashboard_is_read_only": true,
+    "dashboard_does_not_invoke_paid_capture": true,
+    "missing_quotes_do_not_create_a_bet": true,
+    "raw_feature_rows_not_published": true,
+    "realized_outcomes_not_published": true,
+    "player_names_or_identifiers_not_published": true
+  },
+  "local_artifact_audit": {
+    "artifact_date": "2026-10-05",
+    "prediction_rows": 20685,
+    "feature_rows": 1411,
+    "feature_as_of_utc_not_recorded_rows": 1411,
+    "feature_timestamp_status": "NOT_RECORDED",
+    "prediction_target_count": 15,
+    "quality_target_count": 15,
+    "quality_model_kinds": {
+      "classification": 3,
+      "regression": 12
+    },
+    "targets": [
+      "away_team_total",
+      "away_team_total_1h",
+      "away_team_total_1q",
+      "home_cover",
+      "home_cover_1h",
+      "home_cover_1q",
+      "home_team_total",
+      "home_team_total_1h",
+      "home_team_total_1q",
+      "home_win",
+      "home_win_1h",
+      "home_win_1q",
+      "over",
+      "over_1h",
+      "over_1q"
+    ],
+    "pre_event_unverified_target": "home_win_1q",
+    "pre_event_unverified_column_count": 22
+  },
+  "dashboard_cache_revision": "38.27.0-desk",
+  "validation": {
+    "producer_ruff": "pass",
+    "producer_mypy": "pass",
+    "producer_pytest": {
+      "status": "pass",
+      "passed": 356,
+      "coverage_percent": 84.69
+    },
+    "producer_secret_scan_findings": 0,
+    "dashboard_functions_lint": "pass",
+    "dashboard_functions_format_check": "pass",
+    "dashboard_functions_jest": {
+      "status": "pass",
+      "suites": 30,
+      "tests": 339
+    },
+    "dashboard_client_tests": {
+      "status": "pass",
+      "tests": 43
+    },
+    "dashboard_client_build": "pass_with_existing_bundle_budget_warnings",
+    "dashboard_contract_validation": "pass",
+    "dashboard_tooling_validation": "pass",
+    "git_diff_check": "pass_in_both_local_repositories"
+  },
+  "not_performed": [
+    "paid odds capture or refresh",
+    "remote push",
+    "pull request",
+    "deployment",
+    "cloud mutation"
+  ]
+}

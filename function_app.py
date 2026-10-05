@@ -430,6 +430,90 @@ def nfl_picks(req: func.HttpRequest) -> func.HttpResponse:
     return _picks_response(req, dashboard_safe=True)
 
 
+@app.route(route="api/nfl/diagnostics", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def nfl_model_diagnostics(req: func.HttpRequest) -> func.HttpResponse:
+    """Return the published read-only model audit; this route never captures odds."""
+    card_response = _picks_response(req, dashboard_safe=True)
+    try:
+        card = json.loads(card_response.get_body())
+    except (TypeError, json.JSONDecodeError):
+        logger.exception("Published NFL diagnostics response was not valid JSON")
+        return _json_response(
+            {
+                "schema_version": "nfl-diagnostics-response-v1",
+                "ready": False,
+                "staking_policy": "PASS",
+                "error": "published research card response was invalid",
+            },
+            status_code=502,
+        )
+    if not isinstance(card, dict):
+        return _json_response(
+            {
+                "schema_version": "nfl-diagnostics-response-v1",
+                "ready": False,
+                "staking_policy": "PASS",
+                "error": "published research card response was not an object",
+            },
+            status_code=502,
+        )
+
+    diagnostics = card.get("model_diagnostics")
+    selected_games: list[dict[str, Any]] | None = None
+    game_id = (req.params.get("game_id") or "").strip()
+    if game_id:
+        games = diagnostics.get("games") if isinstance(diagnostics, dict) else None
+        if not isinstance(games, list):
+            return _json_response(
+                {
+                    "schema_version": "nfl-diagnostics-response-v1",
+                    "ready": bool(card.get("ready")),
+                    "staking_policy": card.get("staking_policy", "PASS"),
+                    "game_id": game_id,
+                    "error": "published diagnostics are unavailable for this game",
+                },
+                status_code=404,
+            )
+        selected_games = [
+            game
+            for game in games
+            if isinstance(game, dict) and game.get("game_id") == game_id
+        ]
+        if not selected_games:
+            return _json_response(
+                {
+                    "schema_version": "nfl-diagnostics-response-v1",
+                    "ready": bool(card.get("ready")),
+                    "staking_policy": card.get("staking_policy", "PASS"),
+                    "game_id": game_id,
+                    "error": "game_id is not in the published diagnostics window",
+                },
+                status_code=404,
+            )
+
+    diagnostics_payload = diagnostics if isinstance(diagnostics, dict) else None
+    if diagnostics_payload is not None and selected_games is not None:
+        diagnostics_payload = {**diagnostics_payload, "games": selected_games}
+    return _json_response(
+        {
+            "schema_version": "nfl-diagnostics-response-v1",
+            "ready": bool(card.get("ready")),
+            "ready_semantics": card.get("ready_semantics"),
+            "serving_status": card.get("serving_status"),
+            "staking_policy": card.get("staking_policy", "PASS"),
+            "generated_at_utc": card.get("generated_at_utc"),
+            "model_version": card.get("model_version"),
+            "run_id": card.get("run_id"),
+            "diagnostics_available": diagnostics_payload is not None,
+            "model_diagnostics": diagnostics_payload,
+            "warnings": card.get("warnings", []),
+            "staking_blockers": card.get("staking_blockers", []),
+            "blockers": card.get("blockers", []),
+        },
+        status_code=card_response.status_code,
+    )
+
+
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)

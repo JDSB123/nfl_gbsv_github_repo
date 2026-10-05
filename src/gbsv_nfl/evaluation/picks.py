@@ -20,7 +20,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from gbsv_nfl.canonical.clock import central_label, central_slate_date
 from gbsv_nfl.domain.markets import Market, Segment
@@ -44,6 +44,7 @@ MAX_CANDIDATE_GAMES = 16
 PASS_STAKING_POLICY = "PASS"
 FG_ML_TARGET = "home_win"
 FG_ML_LEGACY_TARGET = "home_win_fg"
+MODEL_DIAGNOSTICS_SCHEMA_VERSION = "nfl-model-diagnostics-v1"
 
 _SEGMENTS = {"1Q": Segment.FIRST_QUARTER, "1H": Segment.FIRST_HALF, "FG": Segment.FULL_GAME}
 _MARKETS = {
@@ -121,7 +122,14 @@ def build_today_pick_card(
     if max_prediction_age_hours <= 0:
         raise ValueError("max_prediction_age_hours must be positive")
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-    features, predictions, artifact_dir, manifest_validated = _load_latest_pipeline_artifacts(
+    (
+        features,
+        predictions,
+        artifact_dir,
+        manifest_validated,
+        model_quality,
+        pipeline_manifest,
+    ) = _load_latest_pipeline_artifacts(
         data_dir,
         expected_season=season,
         now_utc=now,
@@ -145,6 +153,16 @@ def build_today_pick_card(
         now,
         max_quote_age_hours=max_quote_age_hours,
         unlock_staking=unlock_staking,
+    )
+    model_diagnostics = _build_model_diagnostics(
+        candidate_records,
+        feature_by_id=feature_by_id,
+        prediction_by_game_target=prediction_by_game_target,
+        game_rows=game_rows,
+        model_quality=model_quality,
+        pipeline_manifest=pipeline_manifest,
+        artifact_dir=artifact_dir,
+        manifest_validated=manifest_validated,
     )
 
     tracking_leans.sort(key=lambda row: float(row.get("edge") or 0.0), reverse=True)
@@ -197,6 +215,7 @@ def build_today_pick_card(
             "blocked_count": len(blocked_rows),
             "blocked_reasons": _count_reasons(blocked_rows),
             "games": game_rows,
+            "model_diagnostics": model_diagnostics,
             "source_artifacts": {
                 "pipeline_dir": str(artifact_dir),
                 "features": str(artifact_dir / "features.json"),
@@ -292,6 +311,313 @@ def _evaluate_candidates(
             elif row["decision"] == "DATA_QUALITY_BLOCK":
                 blocked_rows.append(row)
     return game_rows, tracking_leans, official_bets, blocked_rows
+
+
+def _build_model_diagnostics(
+    records: list[NflverseScheduleRecord],
+    *,
+    feature_by_id: dict[str, dict[str, Any]],
+    prediction_by_game_target: dict[str, dict[str, dict[str, Any]]],
+    game_rows: list[dict[str, Any]],
+    model_quality: dict[str, Any],
+    pipeline_manifest: dict[str, Any],
+    artifact_dir: Path,
+    manifest_validated: bool,
+) -> dict[str, Any]:
+    """Return safe read-only score, quality, feature, and quote diagnostics.
+
+    The pick rows remain the canonical decision payload. This projection is
+    deliberately separate so an unavailable quote can block a market action
+    without hiding the pre-event model score or its validation evidence. It
+    never exposes raw player identifiers, full feature artifacts, post-event
+    outcomes, filesystem paths, or a stake recommendation.
+    """
+
+    rows_by_game_target: dict[tuple[str, str | None], dict[str, Any]] = {}
+    for row in game_rows:
+        game_id = row.get("game_id")
+        if isinstance(game_id, str):
+            rows_by_game_target[(game_id, row.get("target"))] = row
+
+    target_quality_raw = model_quality.get("target_quality")
+    target_quality = target_quality_raw if isinstance(target_quality_raw, dict) else {}
+    games: list[dict[str, Any]] = []
+    for record in records:
+        game = record.game
+        feature = feature_by_id.get(game.game_id)
+        predictions = prediction_by_game_target.get(game.game_id, {})
+        cells: list[dict[str, Any]] = []
+        for config in CELL_CONFIGS:
+            prediction = predictions.get(config.target) if config.target else None
+            if prediction is None and config.target == FG_ML_TARGET:
+                prediction = predictions.get(FG_ML_LEGACY_TARGET)
+            row = rows_by_game_target.get((game.game_id, config.target), {})
+            quality_key = str(prediction.get("target")) if prediction is not None else config.target
+            quality_detail = target_quality.get(quality_key) if quality_key else None
+            cells.append(
+                {
+                    "segment": config.segment,
+                    "market": config.market,
+                    "target": config.target,
+                    "decision": row.get("decision", "DATA_QUALITY_BLOCK"),
+                    "reason": row.get("reason", "diagnostic row was not generated"),
+                    "model": _public_model_diagnostic(prediction, quality_detail),
+                    "quote_context": _public_quote_context(row),
+                }
+            )
+        if len(cells) != len(CELL_CONFIGS):
+            raise RuntimeError("model diagnostics lost the 15-cell invariant")
+        games.append(
+            {
+                "game_id": game.game_id,
+                "week": game.week,
+                "kickoff_utc": game.scheduled_start_utc.isoformat(),
+                "kickoff_central": central_label(game.scheduled_start_utc),
+                "away_team_id": game.away_team_id,
+                "home_team_id": game.home_team_id,
+                "feature_summary": _public_feature_summary(feature),
+                "cell_count": len(cells),
+                "blocked_cell_count": sum(
+                    cell["decision"] == "DATA_QUALITY_BLOCK" for cell in cells
+                ),
+                "cells": cells,
+            }
+        )
+
+    return cast(
+        dict[str, Any],
+        _json_safe(
+            {
+                "schema_version": MODEL_DIAGNOSTICS_SCHEMA_VERSION,
+                "pipeline": {
+                    "run_id": f"pipeline-{artifact_dir.name}",
+                    "run_completed_utc": pipeline_manifest.get("run_completed_utc"),
+                    "manifest_validated": manifest_validated,
+                    "model_quality_available": bool(target_quality),
+                    "overall_model_quality": model_quality.get("model_quality"),
+                    "overall_quality_blockers": _string_values(
+                        model_quality.get("quality_blockers")
+                    ),
+                },
+                "games": games,
+            },
+        ),
+    )
+
+
+def _public_model_diagnostic(
+    prediction: dict[str, Any] | None,
+    quality_detail: Any,
+) -> dict[str, Any]:
+    if prediction is None:
+        return {
+            "available": False,
+            "reason": "prediction artifact has no row for this target",
+        }
+    quality = quality_detail if isinstance(quality_detail, dict) else {}
+    metrics = quality.get("metrics")
+    all_feature_columns = _string_values(prediction.get("model_feature_columns"))
+    feature_columns = _public_model_feature_columns(all_feature_columns)
+    unsafe_columns = unverified_pre_event_feature_columns(all_feature_columns)
+    return {
+        "available": True,
+        "kind": prediction.get("model_kind") or quality.get("model_kind"),
+        "quality": prediction.get("model_quality") or quality.get("model_quality"),
+        "quality_blockers": _string_values(
+            prediction.get("model_quality_blockers") or quality.get("quality_blockers")
+        ),
+        "quality_metrics": _json_safe(metrics) if isinstance(metrics, dict) else {},
+        "feature_family": prediction.get("model_feature_family"),
+        "feature_count": _as_non_negative_int(prediction.get("model_feature_count")),
+        "feature_columns": feature_columns,
+        "withheld_feature_column_count": len(all_feature_columns) - len(feature_columns),
+        "unverified_pre_event_feature_columns": list(unsafe_columns),
+        "p_raw": _as_float(prediction.get("p_raw")),
+        "p_calibrated_at_artifact_line": _as_float(prediction.get("p_calibrated")),
+        "artifact_line": _as_float(prediction.get("line_used")),
+        "artifact_line_source": prediction.get("line_source"),
+        "line_convention": prediction.get("line_convention"),
+        "mu": _as_float(prediction.get("mu")),
+        "sigma": _as_float(prediction.get("sigma")),
+        "clv": _as_float(prediction.get("clv")),
+        "clv_unavailable_reason": prediction.get("clv_unavailable_reason"),
+    }
+
+
+def _public_quote_context(row: dict[str, Any]) -> dict[str, Any]:
+    quote_asof = row.get("market_quote_asof_utc")
+    quoted = isinstance(quote_asof, str) and bool(quote_asof)
+    p_model = row.get("p_model_home")
+    if p_model is None:
+        p_model = row.get("p_model_over")
+    if p_model is None:
+        p_model = row.get("p_model_pick")
+    p_market = row.get("p_market_home_no_vig")
+    if p_market is None:
+        p_market = row.get("p_market_over_no_vig")
+    if p_market is None:
+        p_market = row.get("p_market_pick_no_vig")
+    return {
+        "available": quoted,
+        "as_of_utc": quote_asof if quoted else None,
+        "line": row.get("line_used") if quoted else None,
+        "selected_price": row.get("selected_price") if quoted else None,
+        "book_count": row.get("market_book_count") if quoted else 0,
+        "books": _string_values(row.get("market_books")) if quoted else [],
+        "observed_lines": _json_safe(row.get("observed_lines")) if not quoted else [],
+        "candidate_book_count": row.get("candidate_book_count") if not quoted else 0,
+        "model_probability_at_live_line": _as_float(p_model) if quoted else None,
+        "market_probability_no_vig": _as_float(p_market) if quoted else None,
+        "edge": _as_float(row.get("edge")) if quoted else None,
+    }
+
+
+def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
+    """Publish a curated feature summary, never the raw feature row.
+
+    Player names/identifiers, referee data, geography, and realized outcomes
+    stay in the protected artifact. The values below are the pre-event inputs
+    that explain a model cell's context and expose missingness explicitly.
+    """
+
+    if feature is None:
+        return {"available": False, "reason": "feature artifact has no row for this game"}
+
+    feature_as_of = feature.get("feature_as_of_utc")
+    feature_as_of_utc = feature_as_of.strip() if isinstance(feature_as_of, str) else None
+    if not feature_as_of_utc:
+        feature_as_of_utc = None
+    tracked: dict[str, Any] = {
+        "context.rest_home_days": feature.get("rest_home"),
+        "context.rest_away_days": feature.get("rest_away"),
+        "context.rest_difference_days": feature.get("rest_diff"),
+        "context.short_week": feature.get("short_week"),
+        "context.division_game": feature.get("div_game"),
+        "context.away_travel_miles": feature.get("away_travel_miles"),
+        "context.home_travel_miles": feature.get("home_travel_miles"),
+        "context.away_timezone_shift_hours": feature.get("away_tz_shift_hours"),
+        "form.home_margin_roll_5": feature.get("home_margin_roll_5"),
+        "form.away_margin_roll_5": feature.get("away_margin_roll_5"),
+        "form.margin_difference_roll_5": feature.get("margin_diff_5"),
+        "form.epa_net_difference_roll_5": feature.get("epa_net_diff_5"),
+        "form.cpoe_difference_roll_5": feature.get("cpoe_diff_5"),
+        "form.home_offensive_epa_roll_5": feature.get("home_off_epa_roll_5"),
+        "form.away_offensive_epa_roll_5": feature.get("away_off_epa_roll_5"),
+        "form.home_defensive_epa_roll_5": feature.get("home_def_epa_roll_5"),
+        "form.away_defensive_epa_roll_5": feature.get("away_def_epa_roll_5"),
+        "form.home_cpoe_roll_5": feature.get("home_cpoe_roll_5"),
+        "form.away_cpoe_roll_5": feature.get("away_cpoe_roll_5"),
+        "injuries.home_qb_out_count": feature.get("home_qb_out_prior"),
+        "injuries.away_qb_out_count": feature.get("away_qb_out_prior"),
+        "injuries.home_skill_out_count": feature.get("home_skill_out_prior"),
+        "injuries.away_skill_out_count": feature.get("away_skill_out_prior"),
+        "weather.temperature_f": feature.get("temp"),
+        "weather.wind_mph": feature.get("wind"),
+        "weather.as_of_utc": feature.get("weather_asof_utc"),
+        "weather.forecast_for_utc": feature.get("weather_forecast_for_utc"),
+        "market_anchors.spread_home_handicap": feature.get("market_spread_home_handicap"),
+        "market_anchors.spread_source": feature.get("market_spread_source"),
+        "market_anchors.total": feature.get("market_total"),
+        "market_anchors.total_source": feature.get("market_total_source"),
+        "market_anchors.home_win_probability_no_vig": feature.get("market_home_prob_novig"),
+        "market_anchors.moneyline_source": feature.get("market_ml_source"),
+    }
+    return cast(
+        dict[str, Any],
+        _json_safe(
+            {
+                "available": True,
+                "artifact_feature_as_of_utc": feature_as_of_utc,
+                "feature_as_of_status": (
+                    "RECORDED_NOT_PUBLICLY_VALIDATED"
+                    if feature_as_of_utc
+                    else "NOT_RECORDED"
+                ),
+                "context": {
+                    "rest_home_days": tracked["context.rest_home_days"],
+                    "rest_away_days": tracked["context.rest_away_days"],
+                    "rest_difference_days": tracked["context.rest_difference_days"],
+                    "short_week": tracked["context.short_week"],
+                    "division_game": tracked["context.division_game"],
+                    "away_travel_miles": tracked["context.away_travel_miles"],
+                    "home_travel_miles": tracked["context.home_travel_miles"],
+                    "away_timezone_shift_hours": tracked["context.away_timezone_shift_hours"],
+                },
+                "form": {
+                    "home_margin_roll_5": tracked["form.home_margin_roll_5"],
+                    "away_margin_roll_5": tracked["form.away_margin_roll_5"],
+                    "margin_difference_roll_5": tracked["form.margin_difference_roll_5"],
+                    "epa_net_difference_roll_5": tracked["form.epa_net_difference_roll_5"],
+                    "cpoe_difference_roll_5": tracked["form.cpoe_difference_roll_5"],
+                    "home_offensive_epa_roll_5": tracked["form.home_offensive_epa_roll_5"],
+                    "away_offensive_epa_roll_5": tracked["form.away_offensive_epa_roll_5"],
+                    "home_defensive_epa_roll_5": tracked["form.home_defensive_epa_roll_5"],
+                    "away_defensive_epa_roll_5": tracked["form.away_defensive_epa_roll_5"],
+                    "home_cpoe_roll_5": tracked["form.home_cpoe_roll_5"],
+                    "away_cpoe_roll_5": tracked["form.away_cpoe_roll_5"],
+                },
+                "injuries": {
+                    "home_qb_out_count": tracked["injuries.home_qb_out_count"],
+                    "away_qb_out_count": tracked["injuries.away_qb_out_count"],
+                    "home_skill_out_count": tracked["injuries.home_skill_out_count"],
+                    "away_skill_out_count": tracked["injuries.away_skill_out_count"],
+                    "home_key_player_out_count": _count_values(
+                        feature.get("home_key_player_out_ids_prior")
+                    ),
+                    "away_key_player_out_count": _count_values(
+                        feature.get("away_key_player_out_ids_prior")
+                    ),
+                },
+                "weather": {
+                    "temperature_f": tracked["weather.temperature_f"],
+                    "wind_mph": tracked["weather.wind_mph"],
+                    "source": feature.get("weather_source"),
+                    "as_of_utc": tracked["weather.as_of_utc"],
+                    "forecast_for_utc": tracked["weather.forecast_for_utc"],
+                },
+                "market_anchors": {
+                    "spread_home_handicap": tracked["market_anchors.spread_home_handicap"],
+                    "spread_source": tracked["market_anchors.spread_source"],
+                    "total": tracked["market_anchors.total"],
+                    "total_source": tracked["market_anchors.total_source"],
+                    "home_win_probability_no_vig": tracked[
+                        "market_anchors.home_win_probability_no_vig"
+                    ],
+                    "moneyline_source": tracked["market_anchors.moneyline_source"],
+                },
+                "missing_fields": sorted(
+                    key for key, value in tracked.items() if value is None
+                ),
+            },
+        ),
+    )
+
+
+def _string_values(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple, set)):
+        return [str(item) for item in value if isinstance(item, str) and item]
+    if isinstance(value, str) and value:
+        return [value]
+    return []
+
+
+def _public_model_feature_columns(columns: list[str]) -> list[str]:
+    """Return public-safe feature metadata without identifier-like field names."""
+
+    forbidden_exact = {"game_id"}
+    return [
+        column
+        for column in columns
+        if column not in forbidden_exact
+        and not column.endswith("_id")
+        and not column.endswith("_name")
+    ]
+
+
+def _count_values(value: Any) -> int | None:
+    if isinstance(value, (list, tuple, set)):
+        return len(value)
+    return None
 
 
 def write_today_pick_card(
@@ -664,7 +990,14 @@ def _load_latest_pipeline_artifacts(
     expected_season: int,
     now_utc: datetime,
     max_prediction_age_hours: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Path, bool]:
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    Path,
+    bool,
+    dict[str, Any],
+    dict[str, Any],
+]:
     pipeline_root = data_dir / "pipeline"
     if not pipeline_root.is_dir():
         raise FileNotFoundError(f"pipeline artifact root missing: {pipeline_root}")
@@ -674,6 +1007,7 @@ def _load_latest_pipeline_artifacts(
     latest = date_dirs[-1]
     manifest_path = latest / "pipeline_run.json"
     manifest_validated = manifest_path.is_file()
+    manifest: dict[str, Any] = {}
     if manifest_validated:
         manifest = _load_object_json(manifest_path)
         manifest_season = manifest.get("season")
@@ -699,7 +1033,9 @@ def _load_latest_pipeline_artifacts(
             )
     features = _load_list_json(latest / "features.json")
     predictions = _load_list_json(latest / "predictions.json")
-    return features, predictions, latest, manifest_validated
+    model_quality_path = latest / "model_quality.json"
+    model_quality = _load_object_json(model_quality_path) if model_quality_path.is_file() else {}
+    return features, predictions, latest, manifest_validated, model_quality, manifest
 
 
 def _load_object_json(path: Path) -> dict[str, Any]:
@@ -739,6 +1075,13 @@ def _as_float(value: Any) -> float | None:
     if math.isnan(parsed) or math.isinf(parsed):
         return None
     return parsed
+
+
+def _as_non_negative_int(value: Any) -> int | None:
+    parsed = _as_float(value)
+    if parsed is None or parsed < 0 or not parsed.is_integer():
+        return None
+    return int(parsed)
 
 
 def _json_safe(value: Any) -> Any:

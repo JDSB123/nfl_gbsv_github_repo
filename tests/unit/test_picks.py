@@ -131,6 +131,8 @@ def _write_artifacts(
     predictions: list[dict[str, Any]],
     *,
     features: list[dict[str, Any]] | None = None,
+    model_quality: dict[str, Any] | None = None,
+    pipeline_manifest: dict[str, Any] | None = None,
 ) -> None:
     pipeline_dir = data_dir / "pipeline" / "2026-09-09"
     pipeline_dir.mkdir(parents=True, exist_ok=True)
@@ -147,6 +149,14 @@ def _write_artifacts(
     ]
     (pipeline_dir / "features.json").write_text(json.dumps(features), encoding="utf-8")
     (pipeline_dir / "predictions.json").write_text(json.dumps(predictions), encoding="utf-8")
+    if model_quality is not None:
+        (pipeline_dir / "model_quality.json").write_text(
+            json.dumps(model_quality), encoding="utf-8"
+        )
+    if pipeline_manifest is not None:
+        (pipeline_dir / "pipeline_run.json").write_text(
+            json.dumps(pipeline_manifest), encoding="utf-8"
+        )
 
 
 def _cell(payload: dict[str, Any], segment: str, market: str) -> dict[str, Any]:
@@ -188,6 +198,126 @@ def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_p
     assert result.payload["model_version"] == "context_market_injury_h2h_v2"
     assert result.payload["candidate_window"]["candidate_game_count"] == 1
     assert result.payload["quote_window"]["max_quote_age_hours"] == 8
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [
+            _prediction(
+                "home_win",
+                0.53,
+                p_raw=0.51,
+                line_used=1.9,
+                model_feature_columns=[
+                    "rest_diff",
+                    "epa_net_diff_5",
+                    "home_qb_id",
+                    "home_qb_starts_prior",
+                ],
+            )
+        ],
+        features=[
+            {
+                "game_id": "game-1",
+                "season": 2026,
+                "week": 1,
+                "home_team_id": "IND",
+                "away_team_id": "BAL",
+                "rest_home": 7,
+                "rest_away": 4,
+                "rest_diff": 3,
+                "short_week": False,
+                "div_game": False,
+                "home_margin_roll_5": 4.2,
+                "away_margin_roll_5": -1.6,
+                "epa_net_diff_5": 6.5,
+                "home_qb_out_prior": 0,
+                "away_qb_out_prior": 1,
+                "home_key_player_out_ids_prior": ["player-id-not-public"],
+                "away_key_player_out_ids_prior": [],
+                "temp": 68.0,
+                "wind": 7.0,
+                "weather_source": "virtual_crossing",
+                "market_home_prob_novig": 0.51,
+                "home_qb_name": "must-not-be-published",
+                "home_score": 99,
+            }
+        ],
+        model_quality={
+            "model_quality": "candidate_v3_context_market_injury_h2h_market_anchor",
+            "quality_blockers": [],
+            "target_quality": {
+                "home_win": {
+                    "model_kind": "classification",
+                    "model_quality": "candidate_v3_context_market_injury_h2h_market_anchor",
+                    "quality_blockers": [],
+                    "metrics": {"logloss_model": 0.61, "skill_vs_market": 0.01},
+                }
+            },
+        },
+        pipeline_manifest={"season": 2026, "run_completed_utc": NOW.isoformat()},
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    diagnostics = result.payload["model_diagnostics"]
+    assert diagnostics["schema_version"] == "nfl-model-diagnostics-v1"
+    assert diagnostics["pipeline"] == {
+        "run_id": "pipeline-2026-09-09",
+        "run_completed_utc": NOW.isoformat(),
+        "manifest_validated": True,
+        "model_quality_available": True,
+        "overall_model_quality": "candidate_v3_context_market_injury_h2h_market_anchor",
+        "overall_quality_blockers": [],
+    }
+    game = diagnostics["games"][0]
+    assert game["cell_count"] == 15
+    assert len(game["cells"]) == 15
+    moneyline = next(
+        cell
+        for cell in game["cells"]
+        if cell["segment"] == "FG" and cell["market"] == "moneyline"
+    )
+    assert moneyline["decision"] == "DATA_QUALITY_BLOCK"
+    assert moneyline["model"] == {
+        "available": True,
+        "kind": "classification",
+        "quality": "candidate_v1",
+        "quality_blockers": [],
+        "quality_metrics": {"logloss_model": 0.61, "skill_vs_market": 0.01},
+        "feature_family": "context_market_injury_h2h_v2",
+        "feature_count": 12,
+        "feature_columns": ["rest_diff", "epa_net_diff_5", "home_qb_starts_prior"],
+        "withheld_feature_column_count": 1,
+        "unverified_pre_event_feature_columns": ["home_qb_starts_prior"],
+        "p_raw": 0.51,
+        "p_calibrated_at_artifact_line": 0.53,
+        "artifact_line": 1.9,
+        "artifact_line_source": None,
+        "line_convention": None,
+        "mu": None,
+        "sigma": None,
+        "clv": None,
+        "clv_unavailable_reason": None,
+    }
+    assert moneyline["quote_context"]["available"] is False
+    assert moneyline["quote_context"]["model_probability_at_live_line"] is None
+    feature_summary = game["feature_summary"]
+    assert feature_summary["artifact_feature_as_of_utc"] is None
+    assert feature_summary["feature_as_of_status"] == "NOT_RECORDED"
+    assert feature_summary["context"]["rest_difference_days"] == 3
+    assert feature_summary["form"]["epa_net_difference_roll_5"] == 6.5
+    assert feature_summary["injuries"]["home_key_player_out_count"] == 1
+    assert feature_summary["weather"]["temperature_f"] == 68.0
+    serialized = json.dumps(feature_summary)
+    assert "must-not-be-published" not in serialized
+    assert "player-id-not-public" not in serialized
+    assert "home_score" not in serialized
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
