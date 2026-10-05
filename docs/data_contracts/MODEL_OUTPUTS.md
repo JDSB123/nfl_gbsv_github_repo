@@ -141,6 +141,23 @@ averages and single-sided prices are not CLV.
 Both the provider timestamp and the local ingestion timestamp must be pre-kickoff. This keeps a
 late backfilled historical print from being treated as information available before the event.
 
+## Pick-grade price references
+
+Research-card unit accounting uses the card's `selected_price` when available.
+`selected_price_source=median_consensus_book_price_at_line_used` denotes a
+contemporaneous consensus-derived reference at the selected line, not an executable
+single-book price; its resulting grade is explicitly marked `price_assumed=true`.
+Only the legacy stored-moneyline fallback is marked as a non-assumed price. When no
+reference exists, non-moneyline grading uses the labelled `-110` default assumption.
+This preserves realized-outcome comparability without presenting a derived consensus
+price as a sportsbook quote.
+
+Grade summaries separate `units_stored_moneyline_price`,
+`units_consensus_price_reference`, and `units_default_assumption`; their legacy
+aggregate `units_assumed_price` is not evidence that every assumed-price grade used
+the `assumed_price_american` fallback. `price_source_counts` makes this provenance
+auditable per report.
+
 ## Joint score models
 
 A single joint-score invocation is coherent across all five cells of its segment. A target that

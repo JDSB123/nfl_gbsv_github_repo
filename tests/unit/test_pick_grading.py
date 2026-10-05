@@ -48,6 +48,7 @@ def test_spread_sides_follow_home_handicap_convention() -> None:
     assert home.grade is GradeResult.WIN
     assert home.price_assumed is True
     assert home.price_american == DEFAULT_ASSUMED_PRICE_AMERICAN
+    assert home.price_source == "default_assumption_-110"
     assert home.units is not None and abs(home.units - 100 / 110) < 1e-9
 
 
@@ -106,6 +107,7 @@ def test_moneyline_uses_stored_price_not_assumption() -> None:
     assert away.grade is GradeResult.LOSS and away.price_american == -198
     assert away.price_assumed is False and away.units == -1.0
     assert home.grade is GradeResult.WIN
+    assert home.price_source == "stored_moneyline_price"
     assert home.units is not None and abs(home.units - 1.64) < 1e-9
     missing = grade_pick(
         _lean(market="moneyline", side="home", home_moneyline=None, line_convention=None),
@@ -113,6 +115,24 @@ def test_moneyline_uses_stored_price_not_assumption() -> None:
         card_date="d",
     )
     assert missing.grade is GradeResult.UNGRADED and missing.units is None
+
+
+def test_consensus_price_reference_beats_default_assumption_without_claiming_execution() -> None:
+    grade = grade_pick(
+        _lean(
+            side="home",
+            selected_price=-125,
+            selected_price_source="median_consensus_book_price_at_line_used",
+        ),
+        OUTCOME,
+        card_date="d",
+    )
+
+    assert grade.grade is GradeResult.WIN
+    assert grade.price_american == -125
+    assert grade.price_assumed is True
+    assert grade.price_source == "median_consensus_book_price_at_line_used"
+    assert grade.units is not None and abs(grade.units - 0.8) < 1e-9
 
 
 def test_missing_scores_stay_ungraded_not_guessed() -> None:
@@ -150,7 +170,18 @@ def test_grade_pick_cards_end_to_end(tmp_path: Path) -> None:
     card_dir = tmp_path / "2026-09-28"
     card_dir.mkdir()
     (card_dir / "today_card_a.json").write_text(
-        json.dumps({"tracking_leans": [_lean(side="away"), _lean(side="home")]})
+        json.dumps(
+            {
+                "tracking_leans": [
+                    _lean(side="away"),
+                    _lean(
+                        side="home",
+                        selected_price=-125,
+                        selected_price_source="median_consensus_book_price_at_line_used",
+                    ),
+                ]
+            }
+        )
     )
     (card_dir / "today_card_b.json").write_text(
         json.dumps({"tracking_leans": [_lean(side="away")], "official_bets": []})
@@ -173,7 +204,14 @@ def test_grade_pick_cards_end_to_end(tmp_path: Path) -> None:
     assert (summary.wins, summary.losses, summary.pushes, summary.ungraded) == (1, 1, 0, 0)
     assert summary.win_rate == 0.5
     assert summary.units_moneyline_actual_price == 0.0
-    assert abs(summary.units_assumed_price - (100 / 110 - 1.0)) < 1e-4
+    assert summary.units_stored_moneyline_price == 0.0
+    assert summary.units_consensus_price_reference == 0.8
+    assert summary.units_default_assumption == -1.0
+    assert abs(summary.units_assumed_price + 0.2) < 1e-4
+    assert summary.price_source_counts == {
+        "default_assumption_-110": 1,
+        "median_consensus_book_price_at_line_used": 1,
+    }
     assert summary.model_logloss is not None and summary.market_logloss is not None
     assert summary.by_segment_market["FG/spread"]["wins"] == 1
     assert {g.segment for g in grades} == {Segment.FULL_GAME}

@@ -4,9 +4,12 @@ Read-only diagnostic. This is the realized, out-of-sample complement to the walk
 backtest: it grades exactly what the serving layer emitted (side, line, segment) at the
 time it emitted it. It is not a promotion gate and never changes the staking policy.
 
-Unit accounting is explicit about price: moneyline picks settle at the stored American
-price; spread/total/team-total cards carry no price, so those settle at a labelled
-``assumed_price_american`` reference rather than a fabricated quote.
+Unit accounting is explicit about price: when the pick card carries its selected
+consensus price reference, grading settles at that contemporaneous reference and
+marks it as assumed rather than an executable sportsbook quote. A stored moneyline
+price is used only as a legacy fallback. When neither is available, non-moneyline
+cards use the labelled ``assumed_price_american`` fallback rather than fabricating
+a quote.
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ class PickGrade(FrozenModel):
     model_quality: str | None
     price_american: int | None
     price_assumed: bool
+    price_source: str
     units: float | None
     reason: str
 
@@ -83,7 +87,11 @@ class PickGradeSummary:
     units: float
     units_moneyline_actual_price: float
     units_assumed_price: float
+    units_stored_moneyline_price: float
+    units_consensus_price_reference: float
+    units_default_assumption: float
     assumed_price_american: int
+    price_source_counts: dict[str, int]
     model_logloss: float | None
     market_logloss: float | None
     model_brier: float | None
@@ -94,6 +102,7 @@ class PickGradeSummary:
     ungraded_reasons: dict[str, int] = field(default_factory=dict)
     note: str = (
         "read-only realized-outcome diagnostic of emitted leans; not a promotion gate; "
+        "consensus price references and fallback assumptions are not executable quotes; "
         "staking policy is unchanged"
     )
 
@@ -152,14 +161,35 @@ def _flip(grade: GradeResult) -> GradeResult:
     return grade
 
 
-def _pick_price(pick: Mapping[str, Any], market: Market, side: str) -> tuple[int | None, bool]:
+def _as_american_price(value: object) -> int | None:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    numeric = float(value)
+    if not math.isfinite(numeric) or not numeric.is_integer() or numeric == 0.0:
+        return None
+    return int(numeric)
+
+
+def _pick_price(
+    pick: Mapping[str, Any], market: Market, side: str
+) -> tuple[int | None, bool, str]:
+    selected = _as_american_price(pick.get("selected_price"))
+    if selected is not None:
+        source = pick.get("selected_price_source")
+        return (
+            selected,
+            True,
+            source.strip()
+            if isinstance(source, str) and source.strip()
+            else "consensus_price_reference_at_line_used",
+        )
     if market is Market.MONEYLINE:
         key = "home_moneyline" if side == _SIDE_HOME else "away_moneyline"
-        raw = pick.get(key)
-        if isinstance(raw, int | float) and not math.isnan(raw) and int(raw) != 0:
-            return int(raw), False
-        return None, False
-    return DEFAULT_ASSUMED_PRICE_AMERICAN, True
+        price = _as_american_price(pick.get(key))
+        if price is not None:
+            return price, False, "stored_moneyline_price"
+        return None, False, "missing_stored_moneyline_price"
+    return DEFAULT_ASSUMED_PRICE_AMERICAN, True, "default_assumption_-110"
 
 
 def grade_pick(
@@ -188,7 +218,7 @@ def grade_pick(
         "edge": pick.get("edge"),
         "model_quality": pick.get("model_quality"),
     }
-    price, assumed = _pick_price(pick, market, side)
+    price, assumed, price_source = _pick_price(pick, market, side)
 
     def ungraded(reason: str, home: int | None = None, away: int | None = None) -> PickGrade:
         return PickGrade(
@@ -198,6 +228,7 @@ def grade_pick(
             away_score=away,
             price_american=price,
             price_assumed=assumed,
+            price_source=price_source,
             units=None,
             reason=reason,
         )
@@ -225,6 +256,7 @@ def grade_pick(
         away_score=away,
         price_american=price,
         price_assumed=assumed,
+        price_source=price_source,
         units=_units(grade, price),
         reason=f"{reason}; side={side}",
     )
@@ -352,6 +384,29 @@ def summarize(
     reasons: dict[str, int] = {}
     for g in ungraded:
         reasons[g.reason] = reasons.get(g.reason, 0) + 1
+    price_source_counts: dict[str, int] = {}
+    for grade in grades:
+        price_source_counts[grade.price_source] = price_source_counts.get(grade.price_source, 0) + 1
+
+    stored_moneyline_units = round(
+        sum(grade.units or 0.0 for grade in grades if not grade.price_assumed), 4
+    )
+    consensus_reference_units = round(
+        sum(
+            grade.units or 0.0
+            for grade in grades
+            if grade.price_assumed and grade.price_source != "default_assumption_-110"
+        ),
+        4,
+    )
+    default_assumption_units = round(
+        sum(
+            grade.units or 0.0
+            for grade in grades
+            if grade.price_source == "default_assumption_-110"
+        ),
+        4,
+    )
 
     return PickGradeSummary(
         cards_read=cards_read,
@@ -364,11 +419,13 @@ def summarize(
         ungraded=len(ungraded),
         win_rate=(wins / len(settled)) if settled else None,
         units=round(sum(g.units or 0.0 for g in grades), 4),
-        units_moneyline_actual_price=round(
-            sum(g.units or 0.0 for g in grades if not g.price_assumed), 4
-        ),
-        units_assumed_price=round(sum(g.units or 0.0 for g in grades if g.price_assumed), 4),
+        units_moneyline_actual_price=stored_moneyline_units,
+        units_assumed_price=round(consensus_reference_units + default_assumption_units, 4),
+        units_stored_moneyline_price=stored_moneyline_units,
+        units_consensus_price_reference=consensus_reference_units,
+        units_default_assumption=default_assumption_units,
         assumed_price_american=DEFAULT_ASSUMED_PRICE_AMERICAN,
+        price_source_counts=price_source_counts,
         model_logloss=_logloss(p_model, y),
         market_logloss=_logloss(p_market, y),
         model_brier=_brier(p_model, y),
