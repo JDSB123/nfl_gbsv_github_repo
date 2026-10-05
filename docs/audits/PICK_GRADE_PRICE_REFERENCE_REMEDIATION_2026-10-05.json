@@ -51,6 +51,19 @@
     "mypy": "passed; 124 source files",
     "secret_scan": "passed; 0 findings"
   },
+  "deployment": {
+    "azure_devops_pipeline_id": 12,
+    "azure_devops_run_id": 3276,
+    "source_commit": "860dc41fc7e3ce0091c0f38ebb7e9b32cd876f74",
+    "result": "succeeded",
+    "post_deployment_verification": {
+      "function_status": "alive",
+      "unique_cells": 15,
+      "predictions_status": "AVAILABLE",
+      "api_nfl_status": "AVAILABLE",
+      "staking_policy": "PASS"
+    }
+  },
   "non_goals": [
     "model promotion",
     "staking-policy change",

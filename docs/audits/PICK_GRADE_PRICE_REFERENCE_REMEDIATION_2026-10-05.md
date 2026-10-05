@@ -59,6 +59,8 @@ claim. The model remains `PASS` and `DEGRADED_RESEARCH_ONLY`.
 | Ruff | passed |
 | mypy | passed; 124 source files |
 | Secret scan | passed; 0 findings |
+| Azure DevOps deployment | Run 3276 succeeded for commit `860dc41` |
+| Authenticated post-deployment check | Health alive; 15 unique cells; predictions and dashboard NFL API available; `PASS` preserved |
 
 ## Reproducibility
 
