@@ -94,6 +94,28 @@ Rows whose `model_feature_columns` include a known schedule-derived QB, coach, o
 identity feature without verified publication timing are also blocked. Such source fields may
 remain in feature artifacts for audit but cannot enter a pre-event model.
 
+## Pre-event input-policy compatibility
+
+Every prediction row emitted by a current producer must declare:
+
+- `model_input_policy_version`: the exact pre-event eligibility policy used to build the
+  model input frame;
+- `model_variant`: the exact configured estimator route for the target, such as
+  `independent:curated_ridge`.
+
+`model_quality.json` and `pipeline_run.json` also record the input-policy version; the pipeline
+manifest records the complete target-to-variant mapping. Serving requires both the exact active
+input-policy version and the active configured variant. A missing or mismatched value produces an
+explicit `DATA_QUALITY_BLOCK`; it is not treated as a compatible legacy artifact.
+
+Public diagnostics retain the reason and non-sensitive audit metadata for a blocked artifact, but
+redact its probability, distribution, and line values. This prevents an obsolete or unsafe model
+score from being displayed as current evidence while preserving enough detail to remediate it.
+
+Changing the pre-event eligibility policy invalidates prior model-variant adoption evidence. A
+joint or full-feature route can return only after a new bake-off under the current
+`model_input_policy_version` records the required target-specific evidence.
+
 ## Offline replay backtests
 
 `gbsv-nfl models offline-backtest` is a network-free evaluation path. It requires an explicit

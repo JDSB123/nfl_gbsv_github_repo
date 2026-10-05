@@ -25,7 +25,10 @@ from gbsv_nfl.features.schedule_strength import (
 )
 from gbsv_nfl.features.situation import attach_situation
 from gbsv_nfl.models.dataset_sources import DatasetFetchers
-from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
+from gbsv_nfl.models.feature_policy import (
+    MODEL_INPUT_POLICY_VERSION,
+    UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS,
+)
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
     FULL_FEATURE_LEARNERS,
@@ -1189,6 +1192,7 @@ def walk_forward_train_predict(
                     ),
                     "market_anchor_source": market_anchor_source,
                     "model_feature_family": MODEL_FEATURE_FAMILY,
+                    "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                     "model_feature_count": len(model_feature_cols),
                     "model_feature_columns": model_feature_cols,
                 }
@@ -1546,6 +1550,7 @@ def walk_forward_regress_predict(
                 "actual": int(actual) if pd.notna(actual) else None,
                 "model_probability_method": REGRESSION_PROBABILITY_METHOD,
                 "model_feature_family": REGRESSION_MODEL_FAMILY,
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                 "model_learner": learner,
                 "model_feature_count": len(model_feature_cols),
                 "model_feature_columns": model_feature_cols,

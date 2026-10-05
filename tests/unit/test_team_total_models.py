@@ -7,7 +7,9 @@ import pandas as pd  # type: ignore[import-untyped]
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation
 from gbsv_nfl.evaluation.picks import CELL_CONFIGS, _build_pick_row
+from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.baseline import regression_outcome, walk_forward_regress_predict
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
@@ -77,6 +79,7 @@ def test_team_total_walk_forward_emits_uncertainty_without_fabricated_line() -> 
     assert row["mu"] is not None
     assert row["sigma"] > 0
     assert row["model_feature_family"] == "ridgecv_market_anchor_v2_pit"
+    assert row["model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
 
 
 def test_team_total_pick_is_priced_at_direct_two_sided_quote() -> None:
@@ -131,6 +134,8 @@ def test_team_total_pick_is_priced_at_direct_two_sided_quote() -> None:
             "sigma": 5.0,
             "model_quality": "candidate_v1_ridgecv_market_anchor",
             "model_feature_family": "ridgecv_market_anchor_v1",
+            "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+            "model_variant": PRODUCTION_VARIANTS["home_team_total"],
             "model_feature_count": 8,
             "clv": None,
         },

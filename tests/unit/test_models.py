@@ -15,7 +15,10 @@ from gbsv_nfl.models.baseline import (
     walk_forward_regress_predict,
     walk_forward_train_predict,
 )
-from gbsv_nfl.models.feature_policy import unverified_pre_event_feature_columns
+from gbsv_nfl.models.feature_policy import (
+    MODEL_INPUT_POLICY_VERSION,
+    unverified_pre_event_feature_columns,
+)
 
 
 def _build_frame(
@@ -97,6 +100,7 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
         predictions[0]["model_feature_family"]
         == "context_market_injury_h2h_v6_segment_market_pit"
     )
+    assert predictions[0]["model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
 
 
 def test_segment_moneyline_uses_only_its_matching_market_anchor() -> None:

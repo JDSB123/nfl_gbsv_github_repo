@@ -17,7 +17,10 @@ from gbsv_nfl.models.bakeoff import (
     write_bakeoff,
 )
 from gbsv_nfl.models.baseline import MONEYLINE_MARKET_WEIGHT, MONEYLINE_MODEL_WEIGHT
-from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
+from gbsv_nfl.models.feature_policy import (
+    MODEL_INPUT_POLICY_VERSION,
+    UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS,
+)
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
     FULL_RIDGE,
@@ -231,6 +234,7 @@ def test_run_bakeoff_end_to_end(tmp_path: Path) -> None:
         max_workers=1,
     )
     assert payload["production_variant"] == PRODUCTION_VARIANT
+    assert payload["model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
     assert PRODUCTION_VARIANT in payload["targets"]["home_cover"]
     assert f"joint:{CURATED_RIDGE}" in payload["targets"]["home_win"]
     assert set(payload["verdicts"]) == {"home_cover", "home_win"}
@@ -247,18 +251,11 @@ def test_load_feature_frame_missing(tmp_path: Path) -> None:
         load_feature_frame(tmp_path)
 
 
-def test_production_variants_cover_all_15_cells_without_partial_fg_joint_outputs() -> None:
+def test_production_variants_hold_all_cells_to_current_policy_baseline() -> None:
     from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 
     assert set(PRODUCTION_VARIANTS) == set(ALL_TARGETS)
-    adopted = {
-        "home_win_1h": f"joint:{CURATED_RIDGE}",
-        "home_win_1q": f"joint:{FULL_RIDGE}",
-    }
-    for cell, variant in adopted.items():
-        assert PRODUCTION_VARIANTS[cell] == variant
-    held = set(ALL_TARGETS) - set(adopted)
-    assert all(PRODUCTION_VARIANTS[c] == PRODUCTION_VARIANT for c in held)
+    assert set(PRODUCTION_VARIANTS.values()) == {PRODUCTION_VARIANT}
 
 
 def test_predict_target_with_variant_routes_families() -> None:

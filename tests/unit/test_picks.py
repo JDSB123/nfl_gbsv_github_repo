@@ -14,6 +14,8 @@ from gbsv_nfl.evaluation.picks import (
     build_today_pick_card,
     write_today_pick_card,
 )
+from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.storage.observations import ObservationStore
 
@@ -120,6 +122,8 @@ def _prediction(target: str, p: float, **extra: Any) -> dict[str, Any]:
         "p_calibrated": p,
         "model_quality": "candidate_v1",
         "model_feature_family": "context_market_injury_h2h_v2",
+        "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        "model_variant": PRODUCTION_VARIANTS.get(target),
         "model_feature_count": 12,
         "clv": None,
         **extra,
@@ -285,25 +289,21 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
     )
     assert moneyline["decision"] == "DATA_QUALITY_BLOCK"
     assert moneyline["model"] == {
-        "available": True,
+        "available": False,
         "kind": "classification",
         "quality": "candidate_v1",
         "quality_blockers": [],
         "quality_metrics": {"logloss_model": 0.61, "skill_vs_market": 0.01},
         "feature_family": "context_market_injury_h2h_v2",
+        "input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        "input_policy_current": True,
+        "variant": "independent:curated_ridge",
         "feature_count": 12,
         "feature_columns": ["rest_diff", "epa_net_diff_5", "home_qb_starts_prior"],
         "withheld_feature_column_count": 1,
         "unverified_pre_event_feature_columns": ["home_qb_starts_prior"],
-        "p_raw": 0.51,
-        "p_calibrated_at_artifact_line": 0.53,
-        "artifact_line": 1.9,
-        "artifact_line_source": None,
-        "line_convention": None,
-        "mu": None,
-        "sigma": None,
-        "clv": None,
-        "clv_unavailable_reason": None,
+        "reason": "prediction uses model features without verified pre-event availability",
+        "blocked_model_feature_columns": ["home_qb_starts_prior"],
     }
     assert moneyline["quote_context"]["available"] is False
     assert moneyline["quote_context"]["model_probability_at_live_line"] is None
@@ -347,6 +347,64 @@ def test_build_today_pick_card_blocks_unverified_model_features(
         "home_qb_starts_prior",
         "ref_games_prior_missing",
     ]
+    assert result.payload["tracking_lean_count"] == 0
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_blocks_artifact_without_current_input_policy(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [_prediction("home_win", 0.53, model_input_policy_version="pre_event_inputs_v0")],
+    )
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    row = _cell(result.payload, "FG", "moneyline")
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert row["reason"] == "prediction artifact uses an unknown or obsolete pre-event input policy"
+    assert row["artifact_model_input_policy_version"] == "pre_event_inputs_v0"
+    assert row["required_model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
+    assert result.payload["tracking_lean_count"] == 0
+    diagnostic = next(
+        cell
+        for cell in result.payload["model_diagnostics"]["games"][0]["cells"]
+        if cell["segment"] == "FG" and cell["market"] == "moneyline"
+    )
+    assert diagnostic["model"]["available"] is False
+    assert diagnostic["model"]["reason"] == (
+        "prediction artifact uses an unknown or obsolete pre-event input policy"
+    )
+    assert "p_calibrated_at_artifact_line" not in diagnostic["model"]
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_blocks_artifact_with_obsolete_variant(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [_prediction("home_win_1q", 0.53, model_variant="joint:full_ridge")],
+    )
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FIRST_QUARTER, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    row = _cell(result.payload, "1Q", "moneyline")
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert row["reason"] == (
+        "prediction artifact variant does not match the active production policy"
+    )
+    assert row["artifact_model_variant"] == "joint:full_ridge"
+    assert row["required_model_variant"] == "independent:curated_ridge"
     assert result.payload["tracking_lean_count"] == 0
 
 
@@ -684,6 +742,8 @@ def _regression_prediction(
         "line_convention": "home_handicap" if target.startswith("home_cover") else "total",
         "model_quality": "candidate_v1_ridge_normal_residual",
         "model_feature_family": "ridge_normal_residual_v1",
+        "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        "model_variant": PRODUCTION_VARIANTS[target],
         "model_feature_count": 12,
         "clv": None,
         **extra,

@@ -922,6 +922,7 @@ def weekly_dry_run(
         FoldSkip,
         build_dataset,
     )
+    from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
     from gbsv_nfl.models.quality import (
         classification_quality_metrics,
         promote_classification_quality,
@@ -1109,6 +1110,7 @@ def weekly_dry_run(
         quality_by_target[target_column] = {
             "model_kind": model_kind,
             "model_variant": PRODUCTION_VARIANTS.get(target_column),
+            "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
             "model_quality": model_quality,
             "quality_blockers": list(quality_blockers),
             "metrics": quality_metrics,
@@ -1121,8 +1123,14 @@ def weekly_dry_run(
                 err=True,
             )
         for p in target_preds:
+            if p.get("model_input_policy_version") != MODEL_INPUT_POLICY_VERSION:
+                raise RuntimeError(
+                    "prediction model-input policy does not match the active policy: "
+                    f"target={target_column}"
+                )
             p["model_quality"] = model_quality
             p["model_quality_blockers"] = list(quality_blockers)
+            p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
             if "clv" not in p:
                 raise RuntimeError(
                     f"prediction for target={target_column} is missing the clv field"
@@ -1174,6 +1182,7 @@ def weekly_dry_run(
                 "model_quality": model_quality,
                 "quality_blockers": list(quality_blockers),
                 "prediction_count": len(preds),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                 "target_quality": quality_by_target,
             },
             indent=2,
@@ -1198,6 +1207,8 @@ def weekly_dry_run(
                 "train_min_season": effective_train_min_season,
                 "dataset_seasons": sorted(int(value) for value in df["season"].unique()),
                 "dataset_row_count": len(df),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "production_variants": PRODUCTION_VARIANTS,
             },
             indent=2,
             allow_nan=False,

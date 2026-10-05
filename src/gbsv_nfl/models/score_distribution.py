@@ -40,6 +40,7 @@ from gbsv_nfl.models.baseline import (
     moneyline_market_anchor_column,
     moneyline_market_anchor_source_column,
 )
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_FEATURE_LEARNERS, fit_regressor
 from gbsv_nfl.models.normal_outcome import MIN_SIGMA, cover_probability
 
@@ -246,6 +247,7 @@ def walk_forward_joint_score_predict(
                     "actual": int(actual) if pd.notna(actual) else None,
                     "model_probability_method": REGRESSION_PROBABILITY_METHOD,
                     "model_feature_family": JOINT_SCORE_MODEL_FAMILY,
+                    "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                     "model_learner": learner,
                     "model_feature_count": len(model_cols),
                     "model_feature_columns": model_cols,
@@ -317,6 +319,7 @@ def walk_forward_joint_score_predict(
                         else None
                     ),
                     "model_feature_family": JOINT_SCORE_MODEL_FAMILY,
+                    "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                     "model_learner": learner,
                     "model_feature_count": len(model_cols),
                     "model_feature_columns": model_cols,

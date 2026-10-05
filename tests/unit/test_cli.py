@@ -20,6 +20,7 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS as _PROD_VARIANTS
 from gbsv_nfl.models.baseline import DEFAULT_TRAIN_MIN_SEASON
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.pipeline.board import BoardRunResult
 from gbsv_nfl.pipeline.live import LiveDryRunResult
 from gbsv_nfl.providers.base import ProviderResponse
@@ -561,7 +562,7 @@ _REGRESSION_WEEKLY_TARGETS = [
 
 # Which prediction path each cell takes, derived from production routing so the mocks follow
 # PRODUCTION_VARIANTS automatically: independent home_win* -> walk_forward_train_predict,
-# independent spreads/totals -> walk_forward_regress_predict, adopted joint cells ->
+# independent spreads/totals -> walk_forward_regress_predict, and any future joint cells ->
 # walk_forward_joint_score_predict.
 _TRAIN_WEEKLY_TARGETS = [
     t
@@ -596,8 +597,8 @@ def _patch_walk_forward_regress() -> Iterator[MagicMock]:
         yield _REGRESS_MOCK
 
 
-# Adopted joint score-distribution cells; patched module-wide so the CLI never runs the real
-# joint model on the tiny mocked frame.
+# Any future joint score-distribution cells are patched module-wide so the CLI never runs the
+# real joint model on the tiny mocked frame.
 _JOINT_MOCK = MagicMock()
 
 
@@ -611,7 +612,11 @@ def _patch_walk_forward_joint() -> Iterator[MagicMock]:
 def _weekly_rows(*, with_clv: bool = True) -> list[list[dict[str, object]]]:
     rows: list[list[dict[str, object]]] = []
     for target in _WEEKLY_TARGETS:
-        row: dict[str, object] = {"game_id": "game-1", "target": target}
+        row: dict[str, object] = {
+            "game_id": "game-1",
+            "target": target,
+            "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        }
         if target in _REGRESSION_WEEKLY_TARGETS:
             row.update({"model_kind": "regression", "mu": 3.0, "sigma": 7.0})
         if with_clv:
@@ -738,6 +743,8 @@ def test_pipeline_weekly_dry_run_mocked(
     assert manifest["train_min_season"] == DEFAULT_TRAIN_MIN_SEASON
     assert manifest["dataset_seasons"] == [2026]
     assert manifest["weather_rows_persisted"] == 1
+    assert manifest["model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
+    assert manifest["production_variants"] == _PROD_VARIANTS
     stored = WeatherStore(Path("data")).all()
     assert len(stored) == 1
     assert stored[0].venue_id == canonical_venue_id("SEA00")
@@ -745,8 +752,20 @@ def test_pipeline_weekly_dry_run_mocked(
     assert stored[0].temp == 61.0
     assert stored[0].source_ref == "raw/provider=virtual_crossing/test.json.gz"
     quality = json.loads((run_dir / "model_quality.json").read_text(encoding="utf-8"))
+    assert quality["model_input_policy_version"] == MODEL_INPUT_POLICY_VERSION
     assert quality["target_quality"]["home_win"]["fold_skip_count"] == 0
+    assert (
+        quality["target_quality"]["home_win"]["model_input_policy_version"]
+        == MODEL_INPUT_POLICY_VERSION
+    )
     assert quality["target_quality"]["home_win"]["model_kind"] == "classification"
+    persisted_predictions = json.loads((run_dir / "predictions.json").read_text(encoding="utf-8"))
+    assert {row["model_input_policy_version"] for row in persisted_predictions} == {
+        MODEL_INPUT_POLICY_VERSION
+    }
+    assert {
+        (str(row["target"]), row["model_variant"]) for row in persisted_predictions
+    } == {(target, _PROD_VARIANTS[target]) for target in _WEEKLY_TARGETS}
     over_1h = quality["target_quality"]["over_1h"]
     assert over_1h["model_kind"] == "regression"
     assert over_1h["model_quality"] == "walk_forward_ridgecv_stub"

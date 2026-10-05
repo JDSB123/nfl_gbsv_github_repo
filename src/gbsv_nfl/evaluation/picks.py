@@ -30,7 +30,12 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
-from gbsv_nfl.models.feature_policy import unverified_pre_event_feature_columns
+from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
+from gbsv_nfl.models.feature_policy import (
+    MODEL_INPUT_POLICY_VERSION,
+    has_current_model_input_policy,
+    unverified_pre_event_feature_columns,
+)
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observations import ObservationStore
@@ -419,7 +424,11 @@ def _public_model_diagnostic(
     all_feature_columns = _string_values(prediction.get("model_feature_columns"))
     feature_columns = _public_model_feature_columns(all_feature_columns)
     unsafe_columns = unverified_pre_event_feature_columns(all_feature_columns)
-    return {
+    input_policy_version = prediction.get("model_input_policy_version")
+    target = prediction.get("target")
+    target_name = target if isinstance(target, str) else None
+    policy_block = _model_artifact_policy_block(prediction, target=target_name)
+    metadata = {
         "available": True,
         "kind": prediction.get("model_kind") or quality.get("model_kind"),
         "quality": prediction.get("model_quality") or quality.get("model_quality"),
@@ -428,10 +437,20 @@ def _public_model_diagnostic(
         ),
         "quality_metrics": _json_safe(metrics) if isinstance(metrics, dict) else {},
         "feature_family": prediction.get("model_feature_family"),
+        "input_policy_version": input_policy_version,
+        "input_policy_current": has_current_model_input_policy(input_policy_version),
+        "variant": prediction.get("model_variant"),
         "feature_count": _as_non_negative_int(prediction.get("model_feature_count")),
         "feature_columns": feature_columns,
         "withheld_feature_column_count": len(all_feature_columns) - len(feature_columns),
         "unverified_pre_event_feature_columns": list(unsafe_columns),
+    }
+    if policy_block is not None:
+        # The artifact remains auditable, but obsolete or unsafe model scores are not
+        # published as current evidence to an operator or dashboard.
+        return {**metadata, "available": False, **policy_block}
+    return {
+        **metadata,
         "p_raw": _as_float(prediction.get("p_raw")),
         "p_calibrated_at_artifact_line": _as_float(prediction.get("p_calibrated")),
         "artifact_line": _as_float(prediction.get("line_used")),
@@ -442,6 +461,40 @@ def _public_model_diagnostic(
         "clv": _as_float(prediction.get("clv")),
         "clv_unavailable_reason": prediction.get("clv_unavailable_reason"),
     }
+
+
+def _model_artifact_policy_block(
+    prediction: dict[str, Any],
+    *,
+    target: str | None,
+) -> dict[str, Any] | None:
+    """Return auditable fail-closed metadata when a prediction cannot be served."""
+    input_policy_version = prediction.get("model_input_policy_version")
+    if not has_current_model_input_policy(input_policy_version):
+        return {
+            "reason": "prediction artifact uses an unknown or obsolete pre-event input policy",
+            "artifact_model_input_policy_version": input_policy_version,
+            "required_model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        }
+    if target is None:
+        return {
+            "reason": "cell has no configured production model target",
+        }
+    expected_variant = PRODUCTION_VARIANTS.get(target)
+    artifact_variant = prediction.get("model_variant")
+    if artifact_variant != expected_variant:
+        return {
+            "reason": "prediction artifact variant does not match the active production policy",
+            "artifact_model_variant": artifact_variant,
+            "required_model_variant": expected_variant,
+        }
+    unsafe_columns = unverified_pre_event_feature_columns(prediction.get("model_feature_columns"))
+    if unsafe_columns:
+        return {
+            "reason": "prediction uses model features without verified pre-event availability",
+            "blocked_model_feature_columns": list(unsafe_columns),
+        }
+    return None
 
 
 def _public_quote_context(row: dict[str, Any]) -> dict[str, Any]:
@@ -690,14 +743,13 @@ def _build_pick_row(
         }
 
     model_quality = str(prediction.get("model_quality") or "")
-    unsafe_columns = unverified_pre_event_feature_columns(prediction.get("model_feature_columns"))
-    if unsafe_columns:
+    policy_block = _model_artifact_policy_block(prediction, target=config.target)
+    if policy_block is not None:
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": "prediction uses model features without verified pre-event availability",
             "model_quality": model_quality or None,
-            "blocked_model_feature_columns": list(unsafe_columns),
+            **policy_block,
         }
     if prediction.get("model_kind") == "regression":
         return _build_regression_pick_row(

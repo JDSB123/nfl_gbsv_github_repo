@@ -25,7 +25,8 @@ from gbsv_nfl.models.baseline import (
     walk_forward_regress_predict,
     walk_forward_train_predict,
 )
-from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_RIDGE, REGRESSION_LEARNERS
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
+from gbsv_nfl.models.learners import CURATED_RIDGE, REGRESSION_LEARNERS
 from gbsv_nfl.models.quality import (
     classification_quality_metrics,
     promote_classification_quality,
@@ -63,16 +64,12 @@ PRODUCTION_VARIANT = f"independent:{CURATED_RIDGE}"
 # persisted five-cell segment is jointly coherent. A full segment requires one invocation
 # supplying all five cells before it may carry that coherence claim.
 PRODUCTION_VARIANTS: dict[str, str] = {target: PRODUCTION_VARIANT for target in ALL_TARGETS}
-# 1H/1Q moneyline routes use the joint learner as a target-specific estimator. Full-game
-# team-total overrides from the 2026-10-04 bake-off were deliberately removed: persisting
-# only those two joint outputs alongside independent FG moneyline/spread/total broke the
-# segment's cross-market identities (ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION).
-PRODUCTION_VARIANTS.update(
-    {
-        "home_win_1h": f"joint:{CURATED_RIDGE}",
-        "home_win_1q": f"joint:{FULL_RIDGE}",
-    }
-)
+# The 2026-10-04 1H/1Q joint-moneyline selections predate
+# ``MODEL_INPUT_POLICY_VERSION``. They cannot validate a route after the point-in-time
+# remediation changed its eligible input set and segment-market anchor semantics. Hold
+# every target on the conservative curated path until a bake-off emitted under the current
+# policy records a replacement decision. This is intentionally a configuration rollback,
+# not evidence that the joint estimators are mathematically invalid.
 
 
 def predict_target_with_variant(
@@ -207,7 +204,12 @@ def run_bakeoff(
         _run_parallel(df, indep_tasks, joint_tasks, results, workers, total)
 
     verdicts = {target: _verdict(target, variants) for target, variants in results.items()}
-    return {"targets": results, "verdicts": verdicts, "production_variant": PRODUCTION_VARIANT}
+    return {
+        "targets": results,
+        "verdicts": verdicts,
+        "production_variant": PRODUCTION_VARIANT,
+        "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+    }
 
 
 # --- parallel execution plumbing -------------------------------------------------------

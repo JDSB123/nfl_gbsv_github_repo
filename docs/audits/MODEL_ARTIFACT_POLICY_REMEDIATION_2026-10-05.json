@@ -1,0 +1,57 @@
+{
+  "schema_version": "nfl-model-artifact-policy-remediation-v1",
+  "date_utc": "2026-10-05",
+  "scope": "NFL model artifact compatibility and point-in-time serving safety",
+  "status": "implemented_no_provider_calls_no_artifact_regeneration",
+  "legacy_artifact": {
+    "pipeline_dir": "data/pipeline/2026-10-05",
+    "prediction_count": 20685,
+    "feature_row_count": 1411,
+    "missing_model_input_policy_version": true,
+    "missing_row_level_model_variant": true,
+    "unsafe_home_win_1q_signature": true
+  },
+  "remediation": {
+    "model_input_policy_version": "pre_event_inputs_v1",
+    "prediction_row_fields": [
+      "model_input_policy_version",
+      "model_variant"
+    ],
+    "manifest_fields": [
+      "model_input_policy_version",
+      "production_variants"
+    ],
+    "serving_behavior": [
+      "block unknown or obsolete policy versions",
+      "block variants that do not match active production routing",
+      "block known unsafe pre-event input columns",
+      "redact numerical model estimates from incompatible diagnostics"
+    ],
+    "active_production_variant": "independent:curated_ridge",
+    "active_target_count": 15,
+    "withdrawn_pending_current_policy_bakeoff": [
+      "home_win_1h:joint:curated_ridge",
+      "home_win_1q:joint:full_ridge"
+    ]
+  },
+  "validation": {
+    "ruff": "passed",
+    "mypy": "passed; 124 source files",
+    "full_test_command": "uv run python -m pytest",
+    "full_test_result": "358 passed; coverage 84.72%",
+    "secret_scan": "passed; 0 findings",
+    "offline_replay_prediction_files": 15,
+    "offline_replay_unsafe_feature_files": 0
+  },
+  "not_performed": [
+    "paid provider capture",
+    "model retraining",
+    "pipeline artifact regeneration",
+    "production deployment"
+  ],
+  "next_required_evidence": [
+    "current-policy target-specific bakeoff before reactivating joint or full-feature variants",
+    "fresh audited pipeline artifact before exposing current compatible model estimates",
+    "existing CLV and market-relative promotion gates remain mandatory"
+  ]
+}
