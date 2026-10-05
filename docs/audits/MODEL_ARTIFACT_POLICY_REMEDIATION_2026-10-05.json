@@ -2,7 +2,7 @@
   "schema_version": "nfl-model-artifact-policy-remediation-v1",
   "date_utc": "2026-10-05",
   "scope": "NFL model artifact compatibility and point-in-time serving safety",
-  "status": "implemented_deployed_with_current_policy_artifact",
+  "status": "implemented_deployed_current_policy_bakeoff_hold",
   "legacy_artifact": {
     "pipeline_dir": "data/pipeline/2026-10-05",
     "prediction_count": 20685,
@@ -78,8 +78,16 @@
     "serving_status": "DEGRADED_RESEARCH_ONLY",
     "staking_policy": "PASS"
   },
+  "current_policy_bakeoff": {
+    "pipeline_dir": "data/pipeline/2026-10-05",
+    "model_input_policy_version": "pre_event_inputs_v1",
+    "target_count": 15,
+    "eligible_route_evaluation_count": 63,
+    "changed_target_count": 0,
+    "result": "all targets retain independent:curated_ridge; no joint or full-feature route reactivated"
+  },
   "next_required_evidence": [
-    "current-policy target-specific bakeoff before reactivating joint or full-feature variants",
+    "repeat target-specific bakeoff after any material input-policy, target-anchor, or learner change before reactivating joint or full-feature variants",
     "existing CLV and market-relative promotion gates remain mandatory"
   ]
 }

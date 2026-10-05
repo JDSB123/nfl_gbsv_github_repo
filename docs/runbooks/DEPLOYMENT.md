@@ -40,6 +40,14 @@ Read-only hosted surface:
 Pipeline file: `azure-pipelines.yml`
 
 1. Start pipeline on `main` or merge a PR to `main`.
+   - The pipeline uses `trigger.batch: true`: Azure DevOps may coalesce rapid
+     pushes and queue a `batchedCI` run for the newest commit after the active
+     run completes. Query runs by exact source SHA before treating a first empty
+     list response as a trigger failure.
+   - Do not immediately queue a manual duplicate after a push. It can contend
+     with the automatic deployment at the Kudu endpoint. Queue a manual run only
+     after an incident record establishes that no `batchedCI` run was created
+     for the exact source SHA.
 2. Confirm `Validate` stage passes.
 3. Approve `Deploy Non-Production` environment checks if prompted.
 4. Confirm deploy stage completes `azd provision --preview`, `azd provision`, and `azd deploy api`.

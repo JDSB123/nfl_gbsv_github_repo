@@ -33,8 +33,8 @@ model diagnostics.
   distributions, and artifact line values for incompatible rows.
 - The 1H/1Q joint-moneyline production overrides were withdrawn because their
   selection evidence predates the active policy and segment-anchor remediation.
-  All 15 targets now use `independent:curated_ridge` pending a new,
-  policy-versioned bake-off.
+  The current-policy bake-off evaluated all 15 targets and supplied no route
+  change; all 15 therefore retain `independent:curated_ridge`.
 
 ## Evidence
 
@@ -48,6 +48,8 @@ model diagnostics.
 | Artifact publication | 6 allowlisted blobs published: current pipeline JSON artifacts, `predictions/latest.json`, and the approved odds snapshot |
 | Azure DevOps deployment | Run 3268 succeeded for commit `59a8e09` |
 | Live diagnostics | 30 available model diagnostics, all reporting `pre_event_inputs_v1`; run id `pipeline-2026-10-05`; `DEGRADED_RESEARCH_ONLY`; hard `PASS` |
+| Current-policy target bake-off | 63 eligible route evaluations across all 15 targets; policy version `pre_event_inputs_v1`; zero recommended route changes |
+| Active model routing after bake-off | All 15 targets retain `independent:curated_ridge`; no joint or full-feature route was reactivated |
 | Full test suite | 358 passed; 84.72% coverage |
 | Ruff | passed |
 | mypy | passed; 124 source files |
@@ -76,9 +78,16 @@ uv run gbsv-nfl pipeline publish
 bash scripts/ado/verify_postdeploy.sh
 ```
 
+Current-policy route evaluation:
+
+```text
+uv run gbsv-nfl models bakeoff --pipeline-dir data/pipeline/2026-10-05 --max-workers 0
+```
+
 ## Remaining required evidence
 
-1. Run a current-policy, target-specific bake-off before reactivating any joint
-   or full-feature route.
+1. Repeat the target-specific bake-off after any material input-policy,
+  target-anchor, or learner change before reactivating a joint or full-feature
+  route.
 2. Retain `PASS` and the existing CLV/market-relative gates; no model has earned
    a change to staking policy.
