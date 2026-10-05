@@ -2,7 +2,7 @@
   "schema_version": "nfl-model-artifact-policy-remediation-v1",
   "date_utc": "2026-10-05",
   "scope": "NFL model artifact compatibility and point-in-time serving safety",
-  "status": "implemented_no_provider_calls_no_artifact_regeneration",
+  "status": "implemented_deployed_with_current_policy_artifact",
   "legacy_artifact": {
     "pipeline_dir": "data/pipeline/2026-10-05",
     "prediction_count": 20685,
@@ -43,15 +43,43 @@
     "offline_replay_prediction_files": 15,
     "offline_replay_unsafe_feature_files": 0
   },
-  "not_performed": [
-    "paid provider capture",
-    "model retraining",
-    "pipeline artifact regeneration",
-    "production deployment"
-  ],
+  "current_policy_artifact": {
+    "pipeline_dir": "data/pipeline/2026-10-05",
+    "prediction_count": 20653,
+    "model_input_policy_version": "pre_event_inputs_v1",
+    "rows_with_wrong_policy_version": 0,
+    "rows_with_wrong_variant": 0,
+    "rows_with_unverified_feature_columns": 0,
+    "ingestion_error_count": 0,
+    "source_gap_count": 0
+  },
+  "publication": {
+    "published_count": 6,
+    "blobs": [
+      "pipeline/2026-10-05/features.json",
+      "pipeline/2026-10-05/model_quality.json",
+      "pipeline/2026-10-05/pipeline_run.json",
+      "pipeline/2026-10-05/predictions.json",
+      "predictions/latest.json",
+      "silver/odds_observations.sqlite3"
+    ]
+  },
+  "deployment": {
+    "azure_devops_pipeline_id": 12,
+    "azure_devops_run_id": 3268,
+    "source_commit": "59a8e09c9b168d14aadba097c4ab3d35c5d9ae8f",
+    "result": "succeeded"
+  },
+  "live_verification": {
+    "run_id": "pipeline-2026-10-05",
+    "policy_diagnostic_count": 30,
+    "current_policy_diagnostic_count": 30,
+    "available_diagnostic_count": 30,
+    "serving_status": "DEGRADED_RESEARCH_ONLY",
+    "staking_policy": "PASS"
+  },
   "next_required_evidence": [
     "current-policy target-specific bakeoff before reactivating joint or full-feature variants",
-    "fresh audited pipeline artifact before exposing current compatible model estimates",
     "existing CLV and market-relative promotion gates remain mandatory"
   ]
 }

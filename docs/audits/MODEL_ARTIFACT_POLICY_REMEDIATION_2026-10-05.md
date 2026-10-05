@@ -5,8 +5,9 @@
 The serving path now fails closed for any prediction artifact that was produced
 under an unknown pre-event input policy or an obsolete model-variant route. The
 legacy 2026-10-05 artifact is retained for audit but cannot be used as current
-model evidence. This remediation made no provider request, did not retrain a
-model, and did not replace production data artifacts.
+model evidence. A fresh 2026-10-05 artifact was then generated under the active
+policy, published through the approved allowlist, and verified through the
+deployed public diagnostics route.
 
 ## Defect
 
@@ -42,6 +43,11 @@ model diagnostics.
 | Latest legacy pipeline artifact | 20,685 rows; no policy-version or row-level variant metadata |
 | Latest legacy `home_win_1q` signature | Contains the quarantined schedule-identity fields and missingness indicators |
 | Current offline replay | 15 prediction files; zero known unverified schedule-identity model inputs |
+| Fresh current-policy pipeline artifact | 20,653 rows; all rows use `pre_event_inputs_v1`, match the active target variant, and contain zero known unverified model inputs |
+| Fresh artifact provenance | 0 ingestion errors; 0 source gaps |
+| Artifact publication | 6 allowlisted blobs published: current pipeline JSON artifacts, `predictions/latest.json`, and the approved odds snapshot |
+| Azure DevOps deployment | Run 3268 succeeded for commit `59a8e09` |
+| Live diagnostics | 30 available model diagnostics, all reporting `pre_event_inputs_v1`; run id `pipeline-2026-10-05`; `DEGRADED_RESEARCH_ONLY`; hard `PASS` |
 | Full test suite | 358 passed; 84.72% coverage |
 | Ruff | passed |
 | mypy | passed; 124 source files |
@@ -62,25 +68,17 @@ uv run python -m pytest
 uv run python scripts/secret_scan.py
 ```
 
-Artifact-policy inspection:
+Fresh artifact generation, publication, and authenticated deployment verification:
 
 ```text
-/workspace/.venv/bin/python - <<'PY'
-import json
-from collections import Counter
-
-rows = json.loads(open('data/pipeline/2026-10-05/predictions.json').read())
-print(len(rows), Counter(row.get('model_input_policy_version') for row in rows))
-print(Counter(row.get('model_variant') for row in rows))
-PY
+uv run gbsv-nfl pipeline weekly-dry-run --season 2026
+uv run gbsv-nfl pipeline publish
+bash scripts/ado/verify_postdeploy.sh
 ```
 
 ## Remaining required evidence
 
 1. Run a current-policy, target-specific bake-off before reactivating any joint
    or full-feature route.
-2. Generate a fresh audited pipeline artifact before treating model estimates as
-   current dashboard evidence. This operation can invoke paid providers, so it
-   remains intentionally unperformed here.
-3. Retain `PASS` and the existing CLV/market-relative gates; no model has earned
+2. Retain `PASS` and the existing CLV/market-relative gates; no model has earned
    a change to staking policy.
