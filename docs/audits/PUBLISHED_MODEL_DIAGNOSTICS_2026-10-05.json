@@ -1,7 +1,7 @@
 {
   "audit_schema_version": "published-model-diagnostics-audit-v1",
   "audit_date_utc": "2026-10-05",
-  "status": "local_validated_not_pushed_or_deployed",
+  "status": "deployed_and_live_verified",
   "scope": "NFL stored research-card diagnostics",
   "contracts": {
     "producer_card_schema": "nfl-model-diagnostics-v1",
@@ -63,6 +63,44 @@
     "pre_event_unverified_column_count": 22
   },
   "dashboard_cache_revision": "38.27.0-desk",
+  "deployment": {
+    "producer": {
+      "commit": "9d2673d",
+      "pipeline_name": "nfl-gbsv-ci",
+      "pipeline_build_id": 3263,
+      "pipeline_build_number": "20261005.2",
+      "pipeline_result": "succeeded",
+      "environment": "nfl-gbsv-v126-dev",
+      "endpoint": "https://azfnw4mvyt43ca5us.azurewebsites.net/api/nfl/diagnostics"
+    },
+    "dashboard": {
+      "commit": "3566f81",
+      "pipeline_name": "gbsv-dashboardv2-deploy",
+      "pipeline_build_id": 3264,
+      "pipeline_build_number": "20261005.5",
+      "pipeline_result": "succeeded",
+      "container_app": "gbsv-orchestrator",
+      "container_app_revision": "gbsv-orchestrator--0000206",
+      "container_image": "gbsvregistry.azurecr.io/gbsv-orchestrator:3566f81d81eade6fbfc3c5055e0dcb58eb0746d6",
+      "frontend_cache_revision": "38.27.0-desk"
+    }
+  },
+  "live_contract_verification": {
+    "producer_diagnostics_http_status": 200,
+    "producer_response_schema": "nfl-diagnostics-response-v1",
+    "diagnostics_schema": "nfl-model-diagnostics-v1",
+    "producer_game_count": 2,
+    "producer_cell_counts": [15, 15],
+    "producer_game_filter_http_status": 200,
+    "producer_filtered_game_count": 1,
+    "producer_filtered_cell_counts": [15],
+    "dashboard_facade_http_status": 200,
+    "dashboard_facade_response_schema": "nfl-pick-card-v2",
+    "dashboard_facade_game_count": 2,
+    "dashboard_facade_cell_counts": [15, 15],
+    "staking_policy": "PASS",
+    "paid_capture_called": false
+  },
   "validation": {
     "producer_ruff": "pass",
     "producer_mypy": "pass",
@@ -76,12 +114,12 @@
     "dashboard_functions_format_check": "pass",
     "dashboard_functions_jest": {
       "status": "pass",
-      "suites": 30,
-      "tests": 339
+      "suites": 31,
+      "tests": 347
     },
     "dashboard_client_tests": {
       "status": "pass",
-      "tests": 43
+      "tests": 45
     },
     "dashboard_client_build": "pass_with_existing_bundle_budget_warnings",
     "dashboard_contract_validation": "pass",
@@ -90,9 +128,8 @@
   },
   "not_performed": [
     "paid odds capture or refresh",
-    "remote push",
     "pull request",
-    "deployment",
-    "cloud mutation"
+    "cloud deletion",
+    "shared-infrastructure mutation outside the authorized deployments"
   ]
 }

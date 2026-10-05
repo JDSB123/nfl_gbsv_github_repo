@@ -1,7 +1,7 @@
-# Published NFL Model Diagnostics — Local Integration Audit
+# Published NFL Model Diagnostics — Integration and Deployment Audit
 
 Date: 2026-10-05 UTC  
-Status: **PASS — local implementation validated; not pushed or deployed**
+Status: **PASS — deployed and live-verified through Azure DevOps**
 
 ## Problem addressed
 
@@ -70,17 +70,40 @@ See [machine-readable evidence](PUBLISHED_MODEL_DIAGNOSTICS_2026-10-05.json).
 | Producer secret scan | 0 findings |
 | Dashboard Functions lint | pass |
 | Dashboard Functions format check | pass |
-| Dashboard Functions tests | 30 suites / 339 tests passed |
-| Dashboard client tests | 43 tests passed |
+| Dashboard Functions tests | 31 suites / 347 tests passed |
+| Dashboard client tests | 45 tests passed |
 | Dashboard client build | pass; existing bundle-budget warnings remain |
 | Dashboard contract validation | pass |
 | Dashboard tooling validation | pass |
 | `git diff --check` | pass in both local repositories |
 
+## Azure DevOps deployment evidence
+
+| Surface | Source | Deployment evidence |
+| --- | --- | --- |
+| NFL producer | `9d2673d` | `nfl-gbsv-ci` build `3263` (`20261005.2`) succeeded; the reviewed `nfl-gbsv-v126-dev` deployment path completed. |
+| Dashboard façade and client | `3566f81` | `gbsv-dashboardv2-deploy` build `3264` (`20261005.5`) succeeded; Container App revision `gbsv-orchestrator--0000206` uses image tag `3566f81d81eade6fbfc3c5055e0dcb58eb0746d6`; Static Web Apps content deployed and Front Door cache purged. |
+
+## Live read-only verification
+
+- `GET /api/nfl/diagnostics` returned HTTP 200 with
+  `nfl-diagnostics-response-v1` and `nfl-model-diagnostics-v1`.
+- The current stored card exposed two games, with exactly 15 diagnostics cells
+  in each game. A `game_id`-filtered request returned one game with 15 cells.
+- `GET /api/nfl/fetch` through the dashboard façade returned HTTP 200 and
+  preserved the diagnostics structure for the same two games with 15 cells
+  each.
+- The live Front Door client served `weekly-desk.js?v=38.27.0-desk` and the
+  current content-hashed Weekly Lineup JavaScript and CSS assets.
+- Every live response retained `staking_policy: PASS`. No diagnostic evidence
+  was translated into a recommendation, stake, or paid provider request.
+
 ## Boundaries retained
 
 - NFL scope only.
-- No paid provider capture, remote push, Azure deployment, or cloud mutation.
+- No paid provider capture or refresh.
+- No cloud deletion, shared-infrastructure mutation, or deployment outside the
+  explicitly authorized NFL producer and dashboard surfaces.
 - No synthetic or stale quote substituted for a missing live quote.
 - No promotion of candidate/stub quality into an actionable bet.
 - No post-event outcomes, player identifiers, secrets, or filesystem paths in
