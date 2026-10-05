@@ -4,6 +4,8 @@ import pandas as pd  # type: ignore[import-untyped]
 import pytest
 
 from gbsv_nfl.models.baseline import (
+    MONEYLINE_MARKET_WEIGHT,
+    MONEYLINE_MODEL_WEIGHT,
     REGRESSION_CANDIDATE_QUALITY,
     REGRESSION_STUB_QUALITY,
     REGRESSION_TARGETS,
@@ -47,6 +49,8 @@ def _build_frame(
                         "spread_line": -3.0 if with_quotes else None,
                         "total_line": 45.5 if with_quotes else None,
                         "home_win": 1 if game_idx % 2 == 0 else 0,
+                        "home_win_1h": 1 if game_idx % 2 == 0 else 0,
+                        "home_win_1q": 1 if game_idx % 2 == 0 else 0,
                         "home_cover": 1 if game_idx % 2 == 0 else 0,
                         "over": over_value,
                         "rest_diff": 0,
@@ -62,6 +66,13 @@ def _build_frame(
                         "market_home_prob_novig": (
                             0.5 + game_idx / 100.0 if game_idx % 3 != 0 else None
                         ),
+                        "market_home_prob_novig_1h": (
+                            0.5 + game_idx / 100.0 if game_idx % 3 != 0 else None
+                        ),
+                        "market_home_prob_novig_1q": (
+                            0.5 + game_idx / 100.0 if game_idx % 3 != 0 else None
+                        ),
+                        "market_total": 45.5 if with_quotes else None,
                         "home_off_epa_roll_3": None if week == 1 else 0.1,
                         "away_off_epa_roll_3": None if week == 1 else -0.1,
                         "home_skill_out_prior": None if week == 1 else game_idx % 3,
@@ -82,7 +93,42 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
     assert len(predictions) == 90
-    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v5_pit"
+    assert (
+        predictions[0]["model_feature_family"]
+        == "context_market_injury_h2h_v6_segment_market_pit"
+    )
+
+
+def test_segment_moneyline_uses_only_its_matching_market_anchor() -> None:
+    df = _build_frame()
+    df["market_home_prob_novig"] = 0.99
+    df["market_home_prob_novig_1h"] = 0.25
+    df["market_ml_source_1h"] = "consensus_odds"
+
+    predictions = walk_forward_train_predict(df, "home_win_1h")
+
+    assert predictions
+    row = predictions[0]
+    assert row["market_anchor_column"] == "market_home_prob_novig_1h"
+    assert row["market_anchor_source"] == "consensus_odds"
+    assert row["market_home_prob_novig"] == pytest.approx(0.25)
+    assert row["p_calibrated"] == pytest.approx(
+        MONEYLINE_MODEL_WEIGHT * row["p_raw"] + MONEYLINE_MARKET_WEIGHT * 0.25
+    )
+
+
+def test_segment_moneyline_does_not_substitute_full_game_market_when_missing() -> None:
+    df = _build_frame()
+    df["market_home_prob_novig"] = 0.99
+    df["market_home_prob_novig_1q"] = None
+
+    predictions = walk_forward_train_predict(df, "home_win_1q")
+
+    assert predictions
+    row = predictions[0]
+    assert row["market_home_prob_novig"] is None
+    assert row["market_anchor_source"] is None
+    assert row["p_calibrated"] == pytest.approx(row["p_raw"])
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
@@ -147,7 +193,7 @@ def test_walk_forward_records_empty_dataset_skip() -> None:
 
 def test_walk_forward_spread_uses_home_handicap_convention() -> None:
     df = _build_frame()
-    df["home_spread_handicap"] = 3.0
+    df["market_spread_home_handicap"] = 3.0
     res = walk_forward_train_predict(df, "home_cover")
     assert res[0]["line_used"] == 3.0
     assert res[0]["close_line"] == 3.0
@@ -159,9 +205,10 @@ def test_walk_forward_spread_uses_home_handicap_convention() -> None:
 
 def test_walk_forward_spread_reports_missing_handicap_reason() -> None:
     df = _build_frame()
+    df["market_spread_home_handicap"] = None
     res = walk_forward_train_predict(df, "home_cover")
     assert res[0]["line_used"] is None
-    assert res[0]["clv_unavailable_reason"] == "missing home_spread_handicap"
+    assert res[0]["clv_unavailable_reason"] == "missing market_spread_home_handicap"
 
 
 def test_walk_forward_missing_clv() -> None:
@@ -296,6 +343,24 @@ def test_walk_forward_regress_prices_at_dataset_line_when_present() -> None:
         assert 0.0 < pred["p_calibrated"] < 1.0
         assert pred["p_push"] == 0.0  # half line: no push mass
         assert pred["side"] in {"over", "under"}
+
+
+def test_walk_forward_regress_preserves_direct_line_provenance() -> None:
+    df = _build_frame(with_segment_lines=True)
+    df["total_line_1h_source"] = "consensus_odds"
+    df["total_line_1h_bookmakers"] = [["draftkings"] for _ in range(len(df))]
+    df["total_line_1h_observation_ids"] = [["obs-over", "obs-under"] for _ in range(len(df))]
+    df["total_line_1h_provider_timestamp_utc"] = "2026-09-10T19:00:00+00:00"
+    df["total_line_1h_ingested_at_utc"] = "2026-09-10T19:01:00+00:00"
+
+    predictions = walk_forward_regress_predict(df, "over_1h")
+
+    assert predictions
+    row = predictions[0]
+    assert row["line_source"] == "consensus_odds"
+    assert row["line_bookmakers"] == ["draftkings"]
+    assert row["line_observation_ids"] == ["obs-over", "obs-under"]
+    assert row["line_provenance_complete"] is True
 
 
 def _regression_rows(n: int, *, mu_offset: float, sigma: float) -> list[dict[str, Any]]:

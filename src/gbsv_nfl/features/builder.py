@@ -170,11 +170,18 @@ def quote_open_close(
     }
 
 
-def _get_consensus_ml(
+def consensus_moneyline_probabilities(
     observations: Sequence[OddsObservation],
     home_team_id: str,
     away_team_id: str,
+    *,
+    segment: Segment = Segment.FULL_GAME,
 ) -> tuple[float | None, float | None]:
+    """Return two-sided no-vig consensus probabilities for one segment's moneyline.
+
+    Callers remain responsible for filtering observations to their point-in-time
+    availability window before calling this helper.
+    """
     home_team = resolve_team(home_team_id)
     away_team = resolve_team(away_team_id)
 
@@ -206,7 +213,7 @@ def _get_consensus_ml(
     home_prices = {}
     away_prices = {}
     for obs in observations:
-        if obs.segment == Segment.FULL_GAME and obs.market == Market.MONEYLINE:
+        if obs.segment is segment and obs.market is Market.MONEYLINE:
             side_alias = normalize_alias(side_team_token(obs.side))
             if side_alias in home_aliases:
                 home_prices[obs.bookmaker] = obs.decimal_price
@@ -282,7 +289,7 @@ def build_game_feature_row(
         and is_pre_event_available(o, as_of_utc=as_of, kickoff_utc=kickoff)
     ]
 
-    consensus_home_ml, consensus_away_ml = _get_consensus_ml(
+    consensus_home_ml, consensus_away_ml = consensus_moneyline_probabilities(
         valid_odds,
         record.game.home_team_id,
         record.game.away_team_id,

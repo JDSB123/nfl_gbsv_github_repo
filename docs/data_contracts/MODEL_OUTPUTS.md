@@ -24,7 +24,9 @@ Moneyline rows contain:
 - `p_raw`, `p_calibrated`, `side`;
 - `actual` (`null` for unplayed games; strict JSON never writes `NaN`);
 - `train_positive_rate`, `train_row_count`;
-- `market_home_prob_novig` and market-anchor provenance in the feature artifact;
+- `market_home_prob_novig`, `market_anchor_column`, and `market_anchor_source`;
+  the column must match the target (`market_home_prob_novig` for FG,
+  `market_home_prob_novig_1h` for 1H, and `market_home_prob_novig_1q` for 1Q);
 - `model_feature_family`, count, and exact columns;
 - `model_quality` and `model_quality_blockers`;
 - `clv=null` unless the strict same-book CLV evaluator has qualifying evidence.
@@ -32,6 +34,10 @@ Moneyline rows contain:
 Promotion requires sample depth, valid probabilities, acceptable log loss, positive skill over
 the fold's training-rate baseline, and—for moneyline targets—positive walk-forward skill over
 the no-vig market baseline. Failure yields `walk_forward_logistic_stub`.
+
+The moneyline blend uses the matching segment market probability only when it exists. If that
+direct anchor is absent, `p_calibrated` remains the model-only probability; it must not use a
+fabricated 0.5 value or a different segment's FG market price.
 
 ## Continuous outcome predictions
 
@@ -44,6 +50,9 @@ Spread, game-total, and team-total rows use leakage-safe walk-forward RidgeCV mo
 - `sigma` is training-residual uncertainty;
 - `ridge_alpha` is selected inside each training fold;
 - `line_used` is optional in artifacts and is never fabricated;
+- `line_source`, `line_bookmakers`, `line_observation_ids`,
+  `line_provider_timestamp_utc`, `line_ingested_at_utc`, and
+  `line_provenance_complete` describe the line used to price the row;
 - serving derives cover/over probabilities at the modal direct two-sided sportsbook line;
 - integer lines use continuity correction and expose `p_push`.
 
@@ -51,6 +60,10 @@ Promotion requires minimum rows, positive RMSE skill over the fold training mean
 one-sigma coverage, and a positive paired MSE improvement lower bound at 95% confidence.
 This establishes score-prediction quality, **not** a sportsbook market edge. Failure yields
 `walk_forward_ridge_stub`.
+
+`schedule_close` is an historical reference, not a direct sportsbook quote. It is retained as a
+separate line source with empty direct-quote provenance and cannot support a claim of observed
+same-book market edge.
 
 Team-total lines are always direct `away_team_total` or `home_team_total` quotes. They are never
 derived algebraically from spread and game total.
@@ -66,7 +79,8 @@ derived algebraically from spread and game total.
 - machine-readable `metrics`:
   - classification: model/constant/market log loss, skill, Brier, ECE;
   - regression: model/training-mean RMSE, skill, MAE, one-sigma coverage, paired MSE gain and its
-    95% lower bound.
+    95% lower bound, priced-line count, direct-provenance-complete line count, and
+    schedule-close line count.
 
 A green test run does not promote a model; the artifact metrics do.
 
@@ -79,6 +93,15 @@ would otherwise qualify.
 Rows whose `model_feature_columns` include a known schedule-derived QB, coach, or referee
 identity feature without verified publication timing are also blocked. Such source fields may
 remain in feature artifacts for audit but cannot enter a pre-event model.
+
+## Offline replay backtests
+
+`gbsv-nfl models offline-backtest` is a network-free evaluation path. It requires an explicit
+manifest mapping every requested season and source (`schedule`, `team_stats`, `injuries`, and
+`period_boxes`) to a content-addressed local raw payload. The loader verifies each decompressed
+SHA-256 before provider normalization and records those references plus local odds/weather-store
+hashes in `backtest_report.json`. Its artifacts are evaluation-only and cannot promote, stake, or
+deploy models.
 
 ## CLV
 

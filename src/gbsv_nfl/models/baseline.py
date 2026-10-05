@@ -14,8 +14,8 @@ from sklearn.linear_model import LogisticRegression  # type: ignore
 from gbsv_nfl.canonical.identities import canonical_optional_text_token
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import is_pre_event_available
-from gbsv_nfl.features.builder import build_game_feature_row
+from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
+from gbsv_nfl.features.builder import build_game_feature_row, consensus_moneyline_probabilities
 from gbsv_nfl.features.schedule_strength import (
     SEGMENT_SCORING_FEATURE_COLS,
     attach_context_diffs,
@@ -24,6 +24,7 @@ from gbsv_nfl.features.schedule_strength import (
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import attach_situation
+from gbsv_nfl.models.dataset_sources import DatasetFetchers
 from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
@@ -31,7 +32,7 @@ from gbsv_nfl.models.learners import (
     REGRESSION_LEARNERS,
     fit_regressor,
 )
-from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
+from gbsv_nfl.models.normal_outcome import MIN_SIGMA, cover_probability, over_probability
 from gbsv_nfl.pricing.odds import american_to_decimal, proportional_no_vig
 from gbsv_nfl.pricing.sides import classify_quote_side
 from gbsv_nfl.providers.nflverse import NflverseSchedules
@@ -51,6 +52,8 @@ RICH_OPTIONAL_FEATURE_COLS = (
     "market_spread_home_handicap",
     "market_total",
     "market_home_prob_novig",
+    "market_home_prob_novig_1h",
+    "market_home_prob_novig_1q",
     "consensus_home_ml",
     "consensus_away_ml",
     "consensus_spread",
@@ -95,8 +98,10 @@ RICH_OPTIONAL_FEATURE_COLS = (
     "cpoe_diff_5",
     "home_h2h_win_pct_prior",
     "home_h2h_games_prior",
-    # Split offense/defense EPA (pass vs rush) and turnover propensity, rolling over
-    # the prior 5 games only. Populated from the nflverse team-week stat set.
+    # Research-only candidates not selected by the current curated learners. The
+    # 2026-10-02 walk-forward experiment degraded every cell when these features were
+    # added, so they remain artifact-visible for future pre-registered bake-offs only.
+    # All values are rolling over strictly prior games.
     "home_off_pass_epa_roll_5",
     "away_off_pass_epa_roll_5",
     "home_off_rush_epa_roll_5",
@@ -112,10 +117,15 @@ RICH_OPTIONAL_FEATURE_COLS = (
     # Prior-game 1Q/1H scoring profile (points for/against), leakage-safe rolling mean.
     *SEGMENT_SCORING_FEATURE_COLS,
 )
-MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v5_pit"
+MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v6_segment_market_pit"
 
 MARKET_ANCHOR_SOURCE_CONSENSUS = "consensus_odds"
 MARKET_ANCHOR_SOURCE_SCHEDULE = "schedule_close"
+MONEYLINE_MODEL_WEIGHT = 0.20
+MONEYLINE_MARKET_WEIGHT = 0.80
+
+if not math.isclose(MONEYLINE_MODEL_WEIGHT + MONEYLINE_MARKET_WEIGHT, 1.0):
+    raise RuntimeError("moneyline blend weights must sum to one")
 
 
 def market_anchor_columns(
@@ -182,6 +192,34 @@ def market_anchor_columns(
         out["market_home_prob_novig"] = None
         out["market_ml_source"] = None
     return out
+
+
+def moneyline_market_anchor_column(target: str) -> str:
+    """Return the direct market anchor column for one moneyline target.
+
+    Full-game moneyline rows retain the historical ``market_home_prob_novig`` name.
+    Segment moneyline rows require their matching 1H/1Q market: a full-game price is a
+    useful context feature only when deliberately selected, never a substitute for the
+    segment's market baseline or post-model blend.
+    """
+    if target in {"home_win", "home_win_fg"}:
+        return "market_home_prob_novig"
+    if target == "home_win_1h":
+        return "market_home_prob_novig_1h"
+    if target == "home_win_1q":
+        return "market_home_prob_novig_1q"
+    raise ValueError(f"unknown moneyline target {target!r}")
+
+
+def moneyline_market_anchor_source_column(target: str) -> str:
+    """Return the source-provenance column paired with a moneyline anchor."""
+    if target in {"home_win", "home_win_fg"}:
+        return "market_ml_source"
+    if target == "home_win_1h":
+        return "market_ml_source_1h"
+    if target == "home_win_1q":
+        return "market_ml_source_1q"
+    raise ValueError(f"unknown moneyline target {target!r}")
 
 
 # Earliest season used to build the training dataset. Schedules, team stats, injuries and
@@ -289,6 +327,7 @@ def build_dataset(
     *,
     min_season: int = DEFAULT_TRAIN_MIN_SEASON,
     as_of_utc: datetime | None = None,
+    fetchers: DatasetFetchers | None = None,
 ) -> pd.DataFrame:
     if as_of_utc is not None and as_of_utc.utcoffset() is None:
         raise ValueError("dataset as_of_utc must be timezone-aware")
@@ -296,7 +335,6 @@ def build_dataset(
     raw_store = RawObjectStore(data_dir)
     observation_store = ObservationStore(data_dir)
 
-    nflverse = NflverseSchedules(raw_store)
     observations = observation_store.all()
     weather_observations = WeatherStore(data_dir).all()
 
@@ -306,9 +344,17 @@ def build_dataset(
     # To strictly avoid live calls, we will just use 2026 if possible,
     # but we need historical data. We'll use the raw_store if it has data.
 
-    stats_provider = NflverseTeamWeekStats(raw_store)
-    injuries_provider = NflverseInjuries(raw_store)
-    pbp_provider = NflversePlayByPlay(raw_store)
+    if fetchers is None:
+        schedule_provider = NflverseSchedules(raw_store)
+        stats_provider = NflverseTeamWeekStats(raw_store)
+        injuries_provider = NflverseInjuries(raw_store)
+        pbp_provider = NflversePlayByPlay(raw_store)
+        fetchers = DatasetFetchers(
+            schedule=schedule_provider.fetch,
+            team_stats=stats_provider.fetch,
+            injuries=injuries_provider.fetch,
+            period_boxes=pbp_provider.fetch,
+        )
     all_injuries: list[InjuryReportRow] = []
     schedule_history: list[Any] = []
     source_gaps: list[dict[str, Any]] = []
@@ -326,20 +372,20 @@ def build_dataset(
     start_season = min_season
     for season in range(start_season, max_season + 1):
         try:
-            ingestion = nflverse.fetch(season)
+            ingestion = fetchers.schedule(season)
             try:
-                team_stats = stats_provider.fetch(season)
+                team_stats = fetchers.team_stats(season)
             except Exception as error:
                 _record_gap(season, "nflverse_stats", error)
                 team_stats = ()
             try:
-                injuries = injuries_provider.fetch(season)
+                injuries = fetchers.injuries(season)
             except Exception as error:
                 _record_gap(season, "nflverse_injuries", error)
                 injuries = ()
             all_injuries.extend(injuries)
             try:
-                period_boxes = pbp_provider.fetch(season)
+                period_boxes = fetchers.period_boxes(season)
             except Exception as error:
                 _record_gap(season, "nflverse_pbp", error)
                 period_boxes = ()
@@ -384,6 +430,18 @@ def build_dataset(
                     segment=Segment.FIRST_QUARTER,
                     as_of_utc=feature_as_of,
                 )
+                consensus_home_ml_1h, consensus_away_ml_1h = _segment_moneyline_consensus(
+                    record,
+                    observations,
+                    segment=Segment.FIRST_HALF,
+                    as_of_utc=feature_as_of,
+                )
+                consensus_home_ml_1q, consensus_away_ml_1q = _segment_moneyline_consensus(
+                    record,
+                    observations,
+                    segment=Segment.FIRST_QUARTER,
+                    as_of_utc=feature_as_of,
+                )
 
                 period_box = _resolve_period_box(
                     record,
@@ -406,76 +464,33 @@ def build_dataset(
                     else None
                 )
 
-                spread_line_1h = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    market=Market.SPREAD,
-                    as_of_utc=feature_as_of,
-                )
-                total_line_1h = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    market=Market.TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                spread_line_1q = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    market=Market.SPREAD,
-                    as_of_utc=feature_as_of,
-                )
-                total_line_1q = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    market=Market.TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                away_team_total_line_fg = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FULL_GAME,
-                    market=Market.AWAY_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                home_team_total_line_fg = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FULL_GAME,
-                    market=Market.HOME_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                away_team_total_line_1h = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    market=Market.AWAY_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                home_team_total_line_1h = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    market=Market.HOME_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                away_team_total_line_1q = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    market=Market.AWAY_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
-                home_team_total_line_1q = _segment_close_line(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    market=Market.HOME_TEAM_TOTAL,
-                    as_of_utc=feature_as_of,
-                )
+                line_specs = {
+                    "market_spread_home_handicap": (Segment.FULL_GAME, Market.SPREAD),
+                    "market_total": (Segment.FULL_GAME, Market.TOTAL),
+                    "spread_line_1h": (Segment.FIRST_HALF, Market.SPREAD),
+                    "total_line_1h": (Segment.FIRST_HALF, Market.TOTAL),
+                    "spread_line_1q": (Segment.FIRST_QUARTER, Market.SPREAD),
+                    "total_line_1q": (Segment.FIRST_QUARTER, Market.TOTAL),
+                    "away_team_total_line_fg": (Segment.FULL_GAME, Market.AWAY_TEAM_TOTAL),
+                    "home_team_total_line_fg": (Segment.FULL_GAME, Market.HOME_TEAM_TOTAL),
+                    "away_team_total_line_1h": (Segment.FIRST_HALF, Market.AWAY_TEAM_TOTAL),
+                    "home_team_total_line_1h": (Segment.FIRST_HALF, Market.HOME_TEAM_TOTAL),
+                    "away_team_total_line_1q": (Segment.FIRST_QUARTER, Market.AWAY_TEAM_TOTAL),
+                    "home_team_total_line_1q": (Segment.FIRST_QUARTER, Market.HOME_TEAM_TOTAL),
+                }
+                line_selections = {
+                    column: _segment_close_line(
+                        record,
+                        observations,
+                        segment=segment,
+                        market=market,
+                        as_of_utc=feature_as_of,
+                    )
+                    for column, (segment, market) in line_specs.items()
+                }
+                line_values = {
+                    column: selection.line for column, selection in line_selections.items()
+                }
 
                 # Label formulation.
                 # nflverse `spread_line` is the expected HOME MARGIN (positive = home
@@ -493,14 +508,30 @@ def build_dataset(
                 over_fg = _binary_over(record.home_score, record.away_score, record.total_line)
 
                 home_win_1h = _binary_home_win(home_score_1h, away_score_1h)
-                home_cover_1h = _binary_cover(home_score_1h, away_score_1h, spread_line_1h)
-                over_1h = _binary_over(home_score_1h, away_score_1h, total_line_1h)
+                home_cover_1h = _binary_cover(
+                    home_score_1h,
+                    away_score_1h,
+                    line_values["spread_line_1h"],
+                )
+                over_1h = _binary_over(
+                    home_score_1h,
+                    away_score_1h,
+                    line_values["total_line_1h"],
+                )
 
                 home_win_1q = _binary_home_win(home_score_1q, away_score_1q)
-                home_cover_1q = _binary_cover(home_score_1q, away_score_1q, spread_line_1q)
-                over_1q = _binary_over(home_score_1q, away_score_1q, total_line_1q)
+                home_cover_1q = _binary_cover(
+                    home_score_1q,
+                    away_score_1q,
+                    line_values["spread_line_1q"],
+                )
+                over_1q = _binary_over(
+                    home_score_1q,
+                    away_score_1q,
+                    line_values["total_line_1q"],
+                )
 
-                row_dict = {
+                row_dict: dict[str, Any] = {
                     "game_id": record.game.game_id,
                     "season": record.game.season,
                     "week": record.game.week,
@@ -520,16 +551,7 @@ def build_dataset(
                     "spread_line_convention": "nflverse_home_margin",
                     "home_spread_handicap": home_spread_handicap,
                     "total_line": record.total_line,
-                    "spread_line_1h": spread_line_1h,
-                    "total_line_1h": total_line_1h,
-                    "spread_line_1q": spread_line_1q,
-                    "total_line_1q": total_line_1q,
-                    "away_team_total_line_fg": away_team_total_line_fg,
-                    "home_team_total_line_fg": home_team_total_line_fg,
-                    "away_team_total_line_1h": away_team_total_line_1h,
-                    "home_team_total_line_1h": home_team_total_line_1h,
-                    "away_team_total_line_1q": away_team_total_line_1q,
-                    "home_team_total_line_1q": home_team_total_line_1q,
+                    **line_values,
                     # Legacy FG labels retained for compatibility in tests and ad hoc calls.
                     "home_win": home_win_fg,
                     "home_cover": home_cover_fg,
@@ -576,8 +598,8 @@ def build_dataset(
                 )
                 row_dict.update(
                     market_anchor_columns(
-                        consensus_spread=features.consensus_spread,
-                        consensus_total=features.consensus_total,
+                        consensus_spread=line_values["market_spread_home_handicap"],
+                        consensus_total=line_values["market_total"],
                         consensus_home_ml=features.consensus_home_ml,
                         consensus_away_ml=features.consensus_away_ml,
                         schedule_spread_line=(
@@ -592,6 +614,33 @@ def build_dataset(
                         ),
                     )
                 )
+                row_dict.update(
+                    {
+                        "market_home_prob_novig_1h": consensus_home_ml_1h,
+                        "market_ml_source_1h": (
+                            MARKET_ANCHOR_SOURCE_CONSENSUS
+                            if consensus_home_ml_1h is not None and consensus_away_ml_1h is not None
+                            else None
+                        ),
+                        "market_home_prob_novig_1q": consensus_home_ml_1q,
+                        "market_ml_source_1q": (
+                            MARKET_ANCHOR_SOURCE_CONSENSUS
+                            if consensus_home_ml_1q is not None and consensus_away_ml_1q is not None
+                            else None
+                        ),
+                    }
+                )
+                for column, selection in line_selections.items():
+                    row_dict.update(
+                        _line_selection_columns(
+                            column,
+                            selection,
+                            # The unified FG total anchor already holds the authoritative
+                            # direct-or-schedule source. Avoid replacing a schedule-close
+                            # tag with None when no direct total quote exists.
+                            include_source=column != "market_total",
+                        )
+                    )
                 rows.append(row_dict)
         except Exception as e:
             _record_gap(season, "nflverse_schedule", e)
@@ -826,23 +875,82 @@ def _home_moneyline_open_close_decimal(
     return float(ordered[0][1]), float(ordered[-1][1])
 
 
+def _segment_moneyline_consensus(
+    record: Any,
+    observations: tuple[OddsObservation, ...],
+    *,
+    segment: Segment,
+    as_of_utc: datetime,
+) -> tuple[float | None, float | None]:
+    """Return direct, point-in-time-safe two-sided moneyline consensus for ``segment``."""
+    kickoff = record.game.scheduled_start_utc
+    available = tuple(
+        observation
+        for observation in observations
+        if observation.game_id == record.game.game_id
+        and is_pre_event_available(
+            observation,
+            as_of_utc=as_of_utc,
+            kickoff_utc=kickoff,
+        )
+    )
+    return consensus_moneyline_probabilities(
+        available,
+        record.game.home_team_id,
+        record.game.away_team_id,
+        segment=segment,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentLineSelection:
+    """A direct consensus line and immutable observations that produced it."""
+
+    line: float | None
+    source: str | None
+    bookmaker_keys: tuple[str, ...]
+    observation_ids: tuple[str, ...]
+    provider_timestamp_utc: str | None
+    ingested_at_utc: str | None
+
+
+def _line_selection_columns(
+    column: str,
+    selection: SegmentLineSelection,
+    *,
+    include_source: bool = True,
+) -> dict[str, object]:
+    """Serialize direct-line provenance beside its numeric model-frame column."""
+    result: dict[str, object] = {
+        f"{column}_bookmakers": list(selection.bookmaker_keys),
+        f"{column}_observation_ids": list(selection.observation_ids),
+        f"{column}_provider_timestamp_utc": selection.provider_timestamp_utc,
+        f"{column}_ingested_at_utc": selection.ingested_at_utc,
+    }
+    if include_source:
+        result[f"{column}_source"] = selection.source
+    return result
+
+
 def _segment_close_line(
     record: Any,
-    observations: tuple[Any, ...],
+    observations: tuple[OddsObservation, ...],
     *,
     segment: Segment,
     market: Market,
     as_of_utc: datetime,
-) -> float | None:
-    """Latest pre-kickoff line for a segment market.
+) -> SegmentLineSelection:
+    """Latest direct, pre-kickoff consensus line for a segment market.
 
     Spread lines are taken from HOME-side quotes only (home handicap, sportsbook sign),
     so home and away lines are never mixed. Totals use over/under quotes, which share
-    the same line.
+    the same line. The returned provenance describes the exact immutable observations
+    contributing to the median; it is intentionally absent when no qualifying quote
+    exists rather than filled from an untimestamped schedule field.
     """
     kickoff = record.game.scheduled_start_utc
-    latest_ts = None
-    latest_lines: list[float] = []
+    latest_ts: datetime | None = None
+    latest_observations: list[OddsObservation] = []
     for obs in observations:
         if obs.game_id != record.game.game_id:
             continue
@@ -868,16 +976,31 @@ def _segment_close_line(
         ts = obs.provider_timestamp_utc
         if latest_ts is None or ts > latest_ts:
             latest_ts = ts
-            latest_lines = [float(obs.line)]
+            latest_observations = [obs]
         elif ts == latest_ts:
-            latest_lines.append(float(obs.line))
-    if not latest_lines:
-        return None
+            latest_observations.append(obs)
+    if not latest_observations or latest_ts is None:
+        return SegmentLineSelection(None, None, (), (), None, None)
+    latest_lines = sorted(float(obs.line) for obs in latest_observations if obs.line is not None)
     latest_lines.sort()
     middle = len(latest_lines) // 2
     if len(latest_lines) % 2 == 1:
-        return latest_lines[middle]
-    return 0.5 * (latest_lines[middle - 1] + latest_lines[middle])
+        line = latest_lines[middle]
+    else:
+        line = 0.5 * (latest_lines[middle - 1] + latest_lines[middle])
+    ingested_at = max(observation.ingested_at_utc for observation in latest_observations)
+    return SegmentLineSelection(
+        line=line,
+        source=MARKET_ANCHOR_SOURCE_CONSENSUS,
+        bookmaker_keys=tuple(
+            sorted({observation.bookmaker for observation in latest_observations})
+        ),
+        observation_ids=tuple(
+            sorted(observation.observation_id for observation in latest_observations)
+        ),
+        provider_timestamp_utc=latest_ts.isoformat(),
+        ingested_at_utc=ingested_at.isoformat(),
+    )
 
 
 def _resolve_period_box(
@@ -927,8 +1050,9 @@ def walk_forward_train_predict(
 
     feature_cols = _available_feature_columns(df)
     if target.startswith("home_win"):
+        market_anchor_column = moneyline_market_anchor_column(target)
         allowed = {
-            "market_home_prob_novig",
+            market_anchor_column,
             "home_off_epa_roll_3",
             "away_off_epa_roll_3",
             "home_def_epa_roll_3",
@@ -1021,10 +1145,27 @@ def walk_forward_train_predict(
                 )
 
             for i, (_, row) in enumerate(test_df.iterrows()):
+                market_prob: float | None = None
+                market_anchor_source: str | None = None
                 if target.startswith("home_win"):
-                    v = row.get("market_home_prob_novig")
-                    market_prob = float(v) if pd.notna(v) else 0.5
-                    p_calib = 0.2 * p_calibrated[i] + 0.8 * market_prob
+                    market_anchor_column = moneyline_market_anchor_column(target)
+                    market_anchor_source_column = moneyline_market_anchor_source_column(target)
+                    v = row.get(market_anchor_column)
+                    if pd.notna(v):
+                        market_prob = float(v)
+                        source_value = row.get(market_anchor_source_column)
+                        market_anchor_source = (
+                            str(source_value) if isinstance(source_value, str) else None
+                        )
+                    # No full-game proxy or fabricated 50/50 market baseline is allowed
+                    # for a missing segment quote. Retain the model-only probability and
+                    # let the market-quality gate report the missing target-level baseline.
+                    p_calib = (
+                        MONEYLINE_MODEL_WEIGHT * p_calibrated[i]
+                        + MONEYLINE_MARKET_WEIGHT * market_prob
+                        if market_prob is not None
+                        else p_calibrated[i]
+                    )
                 else:
                     p_calib = p_calibrated[i]
 
@@ -1039,10 +1180,14 @@ def walk_forward_train_predict(
                     "train_positive_rate": float(y_train.mean()),
                     "train_row_count": len(train_df),
                     "market_home_prob_novig": (
-                        float(row["market_home_prob_novig"])
-                        if pd.notna(row.get("market_home_prob_novig"))
+                        market_prob if target.startswith("home_win") else None
+                    ),
+                    "market_anchor_column": (
+                        moneyline_market_anchor_column(target)
+                        if target.startswith("home_win")
                         else None
                     ),
+                    "market_anchor_source": market_anchor_source,
                     "model_feature_family": MODEL_FEATURE_FAMILY,
                     "model_feature_count": len(model_feature_cols),
                     "model_feature_columns": model_feature_cols,
@@ -1076,7 +1221,9 @@ def walk_forward_train_predict(
                     )
                 elif target.startswith("home_cover"):
                     close_column = (
-                        "home_spread_handicap" if period == "fg" else f"spread_line_{period}"
+                        "market_spread_home_handicap"
+                        if period == "fg"
+                        else f"spread_line_{period}"
                     )
                     close_line = (
                         float(row[close_column]) if pd.notna(row.get(close_column)) else None
@@ -1091,7 +1238,7 @@ def walk_forward_train_predict(
                         else "no pre-close quotes; schedule close only"
                     )
                 elif target.startswith("over"):
-                    close_column = "total_line" if period == "fg" else f"total_line_{period}"
+                    close_column = "market_total" if period == "fg" else f"total_line_{period}"
                     close_line = (
                         float(row[close_column]) if pd.notna(row.get(close_column)) else None
                     )
@@ -1141,9 +1288,9 @@ class RegressionTargetSpec:
 
 REGRESSION_TARGETS: dict[str, RegressionTargetSpec] = {
     "home_cover": RegressionTargetSpec(
-        "spread", "home_score", "away_score", "home_spread_handicap"
+        "spread", "home_score", "away_score", "market_spread_home_handicap"
     ),
-    "over": RegressionTargetSpec("total", "home_score", "away_score", "total_line"),
+    "over": RegressionTargetSpec("total", "home_score", "away_score", "market_total"),
     "away_team_total": RegressionTargetSpec(
         "away_team_total", "home_score", "away_score", "away_team_total_line_fg"
     ),
@@ -1220,6 +1367,48 @@ def _probability_at_line(kind: str, mu: float, sigma: float, line: float) -> tup
     else:
         outcome = over_probability(mu, sigma, line)
     return outcome.p_primary, outcome.p_push
+
+
+def _line_provenance_for_row(row: pd.Series, line_column: str) -> dict[str, object]:
+    """Return auditable provenance for the market line used to price one prediction.
+
+    Direct segment lines preserve their selected raw observations. Full-game schedule
+    fallbacks are explicitly marked as ``schedule_close`` and retain no invented book
+    or timestamp metadata.
+    """
+    source = row.get(f"{line_column}_source")
+    if not isinstance(source, str):
+        if line_column in {"home_spread_handicap", "market_spread_home_handicap"}:
+            source = row.get("market_spread_source")
+        elif line_column in {"total_line", "market_total"}:
+            source = row.get("market_total_source")
+    bookmakers = row.get(f"{line_column}_bookmakers")
+    observation_ids = row.get(f"{line_column}_observation_ids")
+    provider_timestamp = row.get(f"{line_column}_provider_timestamp_utc")
+    ingested_at = row.get(f"{line_column}_ingested_at_utc")
+    normalized_source = source if isinstance(source, str) else None
+    normalized_bookmakers = (
+        list(bookmakers) if isinstance(bookmakers, (list, tuple)) else []
+    )
+    normalized_observation_ids = (
+        list(observation_ids) if isinstance(observation_ids, (list, tuple)) else []
+    )
+    return {
+        "line_source": normalized_source,
+        "line_bookmakers": normalized_bookmakers,
+        "line_observation_ids": normalized_observation_ids,
+        "line_provider_timestamp_utc": (
+            provider_timestamp if isinstance(provider_timestamp, str) else None
+        ),
+        "line_ingested_at_utc": ingested_at if isinstance(ingested_at, str) else None,
+        "line_provenance_complete": bool(
+            normalized_source == MARKET_ANCHOR_SOURCE_CONSENSUS
+            and normalized_bookmakers
+            and normalized_observation_ids
+            and isinstance(provider_timestamp, str)
+            and isinstance(ingested_at, str)
+        ),
+    }
 
 
 def walk_forward_regress_predict(
@@ -1329,7 +1518,7 @@ def walk_forward_regress_predict(
         )
         sigma = fitted.sigma
         ridge_alpha = fitted.details.get("ridge_alpha")
-        if not math.isfinite(sigma) or sigma <= 0.0:
+        if not math.isfinite(sigma) or sigma <= MIN_SIGMA:
             skips.append(FoldSkip(fold_id, "degenerate residual variance"))
             continue
         train_mean = float(y_train.mean())
@@ -1369,6 +1558,7 @@ def walk_forward_regress_predict(
                     if line is None
                     else "no pre-close quotes; consensus close only"
                 ),
+                **_line_provenance_for_row(row, line_column),
             }
             if line is None:
                 pred["p_raw"] = None

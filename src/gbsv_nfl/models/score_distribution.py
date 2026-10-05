@@ -28,6 +28,8 @@ import pandas as pd  # type: ignore[import-untyped]
 from gbsv_nfl.models.baseline import (
     CORE_FEATURE_COLS,
     MIN_REGRESSION_TRAIN_ROWS,
+    MONEYLINE_MARKET_WEIGHT,
+    MONEYLINE_MODEL_WEIGHT,
     REGRESSION_FEATURE_COLS,
     REGRESSION_PROBABILITY_METHOD,
     REGRESSION_TARGETS,
@@ -35,14 +37,13 @@ from gbsv_nfl.models.baseline import (
     _available_feature_columns,
     _prepare_feature_frames,
     _probability_at_line,
+    moneyline_market_anchor_column,
+    moneyline_market_anchor_source_column,
 )
 from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_FEATURE_LEARNERS, fit_regressor
-from gbsv_nfl.models.normal_outcome import cover_probability
+from gbsv_nfl.models.normal_outcome import MIN_SIGMA, cover_probability
 
-JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v2_pit"
-# Production moneyline blends 0.2 model / 0.8 market; the joint model uses the same rule so
-# the two are comparable under the market-relative gate.
-MONEYLINE_MARKET_BLEND = 0.8
+JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v3_segment_market_pit"
 
 SEGMENT_SCORE_COLUMNS: dict[str, tuple[str, str]] = {
     "fg": ("home_score", "away_score"),
@@ -106,6 +107,11 @@ def walk_forward_joint_score_predict(
         feature_cols = _available_feature_columns(df)
     else:
         feature_cols = [c for c in REGRESSION_FEATURE_COLS if c in df]
+    moneyline_anchor = moneyline_market_anchor_column(targets["moneyline"])
+    if segment != "fg":
+        feature_cols = [column for column in feature_cols if column != "market_home_prob_novig"]
+    if moneyline_anchor in df.columns and moneyline_anchor not in feature_cols:
+        feature_cols.append(moneyline_anchor)
     line_cols = [c for c in _segment_line_columns(segment) if c in df.columns]
     for c in line_cols:
         if c not in feature_cols:
@@ -115,7 +121,7 @@ def walk_forward_joint_score_predict(
         for c in (
             "market_spread_home_handicap",
             "market_total",
-            "market_home_prob_novig",
+            moneyline_anchor,
             *line_cols,
         )
         if c in feature_cols
@@ -167,7 +173,7 @@ def walk_forward_joint_score_predict(
             learner, X_train, y_away, X_test, sample_weight=sample_weight, always_keep=anchor_cols
         )
         sigma_h, sigma_a = fit_home.sigma, fit_away.sigma
-        if not all(math.isfinite(v) and v > 0.0 for v in (sigma_h, sigma_a)):
+        if not all(math.isfinite(v) and v > MIN_SIGMA for v in (sigma_h, sigma_a)):
             skips.append(FoldSkip(fold_id, "degenerate residual variance"))
             continue
         # Residual correlation between the two fitted score models on the training rows
@@ -179,7 +185,7 @@ def walk_forward_joint_score_predict(
         cov = rho * sigma_h * sigma_a
         var_margin = sigma_h**2 + sigma_a**2 - 2.0 * cov
         var_total = sigma_h**2 + sigma_a**2 + 2.0 * cov
-        if var_margin <= 0.0 or var_total <= 0.0:
+        if var_margin <= MIN_SIGMA**2 or var_total <= MIN_SIGMA**2:
             skips.append(FoldSkip(fold_id, "degenerate joint covariance"))
             continue
         sigma_margin = math.sqrt(var_margin)
@@ -278,11 +284,13 @@ def walk_forward_joint_score_predict(
             # Moneyline from the same distribution: P(home margin > 0).
             ml_target = targets["moneyline"]
             p_model = cover_probability(mu_h - mu_a, sigma_margin, 0.0).p_primary
-            market_value = row.get("market_home_prob_novig")
-            market_prob = float(market_value) if pd.notna(market_value) else 0.5
+            market_value = row.get(moneyline_anchor)
+            market_prob = float(market_value) if pd.notna(market_value) else None
             p_blend = (
-                1.0 - MONEYLINE_MARKET_BLEND
-            ) * p_model + MONEYLINE_MARKET_BLEND * market_prob
+                MONEYLINE_MODEL_WEIGHT * p_model + MONEYLINE_MARKET_WEIGHT * market_prob
+                if market_prob is not None
+                else p_model
+            )
             ml_actual = row.get(ml_target)
             out[ml_target].append(
                 {
@@ -297,7 +305,16 @@ def walk_forward_joint_score_predict(
                     "train_positive_rate": train_home_win_rate,
                     "train_row_count": len(train_df),
                     "market_home_prob_novig": (
-                        float(market_value) if pd.notna(market_value) else None
+                        market_prob
+                    ),
+                    "market_anchor_column": moneyline_anchor,
+                    "market_anchor_source": (
+                        str(row.get(moneyline_market_anchor_source_column(targets["moneyline"])))
+                        if isinstance(
+                            row.get(moneyline_market_anchor_source_column(targets["moneyline"])),
+                            str,
+                        )
+                        else None
                     ),
                     "model_feature_family": JOINT_SCORE_MODEL_FAMILY,
                     "model_learner": learner,

@@ -121,6 +121,7 @@ def test_build_dataset(
     assert df.iloc[0]["over"] == 0
     assert df.iloc[0]["market_spread_source"] == "schedule_close"
     assert df.iloc[0]["market_total"] == 45.5
+    assert df.iloc[0]["market_total_source"] == "schedule_close"
     assert pd.isna(df.iloc[1]["market_spread_home_handicap"])
     assert df.iloc[1]["market_spread_source"] is None
     assert pd.isna(df.iloc[1]["market_total"])

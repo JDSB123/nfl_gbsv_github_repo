@@ -37,6 +37,18 @@ known by the feature row's explicit as-of timestamp and before kickoff.
 - `market_total` (float, optional): Unified total anchor with `market_total_source`.
 - `market_home_prob_novig` (float, optional): Two-sided no-vig home probability with
 	`market_ml_source`. Missing two-sided prices remain null.
+- `market_home_prob_novig_1h` / `market_home_prob_novig_1q` (float, optional): Direct,
+	two-sided no-vig home probabilities for the matching 1H or 1Q moneyline market.
+	They have matching `market_ml_source_1h` / `market_ml_source_1q` fields. They never
+	fall back to the FG moneyline anchor; absence remains null.
+- Direct line fields (`market_spread_home_handicap`, `market_total`,
+	`spread_line_1h`, `total_line_1h`, `spread_line_1q`, `total_line_1q`, and direct
+	team-total fields) carry companion provenance fields where an observed quote exists:
+	`<line>_bookmakers`, `<line>_observation_ids`, `<line>_provider_timestamp_utc`, and
+	`<line>_ingested_at_utc`. The matching source field is `consensus_odds` only when
+	these direct observations selected the line. A historical FG schedule fallback is
+	explicitly `schedule_close` and has no invented bookmaker, observation ID, or quote
+	timestamp.
 
 ### Team Performance (Rolling EPA)
 EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is opponent offensive EPA allowed in that game (not a guessed defensive model). Rolling windows use strictly earlier weeks in the same season. Null if the window is short. Never imputed as 0.
@@ -92,6 +104,8 @@ These columns are attached on the modeling dataset from completed nflverse score
 	`home_score_1h` / `away_score_1h` and `home_score_1q` / `away_score_1q` hold
 	period labels separately.
 - 1H/1Q cover and total grades use period quotes (`consensus_spread` / `consensus_total` for that segment). Schedule FG lines are not used.
+- 1H/1Q moneyline market baselines and post-model blends use only the matching direct
+	segment no-vig anchor. FG moneyline prices are never substituted.
 - Tied 1H/1Q moneylines, pushes, and landing-on-the-total stay unlabeled (`None`), never forced to 0/1.
 - Current-game PBP never enters pre-kickoff features. Period box scores are labels.
 - A period score requires an explicit PBP `quarter_end` marker. Last-play and full-game-score
@@ -106,3 +120,6 @@ These columns are attached on the modeling dataset from completed nflverse score
 4. **Missing Data**: Null weather, odds, EPA, or rolling-margin cells MUST remain null and NEVER be filled with 0.
 5. **EPA vs margin**: Score-margin rolls are a separate feature family. They must not be labeled as EPA.
 6. **Period vs full game**: Full-game scores MUST NOT fill missing 1Q/1H labels. 1H quotes MUST NOT mix with FG quotes in consensus.
+7. **Line provenance**: A direct line used for historical pricing MUST retain the exact
+	selected observation IDs, bookmakers, provider timestamp, and local ingestion timestamp.
+	A schedule close MUST remain visibly distinct from a direct quote.

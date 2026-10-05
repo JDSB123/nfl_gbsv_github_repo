@@ -9,7 +9,11 @@ from gbsv_nfl.domain.models import (
     ProviderEventMapping,
     WeatherObservation,
 )
-from gbsv_nfl.features.builder import build_game_feature_row, compute_rolling_epa
+from gbsv_nfl.features.builder import (
+    build_game_feature_row,
+    compute_rolling_epa,
+    consensus_moneyline_probabilities,
+)
 from gbsv_nfl.features.models import TeamGameStats
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow
@@ -286,6 +290,49 @@ def test_feature_row_computes_moneyline_consensus_from_team_name_sides() -> None
 
     assert row.consensus_home_ml is not None
     assert row.consensus_away_ml is not None
+
+
+def test_moneyline_consensus_does_not_cross_segments() -> None:
+    timestamp = datetime(2026, 9, 10, 19, 20, tzinfo=UTC)
+
+    def quote(segment: Segment, side: str, decimal_price: float) -> OddsObservation:
+        return OddsObservation(
+            observation_id=f"{segment.value}:{side}",
+            game_id="game-1",
+            provider="the_odds_api",
+            provider_event_id="test-1",
+            bookmaker="draftkings",
+            segment=segment,
+            market=Market.MONEYLINE,
+            side=side,
+            line=None,
+            american_price=None,
+            decimal_price=decimal_price,
+            implied_probability_raw=1 / decimal_price,
+            provider_timestamp_utc=timestamp,
+            ingested_at_utc=timestamp,
+            is_live=False,
+            raw_payload_ref="",
+        )
+
+    observations = (
+        quote(Segment.FULL_GAME, "Seattle Seahawks", 1.2),
+        quote(Segment.FULL_GAME, "New England Patriots", 6.0),
+        quote(Segment.FIRST_HALF, "Seattle Seahawks", 2.0),
+        quote(Segment.FIRST_HALF, "New England Patriots", 2.0),
+    )
+
+    full_game = consensus_moneyline_probabilities(observations, "SEA", "NE")
+    first_half = consensus_moneyline_probabilities(
+        observations,
+        "SEA",
+        "NE",
+        segment=Segment.FIRST_HALF,
+    )
+
+    assert full_game is not None
+    assert first_half == (0.5, 0.5)
+    assert full_game != first_half
 
 
 def test_feature_row_adds_prior_week_injury_features() -> None:

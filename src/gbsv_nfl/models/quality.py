@@ -137,7 +137,23 @@ def regression_quality_metrics(predictions: list[dict[str, Any]]) -> dict[str, A
         "coverage_1sigma": None,
         "mse_gain_mean": None,
         "mse_gain_lower_95": None,
+        "priced_market_rows": 0,
+        "direct_market_line_rows": 0,
+        "schedule_close_line_rows": 0,
     }
+    priced = [
+        row
+        for row in predictions
+        if isinstance(row.get("line_used"), (int, float))
+        and math.isfinite(float(row["line_used"]))
+    ]
+    metrics["priced_market_rows"] = len(priced)
+    metrics["direct_market_line_rows"] = sum(
+        bool(row.get("line_provenance_complete")) for row in priced
+    )
+    metrics["schedule_close_line_rows"] = sum(
+        row.get("line_source") == "schedule_close" for row in priced
+    )
     if not scored:
         return metrics
     model_errors = [float(row["outcome_actual"]) - float(row["mu"]) for row in scored]

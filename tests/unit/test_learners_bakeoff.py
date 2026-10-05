@@ -16,6 +16,7 @@ from gbsv_nfl.models.bakeoff import (
     run_bakeoff,
     write_bakeoff,
 )
+from gbsv_nfl.models.baseline import MONEYLINE_MARKET_WEIGHT, MONEYLINE_MODEL_WEIGHT
 from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
@@ -65,6 +66,8 @@ def _build_frame() -> pd.DataFrame:
                     "consensus_spread": -3.0,
                     "consensus_total": 45.0,
                     "market_home_prob_novig": 0.5 + i / 100.0 if i % 3 != 0 else None,
+                    "market_home_prob_novig_1h": 0.5 + i / 100.0 if i % 3 != 0 else None,
+                    "market_home_prob_novig_1q": 0.5 + i / 100.0 if i % 3 != 0 else None,
                     "home_off_epa_roll_3": None if week == 1 else 0.1,
                     "away_off_epa_roll_3": None if week == 1 else -0.1,
                     "home_skill_out_prior": None if week == 1 else i % 3,
@@ -119,7 +122,7 @@ def test_fit_regressor_rejects_unknown_learner() -> None:
 def test_walk_forward_regress_accepts_learners() -> None:
     from gbsv_nfl.models.baseline import walk_forward_regress_predict
 
-    df = _build_frame()
+    df = _noisy_frame()
     for learner in (LASSO_SELECT_RIDGE,):
         preds = walk_forward_regress_predict(df, "home_cover", learner=learner)
         assert preds
@@ -159,6 +162,23 @@ def test_joint_score_model_prices_all_cells_coherently() -> None:
     assert total["mu"] == pytest.approx(js["mu_home"] + js["mu_away"])
     ml = by_target["home_win"][0]
     assert 0.0 < ml["p_calibrated"] < 1.0
+
+
+def test_joint_segment_moneyline_uses_matching_market_anchor() -> None:
+    df = _noisy_frame()
+    df["market_home_prob_novig"] = 0.99
+    df["market_home_prob_novig_1q"] = 0.25
+    df["market_ml_source_1q"] = "consensus_odds"
+
+    by_target = walk_forward_joint_score_predict(df, "1q", learner=CURATED_RIDGE)
+
+    row = by_target["home_win_1q"][0]
+    assert row["market_anchor_column"] == "market_home_prob_novig_1q"
+    assert row["market_anchor_source"] == "consensus_odds"
+    assert row["market_home_prob_novig"] == pytest.approx(0.25)
+    assert row["p_calibrated"] == pytest.approx(
+        MONEYLINE_MODEL_WEIGHT * row["p_raw"] + MONEYLINE_MARKET_WEIGHT * 0.25
+    )
 
 
 def test_full_joint_model_excludes_unverified_schedule_identity_features() -> None:
