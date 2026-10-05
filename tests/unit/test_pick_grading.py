@@ -117,6 +117,27 @@ def test_moneyline_uses_stored_price_not_assumption() -> None:
     assert missing.grade is GradeResult.UNGRADED and missing.units is None
 
 
+def test_moneyline_prefers_current_consensus_reference_over_legacy_stored_price() -> None:
+    grade = grade_pick(
+        _lean(
+            market="moneyline",
+            side="home",
+            line_used=None,
+            line_convention=None,
+            selected_price=150,
+            selected_price_source="median_consensus_book_price_at_line_used",
+        ),
+        OUTCOME,
+        card_date="d",
+    )
+
+    assert grade.grade is GradeResult.WIN
+    assert grade.price_american == 150
+    assert grade.price_assumed is True
+    assert grade.price_source == "median_consensus_book_price_at_line_used"
+    assert grade.units == 1.5
+
+
 def test_consensus_price_reference_beats_default_assumption_without_claiming_execution() -> None:
     grade = grade_pick(
         _lean(
