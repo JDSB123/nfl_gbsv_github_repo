@@ -55,7 +55,7 @@ claim. The model remains `PASS` and `DEGRADED_RESEARCH_ONLY`.
 | Validation | Result |
 | --- | --- |
 | Focused grading and pick-card tests | 32 passed |
-| Full test suite | 359 passed; 84.75% coverage |
+| Full test suite | 360 passed; 84.75% coverage |
 | Ruff | passed |
 | mypy | passed; 124 source files |
 | Secret scan | passed; 0 findings |
