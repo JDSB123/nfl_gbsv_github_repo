@@ -49,7 +49,8 @@ Spread, game-total, and team-total rows use leakage-safe walk-forward RidgeCV mo
 
 Promotion requires minimum rows, positive RMSE skill over the fold training mean, plausible
 one-sigma coverage, and a positive paired MSE improvement lower bound at 95% confidence.
-Failure yields `walk_forward_ridge_stub`.
+This establishes score-prediction quality, **not** a sportsbook market edge. Failure yields
+`walk_forward_ridge_stub`.
 
 Team-total lines are always direct `away_team_total` or `home_team_total` quotes. They are never
 derived algebraically from spread and game total.
@@ -69,6 +70,16 @@ derived algebraically from spread and game total.
 
 A green test run does not promote a model; the artifact metrics do.
 
+`candidate_v2_ridgecv_market_anchor` (and later point-in-time family versions) must not
+be interpreted as market-relative validation. Until a pre-registered market-relative
+method exists, regression prediction rows retain their direct-quote diagnostics but
+cannot emit a research `LEAN`; serving returns `DATA_QUALITY_BLOCK` when their raw edge
+would otherwise qualify.
+
+Rows whose `model_feature_columns` include a known schedule-derived QB, coach, or referee
+identity feature without verified publication timing are also blocked. Such source fields may
+remain in feature artifacts for audit but cannot enter a pre-event model.
+
 ## CLV
 
 `same_book_two_sided_clv()` requires:
@@ -81,6 +92,17 @@ A green test run does not promote a model; the artifact metrics do.
 Signed CLV is `close_no_vig_probability - open_no_vig_probability` for the selected side.
 Changed lines are reported unavailable because no line-value equivalence is assumed. Cross-book
 averages and single-sided prices are not CLV.
+
+Both the provider timestamp and the local ingestion timestamp must be pre-kickoff. This keeps a
+late backfilled historical print from being treated as information available before the event.
+
+## Joint score models
+
+A single joint-score invocation is coherent across all five cells of its segment. A target that
+uses a `joint:*` learner by itself is a target-specific estimator, not a claim that the complete
+served segment is coherent. A segment may make that claim only when all five persisted cells are
+from the same compatible joint invocation; see
+[ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION.md](../decisions/ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION.md).
 
 ## Serving policy
 

@@ -30,6 +30,7 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
+from gbsv_nfl.models.feature_policy import unverified_pre_event_feature_columns
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observations import ObservationStore
@@ -363,6 +364,15 @@ def _build_pick_row(
         }
 
     model_quality = str(prediction.get("model_quality") or "")
+    unsafe_columns = unverified_pre_event_feature_columns(prediction.get("model_feature_columns"))
+    if unsafe_columns:
+        return {
+            **base,
+            "decision": "DATA_QUALITY_BLOCK",
+            "reason": "prediction uses model features without verified pre-event availability",
+            "model_quality": model_quality or None,
+            "blocked_model_feature_columns": list(unsafe_columns),
+        }
     if prediction.get("model_kind") == "regression":
         return _build_regression_pick_row(
             base,
@@ -564,6 +574,12 @@ def _score_row(
     if model_quality.endswith("_stub") or model_quality == "":
         decision = "DATA_QUALITY_BLOCK"
         reason = "model quality is not promotable"
+    elif prediction.get("model_kind") == "regression" and edge >= MIN_TRACKING_EDGE:
+        decision = "DATA_QUALITY_BLOCK"
+        reason = (
+            "regression model lacks market-relative validation; "
+            "research lean disabled"
+        )
     elif edge >= MIN_TRACKING_EDGE:
         decision = "LEAN"
         reason = "positive model-vs-market edge; staking policy remains PASS"

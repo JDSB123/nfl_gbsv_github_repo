@@ -99,10 +99,10 @@ def test_build_dataset(
         surface="Turf",
         home_score=None,
         away_score=None,
-        home_moneyline=None,
-        away_moneyline=None,
-        spread_line=None,
-        total_line=None,
+        home_moneyline=-120,
+        away_moneyline=100,
+        spread_line=4.5,
+        total_line=44.5,
         source_row_sha256="",
         raw_payload_ref="",
         source_quality_flags=(),
@@ -119,6 +119,13 @@ def test_build_dataset(
     assert df.iloc[0]["home_spread_handicap"] == -8.5
     assert df.iloc[0]["spread_line_convention"] == "nflverse_home_margin"
     assert df.iloc[0]["over"] == 0
+    assert df.iloc[0]["market_spread_source"] == "schedule_close"
+    assert df.iloc[0]["market_total"] == 45.5
+    assert pd.isna(df.iloc[1]["market_spread_home_handicap"])
+    assert df.iloc[1]["market_spread_source"] is None
+    assert pd.isna(df.iloc[1]["market_total"])
+    assert df.iloc[1]["market_ml_source"] is None
+    assert df.iloc[1]["feature_as_of_utc"] == kickoff.isoformat()
     assert df.attrs["source_gaps"] == []
     assert "away_travel_miles" in df.columns
     assert "home_qb_change_prior" in df.columns

@@ -1142,13 +1142,15 @@ def weekly_dry_run(
 
     # Join captured same-book two-sided prints to populate real per-prediction CLV,
     # replacing the modelling-stage ``clv=None`` placeholders where the silver store
-    # has comparable prints. Informational only: CLV is not a promotion gate input.
+    # has comparable prints. This enrichment itself is informational; the separately
+    # documented Option B gate is applied below after quality metrics are recomputed.
     _enrich_predictions_with_clv(settings, out_dir, preds)
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
-    # Recompute the informational CLV metrics from the real joined values so
-    # model_quality.json agrees with predictions.json. CLV is not a gate input.
+    # Recompute real CLV metrics from the joined values so model_quality.json agrees
+    # with predictions.json. The subsequent _apply_clv_gate call is the isolated,
+    # pre-registered Option B promotion path; this aggregation does not decide it.
     _apply_real_clv_metrics(preds, quality_by_target)
 
     # ADR_CLV_BENCHMARK_METHODOLOGY Option B (accepted 2026-10-04): additive forward-CLV

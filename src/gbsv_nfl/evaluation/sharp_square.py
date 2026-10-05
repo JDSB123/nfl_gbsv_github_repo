@@ -6,7 +6,7 @@ from datetime import datetime
 
 from gbsv_nfl.canonical.bookmakers import BookClass, book_class
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 
 SHARP_CLASSES = frozenset({BookClass.SHARP, BookClass.REDUCED_JUICE})
 SQUARE_CLASSES = frozenset({BookClass.SQUARE})
@@ -29,8 +29,11 @@ def cell_quotes(
         if observation.game_id == game_id
         and observation.segment is segment
         and observation.market is market
-        and observation.provider_timestamp_utc <= as_of
-        and observation.provider_timestamp_utc < kickoff
+        and is_pre_event_available(
+            observation,
+            as_of_utc=as_of,
+            kickoff_utc=kickoff,
+        )
     )
 
 

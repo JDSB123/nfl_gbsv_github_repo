@@ -14,6 +14,7 @@ from gbsv_nfl.domain.models import (
     OddsObservation,
     UtcDatetime,
     complete_market_states,
+    is_pre_event_available,
 )
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.policy import MODEL_VERSION, locked_family
@@ -83,8 +84,11 @@ def _two_print_count(
         and observation.segment is segment
         and observation.market is market
         and observation.bookmaker == bookmaker
-        and observation.provider_timestamp_utc <= as_of
-        and observation.provider_timestamp_utc < kickoff
+        and is_pre_event_available(
+            observation,
+            as_of_utc=as_of,
+            kickoff_utc=kickoff,
+        )
     }
     return len(stamps)
 

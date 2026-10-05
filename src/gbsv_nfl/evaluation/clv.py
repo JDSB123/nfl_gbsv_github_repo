@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 from gbsv_nfl.pricing.odds import proportional_no_vig
 from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
 
@@ -61,9 +61,13 @@ def same_book_two_sided_clv(
             continue
         if observation.segment is not segment or observation.market is not market:
             continue
-        if observation.bookmaker != bookmaker or observation.is_live:
+        if observation.bookmaker != bookmaker:
             continue
-        if observation.provider_timestamp_utc >= kickoff_utc:
+        if not is_pre_event_available(
+            observation,
+            as_of_utc=kickoff_utc,
+            kickoff_utc=kickoff_utc,
+        ):
             continue
         side = classify_quote_side(
             observation,

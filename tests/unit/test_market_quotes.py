@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -221,5 +221,22 @@ def test_consensus_excludes_live_future_stale_and_post_kickoff_quotes() -> None:
         _obs(market=Market.MONEYLINE, side="Denver Broncos", decimal_price=1.9, game_id="other"),
     ]
     result = _consensus(observations, market=Market.MONEYLINE, line=None)
+    assert isinstance(result, MarketQuoteUnavailable)
+    assert result.reason.startswith("no pre-kickoff non-live quotes")
+
+
+def test_consensus_excludes_quote_ingested_after_as_of() -> None:
+    late_ingestion = NOW + timedelta(minutes=1)
+    observations = [
+        _obs(market=Market.MONEYLINE, side="Seattle Seahawks", decimal_price=1.9).model_copy(
+            update={"ingested_at_utc": late_ingestion}
+        ),
+        _obs(market=Market.MONEYLINE, side="Denver Broncos", decimal_price=1.9).model_copy(
+            update={"ingested_at_utc": late_ingestion}
+        ),
+    ]
+
+    result = _consensus(observations, market=Market.MONEYLINE, line=None)
+
     assert isinstance(result, MarketQuoteUnavailable)
     assert result.reason.startswith("no pre-kickoff non-live quotes")

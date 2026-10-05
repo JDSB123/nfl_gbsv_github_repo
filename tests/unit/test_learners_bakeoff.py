@@ -16,6 +16,7 @@ from gbsv_nfl.models.bakeoff import (
     run_bakeoff,
     write_bakeoff,
 )
+from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
     FULL_RIDGE,
@@ -160,6 +161,21 @@ def test_joint_score_model_prices_all_cells_coherently() -> None:
     assert 0.0 < ml["p_calibrated"] < 1.0
 
 
+def test_full_joint_model_excludes_unverified_schedule_identity_features() -> None:
+    df = _noisy_frame()
+    for index, column in enumerate(UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS):
+        df[column] = index + (df.index % 3)
+
+    by_target = walk_forward_joint_score_predict(df, "1q", learner=FULL_RIDGE)
+
+    model_columns = {
+        column
+        for predictions in by_target.values()
+        for column in predictions[0]["model_feature_columns"]
+    }
+    assert not model_columns.intersection(UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS)
+
+
 def test_hit_rate_vs_line() -> None:
     rows: list[dict[str, Any]] = [
         {"side": "home", "line_used": -3.0, "outcome_actual": 7, "regression_kind": "spread"},
@@ -211,15 +227,13 @@ def test_load_feature_frame_missing(tmp_path: Path) -> None:
         load_feature_frame(tmp_path)
 
 
-def test_production_variants_cover_all_15_cells_with_adopted_overrides() -> None:
+def test_production_variants_cover_all_15_cells_without_partial_fg_joint_outputs() -> None:
     from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 
     assert set(PRODUCTION_VARIANTS) == set(ALL_TARGETS)
     adopted = {
         "home_win_1h": f"joint:{CURATED_RIDGE}",
         "home_win_1q": f"joint:{FULL_RIDGE}",
-        "away_team_total": f"joint:{CURATED_RIDGE}",
-        "home_team_total": f"joint:{CURATED_RIDGE}",
     }
     for cell, variant in adopted.items():
         assert PRODUCTION_VARIANTS[cell] == variant

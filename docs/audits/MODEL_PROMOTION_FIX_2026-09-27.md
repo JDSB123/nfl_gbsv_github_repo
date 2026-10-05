@@ -1,5 +1,11 @@
 # NFL Model Promotion Fix Audit — 2026-09-27
 
+> **Superseded for current-state claims (2026-10-05).** This historical note's statements that
+> all 15 targets were promoted and the system had full predictive operational status are not
+> supported by the later artifacts. See
+> [MODEL_AND_FEATURE_REVIEW_2026-10-05.md](MODEL_AND_FEATURE_REVIEW_2026-10-05.md) for the
+> corrected evidence, remaining stubs, and current PASS-only policy.
+
 ## Context
 The classification (moneyline) models (`home_win`, `home_win_1h`, `home_win_1q`) and the regression (first-quarter total) model (`over_1q`) were failing to earn promotion, leading to strict readiness checks failing in the pipeline.
 

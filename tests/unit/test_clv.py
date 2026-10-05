@@ -122,3 +122,33 @@ def test_clv_requires_two_complete_snapshots_and_valid_side() -> None:
             kickoff_utc=KICKOFF,
             selection_side="over",
         )
+
+
+def test_clv_rejects_snapshot_ingested_after_kickoff() -> None:
+    opening = KICKOFF - timedelta(hours=6)
+    closing = KICKOFF - timedelta(minutes=10)
+    observations = (
+        _quote(opening, "IND", 2.0),
+        _quote(opening, "BAL", 2.0),
+        _quote(closing, "IND", 1.8).model_copy(
+            update={"ingested_at_utc": KICKOFF + timedelta(minutes=1)}
+        ),
+        _quote(closing, "BAL", 2.2).model_copy(
+            update={"ingested_at_utc": KICKOFF + timedelta(minutes=1)}
+        ),
+    )
+
+    result = same_book_two_sided_clv(
+        observations,
+        game_id="g1",
+        segment=Segment.FULL_GAME,
+        market=Market.MONEYLINE,
+        bookmaker="book",
+        home_team_id="IND",
+        away_team_id="BAL",
+        kickoff_utc=KICKOFF,
+        selection_side="home",
+    )
+
+    assert result.available is False
+    assert "fewer than two complete" in str(result.reason)

@@ -11,6 +11,7 @@ from gbsv_nfl.domain.models import (
     MarketState,
     OddsObservation,
     complete_market_states,
+    is_pre_event_available,
 )
 
 
@@ -26,8 +27,11 @@ def build_game_cells(
         observation
         for observation in observations
         if observation.game_id == game.game_id
-        and observation.provider_timestamp_utc <= as_of
-        and observation.provider_timestamp_utc < game.scheduled_start_utc
+        and is_pre_event_available(
+            observation,
+            as_of_utc=as_of,
+            kickoff_utc=game.scheduled_start_utc,
+        )
     ]
     observed: dict[tuple[Segment, Market], MarketState] = {}
     for cell in EXPECTED_CELLS:

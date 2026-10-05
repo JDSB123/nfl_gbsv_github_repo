@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 from gbsv_nfl.pricing.odds import decimal_to_american, proportional_no_vig
 from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
 
@@ -89,10 +89,15 @@ def consensus_for_cell(
             continue
         if observation.segment is not segment or observation.market is not market:
             continue
-        if observation.is_live:
-            continue
         ts = observation.provider_timestamp_utc
-        if ts > as_of_utc or ts >= kickoff_utc or ts < window_start:
+        if (
+            not is_pre_event_available(
+                observation,
+                as_of_utc=as_of_utc,
+                kickoff_utc=kickoff_utc,
+            )
+            or ts < window_start
+        ):
             continue
         side = classify_quote_side(
             observation, home_team_id=home_team_id, away_team_id=away_team_id

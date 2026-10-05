@@ -2,7 +2,7 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from sklearn.linear_model import LogisticRegression  # type: ignore
 from gbsv_nfl.canonical.identities import canonical_optional_text_token
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import is_pre_event_available
 from gbsv_nfl.features.builder import build_game_feature_row
 from gbsv_nfl.features.schedule_strength import (
     SEGMENT_SCORING_FEATURE_COLS,
@@ -23,6 +24,7 @@ from gbsv_nfl.features.schedule_strength import (
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import attach_situation
+from gbsv_nfl.models.feature_policy import UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
     FULL_FEATURE_LEARNERS,
@@ -86,17 +88,6 @@ RICH_OPTIONAL_FEATURE_COLS = (
     "away_travel_miles",
     "home_travel_miles",
     "away_tz_shift_hours",
-    "home_qb_change_prior",
-    "away_qb_change_prior",
-    "home_qb_starts_prior",
-    "away_qb_starts_prior",
-    "home_coach_change_prior",
-    "away_coach_change_prior",
-    "home_coach_starts_prior",
-    "away_coach_starts_prior",
-    "ref_games_prior",
-    "ref_total_points_mean_prior",
-    "ref_home_margin_mean_prior",
     "home_margin_roll_5",
     "away_margin_roll_5",
     "margin_diff_5",
@@ -121,7 +112,7 @@ RICH_OPTIONAL_FEATURE_COLS = (
     # Prior-game 1Q/1H scoring profile (points for/against), leakage-safe rolling mean.
     *SEGMENT_SCORING_FEATURE_COLS,
 )
-MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v4_stats_segments"
+MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v5_pit"
 
 MARKET_ANCHOR_SOURCE_CONSENSUS = "consensus_odds"
 MARKET_ANCHOR_SOURCE_SCHEDULE = "schedule_close"
@@ -299,6 +290,9 @@ def build_dataset(
     min_season: int = DEFAULT_TRAIN_MIN_SEASON,
     as_of_utc: datetime | None = None,
 ) -> pd.DataFrame:
+    if as_of_utc is not None and as_of_utc.utcoffset() is None:
+        raise ValueError("dataset as_of_utc must be timezone-aware")
+    dataset_as_of = (as_of_utc or datetime.now(UTC)).astimezone(UTC)
     raw_store = RawObjectStore(data_dir)
     observation_store = ObservationStore(data_dir)
 
@@ -363,11 +357,7 @@ def build_dataset(
                 # The model will use the `schedule` lines instead if available for naive baseline
 
                 # To make it a robust baseline, we'll use rest diff and div game, and schedule odds.
-                feature_as_of = (
-                    record.game.scheduled_start_utc
-                    if as_of_utc is None
-                    else min(record.game.scheduled_start_utc, as_of_utc)
-                )
+                feature_as_of = min(record.game.scheduled_start_utc, dataset_as_of)
                 features = build_game_feature_row(
                     record,
                     observations,
@@ -515,6 +505,7 @@ def build_dataset(
                     "season": record.game.season,
                     "week": record.game.week,
                     "kickoff_utc": record.game.scheduled_start_utc.isoformat(),
+                    "feature_as_of_utc": feature_as_of.isoformat(),
                     "home_score": record.home_score,
                     "away_score": record.away_score,
                     "home_score_1h": home_score_1h,
@@ -577,16 +568,28 @@ def build_dataset(
 
                 for k, v in dataclasses.asdict(features).items():
                     row_dict[k] = v
+                # nflverse schedule odds are historical close anchors only. Upcoming
+                # schedule rows have no timestamped quote provenance, so their values do
+                # not enter a live prediction when direct observations are unavailable.
+                has_historical_result = (
+                    record.home_score is not None and record.away_score is not None
+                )
                 row_dict.update(
                     market_anchor_columns(
                         consensus_spread=features.consensus_spread,
                         consensus_total=features.consensus_total,
                         consensus_home_ml=features.consensus_home_ml,
                         consensus_away_ml=features.consensus_away_ml,
-                        schedule_spread_line=record.spread_line,
-                        schedule_total_line=record.total_line,
-                        schedule_home_moneyline=record.home_moneyline,
-                        schedule_away_moneyline=record.away_moneyline,
+                        schedule_spread_line=(
+                            record.spread_line if has_historical_result else None
+                        ),
+                        schedule_total_line=(record.total_line if has_historical_result else None),
+                        schedule_home_moneyline=(
+                            record.home_moneyline if has_historical_result else None
+                        ),
+                        schedule_away_moneyline=(
+                            record.away_moneyline if has_historical_result else None
+                        ),
                     )
                 )
                 rows.append(row_dict)
@@ -613,6 +616,13 @@ def _attach_contextual_enrichment(
 
 
 def _attach_referee_qb_coach_context(frame: pd.DataFrame) -> pd.DataFrame:
+    """Attach schedule-identity diagnostics without making them model eligible.
+
+    The source has no field-level publication timestamps for assigned QB, coach, or
+    referee values. Derived continuity/tendency columns are kept only for audit and
+    future timestamped-source research; ``UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS``
+    explicitly excludes them from every production learner.
+    """
     needed = {"season", "week", "game_id", "home_team_id", "away_team_id"}
     if frame.empty or not needed.issubset(set(frame.columns)):
         return frame
@@ -801,9 +811,7 @@ def _home_moneyline_open_close_decimal(
             continue
         if obs.segment is not segment or obs.market is not Market.MONEYLINE:
             continue
-        if obs.provider_timestamp_utc > as_of_utc or obs.provider_timestamp_utc >= kickoff:
-            continue
-        if obs.is_live:
+        if not is_pre_event_available(obs, as_of_utc=as_of_utc, kickoff_utc=kickoff):
             continue
         side_team = obs.side.split(":", maxsplit=1)[0].strip()
         side_alias = "".join(ch.lower() for ch in side_team if ch.isalnum())
@@ -840,13 +848,9 @@ def _segment_close_line(
             continue
         if obs.segment is not segment or obs.market is not market:
             continue
-        if (
-            obs.provider_timestamp_utc > as_of_utc
-            or obs.provider_timestamp_utc >= kickoff
-            or obs.line is None
+        if obs.line is None or not is_pre_event_available(
+            obs, as_of_utc=as_of_utc, kickoff_utc=kickoff
         ):
-            continue
-        if obs.is_live:
             continue
         side = classify_quote_side(
             obs,
@@ -1167,7 +1171,7 @@ REGRESSION_TARGETS: dict[str, RegressionTargetSpec] = {
         "home_team_total", "home_score_1q", "away_score_1q", "home_team_total_line_1q"
     ),
 }
-REGRESSION_MODEL_FAMILY = "ridgecv_market_anchor_v1"
+REGRESSION_MODEL_FAMILY = "ridgecv_market_anchor_v2_pit"
 REGRESSION_PROBABILITY_METHOD = "normal_residual_continuity"
 MIN_REGRESSION_TRAIN_ROWS = 30
 REGRESSION_ALPHA_GRID: tuple[float, ...] = tuple(10.0 ** (k / 5.0) for k in range(26))
@@ -1463,7 +1467,11 @@ def promote_regression_quality(
 
 
 def _available_feature_columns(df: pd.DataFrame) -> list[str]:
-    return [column for column in (*CORE_FEATURE_COLS, *RICH_OPTIONAL_FEATURE_COLS) if column in df]
+    columns = [
+        column for column in (*CORE_FEATURE_COLS, *RICH_OPTIONAL_FEATURE_COLS) if column in df
+    ]
+    unsafe = set(UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS)
+    return [column for column in columns if column not in unsafe]
 
 
 def _prepare_feature_frames(

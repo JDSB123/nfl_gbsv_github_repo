@@ -131,3 +131,51 @@ def test_features_use_only_pre_kickoff_odds_and_weather() -> None:
     assert row.consensus_spread == -2.5
     assert row.temp == 65.0
     assert row.wind == 5.0
+
+
+def test_features_reject_late_ingested_pre_kickoff_quote() -> None:
+    """A backfilled old provider timestamp cannot enter a replay before local receipt."""
+    kickoff = datetime(2026, 9, 28, 20, 20, tzinfo=UTC)
+    record = _record(kickoff)
+    observations = [
+        OddsObservation(
+            observation_id="available",
+            game_id="game-ptit",
+            provider="the_odds_api",
+            provider_event_id="event-ptit",
+            bookmaker="book",
+            segment=Segment.FULL_GAME,
+            market=Market.SPREAD,
+            side="Seattle Seahawks",
+            line=-2.5,
+            american_price=-110,
+            decimal_price=1.91,
+            implied_probability_raw=0.5235602094,
+            provider_timestamp_utc=kickoff - timedelta(minutes=30),
+            ingested_at_utc=kickoff - timedelta(minutes=29),
+            is_live=False,
+            raw_payload_ref="raw/available",
+        ),
+        OddsObservation(
+            observation_id="late-backfill",
+            game_id="game-ptit",
+            provider="the_odds_api",
+            provider_event_id="event-ptit",
+            bookmaker="book",
+            segment=Segment.FULL_GAME,
+            market=Market.SPREAD,
+            side="Seattle Seahawks",
+            line=-9.5,
+            american_price=-110,
+            decimal_price=1.91,
+            implied_probability_raw=0.5235602094,
+            provider_timestamp_utc=kickoff - timedelta(minutes=20),
+            ingested_at_utc=kickoff + timedelta(minutes=1),
+            is_live=False,
+            raw_payload_ref="raw/late-backfill",
+        ),
+    ]
+
+    row = build_game_feature_row(record, observations, [], [], as_of_utc=kickoff)
+
+    assert row.consensus_spread == -2.5

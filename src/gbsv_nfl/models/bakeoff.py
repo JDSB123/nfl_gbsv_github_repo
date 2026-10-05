@@ -59,15 +59,18 @@ PRODUCTION_VARIANT = f"independent:{CURATED_RIDGE}"
 
 # Per-cell production variant. Change an entry ONLY with a bakeoff.json verdict showing the
 # challenger passes the gate and strictly beats the previous variant (see ``_verdict``).
+# A joint learner selected for one cell is a target-specific learner, not a claim that the
+# persisted five-cell segment is jointly coherent. A full segment requires one invocation
+# supplying all five cells before it may carry that coherence claim.
 PRODUCTION_VARIANTS: dict[str, str] = {target: PRODUCTION_VARIANT for target in ALL_TARGETS}
-# Adopted from data/pipeline/2026-10-04/bakeoff.json: the joint score-distribution model
-# passed the promotion gate and strictly beat independent:curated_ridge on these cells.
+# 1H/1Q moneyline routes use the joint learner as a target-specific estimator. Full-game
+# team-total overrides from the 2026-10-04 bake-off were deliberately removed: persisting
+# only those two joint outputs alongside independent FG moneyline/spread/total broke the
+# segment's cross-market identities (ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION).
 PRODUCTION_VARIANTS.update(
     {
         "home_win_1h": f"joint:{CURATED_RIDGE}",
         "home_win_1q": f"joint:{FULL_RIDGE}",
-        "away_team_total": f"joint:{CURATED_RIDGE}",
-        "home_team_total": f"joint:{CURATED_RIDGE}",
     }
 )
 

@@ -4,7 +4,9 @@
 **Entity**: Game-Level Features
 
 ## Purpose
-Provides a point-in-time, leakage-safe feature matrix for modeling full-game NFL outcomes (moneyline, spread, total). Features are constructed exclusively using data that would have been known prior to kickoff.
+Provides a point-in-time, leakage-safe feature matrix for modeling NFL 1Q, 1H, and
+FG outcomes. Features are constructed exclusively using data that would have been
+known by the feature row's explicit as-of timestamp and before kickoff.
 
 ## Fields
 - `game_id` (string): Canonical game ID.
@@ -12,6 +14,7 @@ Provides a point-in-time, leakage-safe feature matrix for modeling full-game NFL
 - `week` (int): NFL week.
 - `home_team_id` (string): Canonical team ID for the home team.
 - `away_team_id` (string): Canonical team ID for the away team.
+- `feature_as_of_utc` (UTC timestamp): The latest information time allowed for the row.
 
 ### Schedule Features
 - `rest_home` (int): Days of rest for the home team.
@@ -28,14 +31,15 @@ Provides a point-in-time, leakage-safe feature matrix for modeling full-game NFL
 - `consensus_spread` (float, optional): Consensus home spread from the same book preference.
 - `consensus_total` (float, optional): Consensus total from the same book preference.
 - `market_spread_home_handicap` (float, optional): Unified market anchor in sportsbook
-	home-handicap convention. Timestamped consensus is preferred; a historical nflverse close is
-	used only when tagged `market_spread_source=schedule_close`.
+	home-handicap convention. Timestamped captured consensus is preferred. A historical
+	nflverse close is used only for a row with final scores and is tagged
+	`market_spread_source=schedule_close`; it is never a current quote for a scheduled row.
 - `market_total` (float, optional): Unified total anchor with `market_total_source`.
 - `market_home_prob_novig` (float, optional): Two-sided no-vig home probability with
 	`market_ml_source`. Missing two-sided prices remain null.
 
 ### Team Performance (Rolling EPA)
-EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is opponent offensive EPA allowed in that game (not a guessed defensive model). Rolling windows use strictly earlier `(season, week)` and may include the prior season. Null if the window is short. Never imputed as 0.
+EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is opponent offensive EPA allowed in that game (not a guessed defensive model). Rolling windows use strictly earlier weeks in the same season. Null if the window is short. Never imputed as 0.
 
 - `home_off_epa_roll_3` (float, optional): Home offense EPA over the prior 3 games.
 - `home_off_epa_roll_5` (float, optional): Home offense EPA/play over the prior 5 games.
@@ -62,9 +66,9 @@ EPA comes from nflverse team-week `passing_epa + rushing_epa`. `def_epa` is oppo
 	`home_key_player_out_ids_prior` / `away_key_player_out_ids_prior`, containing canonical UUIDs
 	only when nflverse supplies an explicit GSIS player ID. Same-week reports are excluded because
 	the feed has no publication timestamp.
-- Continuity: prior QB/coach change and starts, based on canonicalized source identities.
-- Referee: completed prior game count, prior mean total points, and prior mean home margin. The
-	current game result never enters its own referee features.
+- QB/coach/referee-derived continuity and tendency values may be present in the feature artifact
+	for diagnostic provenance, but are not pre-event model inputs. The current nflverse schedule
+	snapshot does not establish when those current-game identities became public.
 
 ### Venue, roof, and weather
 - `roof` is the per-game roof state from nflverse.
@@ -84,8 +88,9 @@ These columns are attached on the modeling dataset from completed nflverse score
 - `away_margin_roll_5` (float, optional): Away team's mean scoring margin over the prior 5 completed games, same rule.
 
 ## Period labels (1Q / 1H)
-- `home_score` / `away_score` on a 1H dataset are end-of-Q2 nflverse PBP scores, not schedule final scores.
-- `fg_home_score` / `fg_away_score` preserve the schedule finals for audit only.
+- The wide production frame uses `home_score` / `away_score` for final scores.
+	`home_score_1h` / `away_score_1h` and `home_score_1q` / `away_score_1q` hold
+	period labels separately.
 - 1H/1Q cover and total grades use period quotes (`consensus_spread` / `consensus_total` for that segment). Schedule FG lines are not used.
 - Tied 1H/1Q moneylines, pushes, and landing-on-the-total stay unlabeled (`None`), never forced to 0/1.
 - Current-game PBP never enters pre-kickoff features. Period box scores are labels.
@@ -95,7 +100,9 @@ These columns are attached on the modeling dataset from completed nflverse score
 ## Invariants (Anti-Leakage)
 1. **No Future Data**: A feature row for a game in week N MUST NOT use any PBP, stats, odds, or weather data from week N or later.
 2. **Rolling Stats Exclusion**: Rolling EPA for week 1 of a season MUST NOT include that week's game.
-3. **Odds Timing**: Market features MUST use only quotes observed before kickoff (`provider_timestamp_utc < scheduled_start_utc`).
+3. **Odds Timing**: Market features MUST use only non-live quotes for which both
+	`provider_timestamp_utc` and `ingested_at_utc` are at or before
+	`feature_as_of_utc`, and both are strictly before `scheduled_start_utc`.
 4. **Missing Data**: Null weather, odds, EPA, or rolling-margin cells MUST remain null and NEVER be filled with 0.
 5. **EPA vs margin**: Score-margin rolls are a separate feature family. They must not be labeled as EPA.
 6. **Period vs full game**: Full-game scores MUST NOT fill missing 1Q/1H labels. 1H quotes MUST NOT mix with FG quotes in consensus.

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.canonical.venues import RoofType, resolve_venue
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation, WeatherObservation
+from gbsv_nfl.domain.models import OddsObservation, WeatherObservation, is_pre_event_available
 from gbsv_nfl.features.models import GameFeatureRow, TeamGameStats
 from gbsv_nfl.pricing.odds import proportional_no_vig
 from gbsv_nfl.pricing.sides import classify_quote_side
@@ -273,13 +273,13 @@ def build_game_feature_row(
     if record.game.week is None:
         raise ValueError("week must be populated to build features")
 
-    # Strictly prior observations
+    # Quotes must have existed in both the provider feed and this local store at the
+    # feature as-of, rather than merely carrying an old provider timestamp.
     valid_odds = [
         o
         for o in observations
         if o.game_id == record.game.game_id
-        and o.provider_timestamp_utc <= as_of
-        and o.provider_timestamp_utc < kickoff
+        and is_pre_event_available(o, as_of_utc=as_of, kickoff_utc=kickoff)
     ]
 
     consensus_home_ml, consensus_away_ml = _get_consensus_ml(

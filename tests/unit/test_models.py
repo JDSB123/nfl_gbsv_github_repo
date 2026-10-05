@@ -13,6 +13,7 @@ from gbsv_nfl.models.baseline import (
     walk_forward_regress_predict,
     walk_forward_train_predict,
 )
+from gbsv_nfl.models.feature_policy import unverified_pre_event_feature_columns
 
 
 def _build_frame(
@@ -81,12 +82,18 @@ def test_walk_forward_never_includes_target_week_in_train() -> None:
     folds = {prediction["fold_id"] for prediction in predictions}
     assert "2025_W4" in folds
     assert len(predictions) == 90
-    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v4_stats_segments"
+    assert predictions[0]["model_feature_family"] == "context_market_injury_h2h_v5_pit"
 
 
 def test_unlabeled_future_games_not_in_y() -> None:
     # Placeholder for explicit label-availability assertions.
     assert True
+
+
+def test_unverified_schedule_identity_columns_are_quarantined() -> None:
+    assert unverified_pre_event_feature_columns(
+        ["rest_diff", "home_qb_starts_prior", "ref_games_prior_missing"]
+    ) == ("home_qb_starts_prior", "ref_games_prior_missing")
 
 
 def test_walk_forward_empty_handling() -> None:

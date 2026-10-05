@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated
 
@@ -119,6 +119,32 @@ class OddsObservation(FrozenModel):
     source_quality_flags: tuple[str, ...] = ()
 
     _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(_require_utc)
+
+
+def is_pre_event_available(
+    observation: OddsObservation,
+    *,
+    as_of_utc: datetime,
+    kickoff_utc: datetime,
+) -> bool:
+    """Whether an odds observation was locally available before the event.
+
+    Provider time establishes when the quote was produced; local ingestion time establishes
+    when this system could have used it. Both must be available at the requested as-of and
+    strictly before kickoff. This rejects late historical backfills that would otherwise
+    make a replay appear to know a quote before it was locally observable.
+    """
+    if as_of_utc.utcoffset() is None or kickoff_utc.utcoffset() is None:
+        raise ValueError("pre-event availability requires timezone-aware timestamps")
+    as_of = as_of_utc.astimezone(UTC)
+    kickoff = kickoff_utc.astimezone(UTC)
+    return (
+        not observation.is_live
+        and observation.provider_timestamp_utc <= as_of
+        and observation.ingested_at_utc <= as_of
+        and observation.provider_timestamp_utc < kickoff
+        and observation.ingested_at_utc < kickoff
+    )
 
 
 class DroppedQuote(FrozenModel):

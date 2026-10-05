@@ -191,6 +191,36 @@ def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_p
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_build_today_pick_card_blocks_unverified_model_features(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(
+        tmp_path,
+        [
+            _prediction(
+                "home_win",
+                0.53,
+                model_feature_columns=["home_qb_starts_prior", "ref_games_prior_missing"],
+            )
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    row = _cell(result.payload, "FG", "moneyline")
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert row["blocked_model_feature_columns"] == [
+        "home_qb_starts_prior",
+        "ref_games_prior_missing",
+    ]
+    assert result.payload["tracking_lean_count"] == 0
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_build_today_pick_card_rejects_unapproved_staking_override(
     mock_schedules: object, tmp_path: Path
 ) -> None:
@@ -567,7 +597,10 @@ def test_regression_prediction_is_priced_at_market_modal_line(
     result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
 
     spread = _cell(result.payload, "1H", "spread")
-    assert spread["decision"] == "LEAN"
+    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    assert spread["reason"] == (
+        "regression model lacks market-relative validation; research lean disabled"
+    )
     assert spread["side"] == "home"
     assert spread["line_used"] == -1.5  # modal two-sided line, not the -2.5 outlier
     assert spread["line_source"] == "market_modal_two_sided_line"
@@ -583,7 +616,11 @@ def test_regression_prediction_is_priced_at_market_modal_line(
     assert total["line_used"] == 24.5
     assert total["side"] == "under"
     assert total["p_model_over"] < 0.4
-    assert total["decision"] == "LEAN"
+    assert total["decision"] == "DATA_QUALITY_BLOCK"
+    assert total["reason"] == (
+        "regression model lacks market-relative validation; research lean disabled"
+    )
+    assert result.payload["tracking_lean_count"] == 0
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")

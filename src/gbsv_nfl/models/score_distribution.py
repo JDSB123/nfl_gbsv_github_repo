@@ -11,6 +11,8 @@ them. Every market cell of that segment is then priced from that single bivariat
 
 By construction the implied team totals sum to the implied game total and the spread,
 total and moneyline cannot disagree with each other — unlike independent per-cell fits.
+That guarantee applies only when all five persisted cells for a segment come from the same
+joint invocation; per-cell production routing must not claim segment-level coherence.
 Outputs use the same prediction-row schema as ``walk_forward_regress_predict`` /
 ``walk_forward_train_predict`` so the existing quality gates apply unchanged.
 """
@@ -37,7 +39,7 @@ from gbsv_nfl.models.baseline import (
 from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_FEATURE_LEARNERS, fit_regressor
 from gbsv_nfl.models.normal_outcome import cover_probability
 
-JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v1"
+JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v2_pit"
 # Production moneyline blends 0.2 model / 0.8 market; the joint model uses the same rule so
 # the two are comparable under the market-relative gate.
 MONEYLINE_MARKET_BLEND = 0.8

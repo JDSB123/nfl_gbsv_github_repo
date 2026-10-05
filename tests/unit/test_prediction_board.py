@@ -119,6 +119,27 @@ def test_prediction_cells_always_fifteen() -> None:
     assert fg_ml.p_model is None
 
 
+def test_prediction_board_rejects_late_ingested_quote() -> None:
+    late = _quote().model_copy(
+        update={"ingested_at_utc": datetime(2026, 9, 1, 12, tzinfo=UTC)}
+    )
+
+    cells = build_prediction_cells(
+        _game(),
+        (late,),
+        as_of_utc=datetime(2026, 8, 31, tzinfo=UTC),
+    )
+
+    fg_ml = next(
+        cell
+        for cell in cells
+        if cell.segment is Segment.FULL_GAME and cell.market is Market.MONEYLINE
+    )
+    assert fg_ml.availability.value == "UNAVAILABLE"
+    assert fg_ml.quote_timestamp_utc is None
+    assert fg_ml.sharp_square_status == "unavailable"
+
+
 def test_grade_uses_period_scores_not_fg_for_1h() -> None:
     cells = build_prediction_cells(_game(), (), as_of_utc=datetime(2026, 8, 31, tzinfo=UTC))
     grades = grade_board(cells, fg_home=28, fg_away=10, h1_home=7, h1_away=10)

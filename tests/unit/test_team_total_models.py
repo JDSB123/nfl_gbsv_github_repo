@@ -76,7 +76,7 @@ def test_team_total_walk_forward_emits_uncertainty_without_fabricated_line() -> 
     assert row["p_calibrated"] is None
     assert row["mu"] is not None
     assert row["sigma"] > 0
-    assert row["model_feature_family"] == "ridgecv_market_anchor_v1"
+    assert row["model_feature_family"] == "ridgecv_market_anchor_v2_pit"
 
 
 def test_team_total_pick_is_priced_at_direct_two_sided_quote() -> None:
@@ -141,7 +141,11 @@ def test_team_total_pick_is_priced_at_direct_two_sided_quote() -> None:
         unlock_staking=False,
     )
 
-    assert row["decision"] == "LEAN"
+    assert row["decision"] == "DATA_QUALITY_BLOCK"
+    assert (
+        row["reason"]
+        == "regression model lacks market-relative validation; research lean disabled"
+    )
     assert row["side"] == "over"
     assert row["line_used"] == 24.5
     assert row["market_probability_method"] == "consensus_no_vig"

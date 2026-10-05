@@ -219,6 +219,23 @@ def test_cells_ignore_post_kickoff_and_always_emit_15() -> None:
     assert spread.reason
 
 
+def test_cells_reject_late_ingested_pregame_quote() -> None:
+    kickoff = datetime(2026, 9, 10, 20, 20, tzinfo=UTC)
+    record = _record(kickoff)
+    late = _quote(
+        observation_id="late-backfill",
+        game_id="game-1",
+        market=Market.MONEYLINE,
+        side="Seattle Seahawks",
+        line=None,
+        timestamp=kickoff - timedelta(hours=1),
+    ).model_copy(update={"ingested_at_utc": kickoff + timedelta(minutes=1)})
+
+    cells = build_game_cells(record.game, [late], as_of_utc=kickoff + timedelta(hours=2))
+
+    assert all(cell.availability.value == "UNAVAILABLE" for cell in cells)
+
+
 def test_prior_margin_excludes_current_and_future_weeks() -> None:
     frame = pd.DataFrame(
         [
