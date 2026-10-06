@@ -180,7 +180,7 @@ def ingest_odds_snapshot(
         typer.Option(min=0, help="Maximum event-level detail calls for segmented markets."),
     ] = 5,
 ) -> None:
-    """Capture one next upcoming, directly quoted Odds API event snapshot."""
+    """Capture directly quoted Odds API snapshots for upcoming matched events."""
     settings = get_settings()
     if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
         typer.echo("UNAVAILABLE: THE_ODDS_API_KEY is not configured", err=True)

@@ -54,7 +54,7 @@ Keys must be supplied through ignored `.env` or process environment, never chat 
 ## Prediction factory (2026-08-31, hosted 2026-09-08)
 
 - Versioned 15-cell board: `uv run gbsv-nfl pipeline board --season 2026 --capture-limit 0`
-- Book × cell coverage matrix: `uv run gbsv-nfl reports coverage-matrix`
+- Book × cell coverage matrix: `uv run gbsv-nfl reports coverage --date <UTC-YYYY-MM-DD>`
 - Grading: `uv run gbsv-nfl pipeline grade --board <board.json> --fg-home N --fg-away N`
 - Hosted `/api/predictions` returns latest board metadata or explicit UNAVAILABLE
 - **The only production paid capture is `/fetch/nfl`.** Health, scope, predictions, and picks routes never capture.
