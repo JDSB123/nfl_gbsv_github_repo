@@ -23,8 +23,11 @@ Updated: 2026-10-03 UTC
   FG snapshots backfilled (6286 inserted observations). Featured historical markets
   are only `h2h` / `spreads` / `totals`.
 - Point-in-time leakage tests: post-kickoff quotes and weather never enter features.
-- FG walk-forward logistic unstubbed to `walk_forward_logistic_fg_baseline` when
-  ≥40 quote-complete rows exist (2025 n=108). CLV stays null without two genuine
+- FG walk-forward logistic runs `walk_forward_logistic_fg_baseline` when
+  ≥40 quote-complete rows exist (2025 n=108). It is **not promoted**: the 2026-10-05
+  backtest shows FG `home_win` log loss 0.60978 vs market 0.60726 (market skill
+  −0.00416), so it does not beat the no-vig market baseline and stays `PASS`. CLV
+  stays null without two genuine
   pre-kickoff quotes.
 - Context vs combined vs market-implied families: prior-5-game scoring margin
   (not EPA), rest/div/short_week, and no-vig consensus ML as an unfitted

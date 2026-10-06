@@ -30,8 +30,11 @@ The classification (moneyline) models (`home_win`, `home_win_1h`, `home_win_1q`)
 - **Ruff:** `All checks passed!`
 - **Secret Scan:** `secret_scan_findings=0`
 - **Tests Coverage:** `>= 80% (Actual: ~84.2%)`
-- **Dry-run Pipeline Checks:** The CLI now correctly promotes all 15 required targets without errors.
 
-## Conclusion
-**Production staking: PASS.**
-The system is now restored to full predictive operational status.
+## Conclusion (historical; corrected 2026-10-06)
+At the time this note claimed "full predictive operational status" and that all 15
+targets were promoted. **That claim was wrong and is retracted.** Later
+point-in-time remediation and the 2026-10-05/2026-10-06 immutable-replay bake-offs
+show no target beats its no-vig market baseline. Current, authoritative state: all
+15 cells run `independent:curated_ridge` and **staking remains `PASS`** (no betting
+edge). See [MODEL_AND_FEATURE_REVIEW_2026-10-05.md](MODEL_AND_FEATURE_REVIEW_2026-10-05.md).

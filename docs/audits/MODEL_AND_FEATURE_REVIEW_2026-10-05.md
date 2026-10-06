@@ -27,11 +27,16 @@ only; it does not promote any target.
 
 ## Model inventory
 
+> Routing corrected 2026-10-06 to match current production (`bakeoff.PRODUCTION_VARIANTS`).
+> The 1H/1Q joint-moneyline routes shown in the original draft were withdrawn by
+> `MODEL_ARTIFACT_POLICY_REMEDIATION_2026-10-05` and the 2026-10-06 immutable-replay
+> bake-off; **all 15 cells run `independent:curated_ridge`**.
+
 | Segment | Moneyline | Spread | Total | Away team total | Home team total |
 | --- | --- | --- | --- | --- | --- |
-| FG | Independent logistic | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
-| 1H | Joint learner, target-specific only | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
-| 1Q | Joint full-Ridge learner, target-specific only | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
+| FG | Independent curated Ridge (logistic stub) | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
+| 1H | Independent curated Ridge (logistic stub) | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
+| 1Q | Independent curated Ridge (logistic stub) | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge | Independent curated Ridge |
 
 The bivariate score model is mathematically coherent inside a single invocation:
 $\mu_{home}+\mu_{away}=\mu_{total}$ and
