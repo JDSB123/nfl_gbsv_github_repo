@@ -166,6 +166,39 @@ served segment is coherent. A segment may make that claim only when all five per
 from the same compatible joint invocation; see
 [ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION.md](../decisions/ADR_SEGMENT_LEVEL_JOINT_MODEL_ADOPTION.md).
 
+### Dashboard score projection contract
+
+`nfl-model-diagnostics-v1` includes `games[].score_projection`. It is deliberately separate from
+the 15-cell market board and is not a staking, `LEAN`, or market-price payload.
+
+- `score_projection.available` and `score_projection.coherent` are true only when **every** 1Q,
+  1H, and FG segment passes the segment contract below.
+- `score_projection.segments[]` always includes 1Q, 1H, and FG. A segment is available only
+  when all five of its active target rows:
+  1. match the current input policy and active production route;
+  2. use the same `joint:<learner>` route and score-model feature family;
+  3. carry equal, finite `joint_score` metadata (`mu_home`, `mu_away`, `sigma_home`,
+     `sigma_away`, `rho`);
+  4. have a candidate-quality result with no target-level quality blockers.
+- A valid segment publishes `home_expected_points`, `away_expected_points`,
+  `total_expected_points`, `margin_expected_points`, `model_route`, feature family, and
+  target-level quality metadata.
+- An unavailable segment publishes a machine-readable `source_status`, the fixed reason
+  “No validated coherent score projection is available from the active target models.”, and
+  `null` for every numeric score. Independent spread, total, team-total, and moneyline means
+  must never be reconciled, rounded, or displayed as a score forecast.
+
+The active current-policy routes are independent curated estimators, so the current production
+surface correctly reports score projections as unavailable. Evaluation-only joint or PBP values
+cannot change this state.
+
+### PBP efficiency challenger status
+
+`pbp_augmented_ridge` is a narrowly registered challenger. It adds the prior-five completed-game
+PBP red-zone and third/fourth-down conversion rates to candidate paths only. It is not an active
+route unless a current-policy target-level bake-off records a gate-passing strict improvement.
+See [GAME_FEATURES.md](GAME_FEATURES.md) for rate definitions and timing rules.
+
 ## Serving policy
 
 - `staking_policy` is always `PASS` in this repository state.

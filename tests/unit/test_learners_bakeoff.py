@@ -22,10 +22,12 @@ from gbsv_nfl.models.feature_policy import (
     UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS,
 )
 from gbsv_nfl.models.learners import (
+    CORE_CONTEXT_RIDGE,
     CURATED_RIDGE,
     FULL_RIDGE,
     GBM_FULL,
     LASSO_SELECT_RIDGE,
+    PBP_AUGMENTED_RIDGE,
     REGRESSION_LEARNERS,
     fit_regressor,
 )
@@ -246,6 +248,32 @@ def test_run_bakeoff_end_to_end(tmp_path: Path) -> None:
     assert len(ALL_TARGETS) == 15
 
 
+def test_bakeoff_routes_pbp_challenger_for_regression_and_moneyline() -> None:
+    df = _noisy_frame()
+    for column, value in {
+        "home_red_zone_td_rate_roll_5": 0.5,
+        "away_red_zone_td_rate_roll_5": 0.4,
+        "home_third_down_conv_rate_roll_5": 0.45,
+        "away_third_down_conv_rate_roll_5": 0.35,
+        "home_fourth_down_conv_rate_roll_5": 0.5,
+        "away_fourth_down_conv_rate_roll_5": 0.25,
+    }.items():
+        df[column] = value + (df.index % 3) / 100
+
+    payload = run_bakeoff(
+        df,
+        learners=(CURATED_RIDGE, CORE_CONTEXT_RIDGE, PBP_AUGMENTED_RIDGE),
+        include_joint=False,
+        targets=("home_cover", "home_win"),
+        max_workers=1,
+    )
+
+    assert f"independent:{PBP_AUGMENTED_RIDGE}" in payload["targets"]["home_cover"]
+    assert f"independent:{PBP_AUGMENTED_RIDGE}" in payload["targets"]["home_win"]
+    assert f"independent:{CORE_CONTEXT_RIDGE}" not in payload["targets"]["home_cover"]
+    assert f"independent:{CORE_CONTEXT_RIDGE}" in payload["targets"]["home_win"]
+
+
 def test_load_feature_frame_missing(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_feature_frame(tmp_path)
@@ -270,6 +298,20 @@ def test_predict_target_with_variant_routes_families() -> None:
     assert joint and joint[0]["model_feature_family"] == JOINT_SCORE_MODEL_FAMILY
     ml = predict_target_with_variant(df, "home_win", fold_skips=[])
     assert ml
+    pbp = predict_target_with_variant(
+        df,
+        "home_win",
+        fold_skips=[],
+        variants={"home_win": f"independent:{PBP_AUGMENTED_RIDGE}"},
+    )
+    assert pbp and pbp[0]["model_learner"] == PBP_AUGMENTED_RIDGE
+    core = predict_target_with_variant(
+        df,
+        "home_win",
+        fold_skips=[],
+        variants={"home_win": f"independent:{CORE_CONTEXT_RIDGE}"},
+    )
+    assert core and core[0]["model_learner"] == CORE_CONTEXT_RIDGE
     with pytest.raises(ValueError):
         predict_target_with_variant(df, "home_win", fold_skips=[], variants={"home_win": "x:y"})
     with pytest.raises(ValueError):

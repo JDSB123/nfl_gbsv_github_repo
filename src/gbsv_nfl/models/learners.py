@@ -23,15 +23,27 @@ from sklearn.linear_model import LassoCV, RidgeCV  # type: ignore[import-untyped
 from sklearn.model_selection import KFold, cross_val_predict  # type: ignore[import-untyped]
 
 CURATED_RIDGE = "curated_ridge"
+CORE_CONTEXT_RIDGE = "core_context_ridge"
+PBP_AUGMENTED_RIDGE = "pbp_augmented_ridge"
 FULL_RIDGE = "full_ridge"
 LASSO_SELECT_RIDGE = "lasso_select_ridge"
 GBM_FULL = "gbm_full"
 
-REGRESSION_LEARNERS: tuple[str, ...] = (CURATED_RIDGE, FULL_RIDGE, LASSO_SELECT_RIDGE, GBM_FULL)
+REGRESSION_LEARNERS: tuple[str, ...] = (
+    CURATED_RIDGE,
+    PBP_AUGMENTED_RIDGE,
+    FULL_RIDGE,
+    LASSO_SELECT_RIDGE,
+    GBM_FULL,
+)
 
 RIDGE_ALPHA_GRID: tuple[float, ...] = tuple(10.0 ** (k / 5.0) for k in range(26))
 # Learners that consume the full rich feature set instead of the curated list.
 FULL_FEATURE_LEARNERS: frozenset[str] = frozenset({FULL_RIDGE, LASSO_SELECT_RIDGE, GBM_FULL})
+# A narrow feature-route challenger: curated inputs plus completed-game PBP rates.
+# It remains distinct from broad full-feature candidates so bake-offs can evaluate the
+# named PBP signal family without confounding every research-only column.
+PBP_AUGMENTED_FEATURE_LEARNERS: frozenset[str] = frozenset({PBP_AUGMENTED_RIDGE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +79,7 @@ def fit_regressor(
         raise KeyError(f"unknown regression learner {learner!r}; known: {REGRESSION_LEARNERS}")
     y = y_train.astype(float).to_numpy()
 
-    if learner in (CURATED_RIDGE, FULL_RIDGE):
+    if learner in (CURATED_RIDGE, PBP_AUGMENTED_RIDGE, FULL_RIDGE):
         model = RidgeCV(alphas=RIDGE_ALPHA_GRID)
         model.fit(X_train, y, sample_weight=sample_weight)
         residuals = y - model.predict(X_train)

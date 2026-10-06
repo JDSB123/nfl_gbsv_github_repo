@@ -10,6 +10,7 @@ import pytest
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation
 from gbsv_nfl.evaluation.picks import (
+    CELL_CONFIGS,
     PickArtifactError,
     build_today_pick_card,
     write_today_pick_card,
@@ -171,6 +172,31 @@ def _cell(payload: dict[str, Any], segment: str, market: str) -> dict[str, Any]:
     return rows[0]
 
 
+def _score_projection_predictions(*, joint: bool) -> list[dict[str, Any]]:
+    predictions: list[dict[str, Any]] = []
+    segment_scores = {
+        "1Q": {"mu_home": 4.5, "mu_away": 3.5, "sigma_home": 2.0, "sigma_away": 2.0, "rho": 0.1},
+        "1H": {"mu_home": 11.0, "mu_away": 10.0, "sigma_home": 4.0, "sigma_away": 4.0, "rho": 0.1},
+        "FG": {"mu_home": 24.0, "mu_away": 21.0, "sigma_home": 7.0, "sigma_away": 7.0, "rho": 0.1},
+    }
+    for config in CELL_CONFIGS:
+        assert config.target is not None
+        target = config.target
+        prediction = _prediction(
+            target,
+            0.53,
+            model_kind="classification" if config.market == "moneyline" else "regression",
+            model_quality="candidate_v3_score_route",
+            model_quality_blockers=[],
+            model_variant=("joint:curated_ridge" if joint else PRODUCTION_VARIANTS[target]),
+            joint_score=segment_scores[config.segment],
+            mu=24.0,
+            sigma=7.0,
+        )
+        predictions.append(prediction)
+    return predictions
+
+
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_path: Path) -> None:
     _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
@@ -239,6 +265,10 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
                 "home_margin_roll_5": 4.2,
                 "away_margin_roll_5": -1.6,
                 "epa_net_diff_5": 6.5,
+                "home_red_zone_td_rate_roll_5": 0.62,
+                "away_red_zone_td_rate_roll_5": 0.47,
+                "home_third_down_conv_rate_roll_5": 0.42,
+                "away_third_down_conv_rate_roll_5": 0.36,
                 "home_qb_out_prior": 0,
                 "away_qb_out_prior": 1,
                 "home_key_player_out_ids_prior": ["player-id-not-public"],
@@ -312,12 +342,110 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
     assert feature_summary["feature_as_of_status"] == "NOT_RECORDED"
     assert feature_summary["context"]["rest_difference_days"] == 3
     assert feature_summary["form"]["epa_net_difference_roll_5"] == 6.5
+    assert feature_summary["pbp_efficiency_prior_five_completed_games"] == {
+        "window": "same_season_prior_five_completed_games",
+        "home_red_zone_td_rate": 0.62,
+        "away_red_zone_td_rate": 0.47,
+        "home_red_zone_td_rate_allowed": None,
+        "away_red_zone_td_rate_allowed": None,
+        "home_third_down_conversion_rate": 0.42,
+        "away_third_down_conversion_rate": 0.36,
+        "home_third_down_conversion_rate_allowed": None,
+        "away_third_down_conversion_rate_allowed": None,
+        "home_fourth_down_conversion_rate": None,
+        "away_fourth_down_conversion_rate": None,
+        "home_fourth_down_conversion_rate_allowed": None,
+        "away_fourth_down_conversion_rate_allowed": None,
+    }
     assert feature_summary["injuries"]["home_key_player_out_count"] == 1
     assert feature_summary["weather"]["temperature_f"] == 68.0
     serialized = json.dumps(feature_summary)
     assert "must-not-be-published" not in serialized
     assert "player-id-not-public" not in serialized
     assert "home_score" not in serialized
+    score_projection = game["score_projection"]
+    assert score_projection["available"] is False
+    assert score_projection["coherent"] is False
+    assert score_projection["segments"][2]["segment"] == "FG"
+    assert score_projection["segments"][2]["home_expected_points"] is None
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_score_projection_never_synthesizes_independent_market_models(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, _score_projection_predictions(joint=False))
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    projection = result.payload["model_diagnostics"]["games"][0]["score_projection"]
+    assert projection["available"] is False
+    full_game = next(item for item in projection["segments"] if item["segment"] == "FG")
+    assert full_game["source_status"] == "UNAVAILABLE_NO_ACTIVE_COMPATIBLE_JOINT_ROUTE"
+    assert full_game["home_expected_points"] is None
+    assert full_game["away_expected_points"] is None
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_score_projection_exposes_only_complete_validated_active_joint_routes(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    joint_routes = {config.target: "joint:curated_ridge" for config in CELL_CONFIGS}
+    with patch.dict(PRODUCTION_VARIANTS, joint_routes):
+        _write_artifacts(tmp_path, _score_projection_predictions(joint=True))
+        mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+        result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    projection = result.payload["model_diagnostics"]["games"][0]["score_projection"]
+    assert projection["available"] is True
+    assert projection["coherent"] is True
+    full_game = next(item for item in projection["segments"] if item["segment"] == "FG")
+    assert full_game == {
+        "available": True,
+        "coherent": True,
+        "reason": None,
+        "source_status": "VALIDATED_ACTIVE_JOINT_SCORE_MODEL",
+        "segment": "FG",
+        "home_expected_points": 24.0,
+        "away_expected_points": 21.0,
+        "total_expected_points": 45.0,
+        "margin_expected_points": 3.0,
+        "model_route": "joint:curated_ridge",
+        "model_feature_family": "context_market_injury_h2h_v2",
+        "quality": {
+            "by_target": {
+                "home_cover": "candidate_v3_score_route",
+                "over": "candidate_v3_score_route",
+                "home_win": "candidate_v3_score_route",
+                "away_team_total": "candidate_v3_score_route",
+                "home_team_total": "candidate_v3_score_route",
+            }
+        },
+    }
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_score_projection_redacts_policy_incompatible_joint_artifact(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    joint_routes = {config.target: "joint:curated_ridge" for config in CELL_CONFIGS}
+    predictions = _score_projection_predictions(joint=True)
+    next(prediction for prediction in predictions if prediction["target"] == "home_cover")[
+        "model_input_policy_version"
+    ] = "pre_event_inputs_v0"
+    with patch.dict(PRODUCTION_VARIANTS, joint_routes):
+        _write_artifacts(tmp_path, predictions)
+        mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+        result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    projection = result.payload["model_diagnostics"]["games"][0]["score_projection"]
+    full_game = next(item for item in projection["segments"] if item["segment"] == "FG")
+    assert projection["available"] is False
+    assert full_game["source_status"] == "UNAVAILABLE_POLICY_BLOCK"
+    assert full_game["total_expected_points"] is None
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")

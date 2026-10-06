@@ -50,6 +50,10 @@ PASS_STAKING_POLICY = "PASS"
 FG_ML_TARGET = "home_win"
 FG_ML_LEGACY_TARGET = "home_win_fg"
 MODEL_DIAGNOSTICS_SCHEMA_VERSION = "nfl-model-diagnostics-v1"
+SCORE_PROJECTION_UNAVAILABLE_REASON = (
+    "No validated coherent score projection is available from the active target models."
+)
+_JOINT_SCORE_FIELDS = ("mu_home", "mu_away", "sigma_home", "sigma_away", "rho")
 
 _SEGMENTS = {"1Q": Segment.FIRST_QUARTER, "1H": Segment.FIRST_HALF, "FG": Segment.FULL_GAME}
 _MARKETS = {
@@ -381,6 +385,10 @@ def _build_model_diagnostics(
                 "away_team_id": game.away_team_id,
                 "home_team_id": game.home_team_id,
                 "feature_summary": _public_feature_summary(feature),
+                "score_projection": _public_score_projection(
+                    predictions,
+                    target_quality=target_quality,
+                ),
                 "cell_count": len(cells),
                 "blocked_cell_count": sum(
                     cell["decision"] == "DATA_QUALITY_BLOCK" for cell in cells
@@ -407,6 +415,176 @@ def _build_model_diagnostics(
                 "games": games,
             },
         ),
+    )
+
+
+def _public_score_projection(
+    predictions: dict[str, dict[str, Any]],
+    *,
+    target_quality: dict[str, Any],
+) -> dict[str, Any]:
+    """Return a segment scorecard only for active, validated joint model routes.
+
+    Independent market models may each expose a regression mean, but their values do
+    not constitute a single score distribution. This boundary deliberately withholds
+    those values rather than reconciling or rounding them into a misleading score.
+    """
+
+    segments = [
+        _public_segment_score_projection(segment, predictions, target_quality=target_quality)
+        for segment in _SEGMENTS
+    ]
+    all_available = all(segment["available"] for segment in segments)
+    return {
+        "available": all_available,
+        "coherent": all_available,
+        "reason": None if all_available else SCORE_PROJECTION_UNAVAILABLE_REASON,
+        "source_status": (
+            "VALIDATED_ACTIVE_JOINT_SCORE_MODELS"
+            if all_available
+            else "UNAVAILABLE_NO_COMPLETE_VALIDATED_SCORECARD"
+        ),
+        "segments": segments,
+    }
+
+
+def _public_segment_score_projection(
+    segment: str,
+    predictions: dict[str, dict[str, Any]],
+    *,
+    target_quality: dict[str, Any],
+) -> dict[str, Any]:
+    segment_configs = [config for config in CELL_CONFIGS if config.segment == segment]
+    by_target: dict[str, dict[str, Any]] = {}
+    for config in segment_configs:
+        target = config.target
+        if target is None:
+            return _unavailable_segment_score_projection(
+                segment,
+                "UNAVAILABLE_UNCONFIGURED_TARGET",
+            )
+        prediction = predictions.get(target)
+        if prediction is None and target == FG_ML_TARGET:
+            prediction = predictions.get(FG_ML_LEGACY_TARGET)
+        if prediction is None:
+            return _unavailable_segment_score_projection(
+                segment,
+                "UNAVAILABLE_MISSING_TARGET_PREDICTION",
+            )
+        policy_block = _model_artifact_policy_block(prediction, target=target)
+        if policy_block is not None:
+            return _unavailable_segment_score_projection(
+                segment,
+                "UNAVAILABLE_POLICY_BLOCK",
+            )
+        by_target[target] = prediction
+
+    variants = {prediction.get("model_variant") for prediction in by_target.values()}
+    if len(variants) != 1:
+        return _unavailable_segment_score_projection(
+            segment,
+            "UNAVAILABLE_INCONSISTENT_JOINT_ROUTE",
+        )
+    variant = next(iter(variants))
+    if not isinstance(variant, str) or not variant.startswith("joint:"):
+        return _unavailable_segment_score_projection(
+            segment,
+            "UNAVAILABLE_NO_ACTIVE_COMPATIBLE_JOINT_ROUTE",
+        )
+
+    families = {prediction.get("model_feature_family") for prediction in by_target.values()}
+    if len(families) != 1 or not isinstance(next(iter(families)), str):
+        return _unavailable_segment_score_projection(
+            segment,
+            "UNAVAILABLE_INCONSISTENT_JOINT_METADATA",
+        )
+
+    quality_by_target: dict[str, str] = {}
+    joint_scores: list[dict[str, float]] = []
+    for target, prediction in by_target.items():
+        quality_detail = target_quality.get(target)
+        quality_record = quality_detail if isinstance(quality_detail, dict) else {}
+        quality = prediction.get("model_quality") or quality_record.get("model_quality")
+        blockers = _string_values(
+            prediction.get("model_quality_blockers") or quality_record.get("quality_blockers")
+        )
+        if not isinstance(quality, str) or not quality.startswith("candidate_") or blockers:
+            return _unavailable_segment_score_projection(
+                segment,
+                "UNAVAILABLE_QUALITY_GATE",
+            )
+        joint = _validated_joint_score(prediction.get("joint_score"))
+        if joint is None:
+            return _unavailable_segment_score_projection(
+                segment,
+                "UNAVAILABLE_INVALID_JOINT_SCORE_METADATA",
+            )
+        quality_by_target[target] = quality
+        joint_scores.append(joint)
+
+    reference = joint_scores[0]
+    if not all(_same_joint_score(reference, joint) for joint in joint_scores[1:]):
+        return _unavailable_segment_score_projection(
+            segment,
+            "UNAVAILABLE_INCONSISTENT_JOINT_SCORE_METADATA",
+        )
+
+    home = reference["mu_home"]
+    away = reference["mu_away"]
+    return {
+        "available": True,
+        "coherent": True,
+        "reason": None,
+        "source_status": "VALIDATED_ACTIVE_JOINT_SCORE_MODEL",
+        "segment": segment,
+        "home_expected_points": home,
+        "away_expected_points": away,
+        "total_expected_points": home + away,
+        "margin_expected_points": home - away,
+        "model_route": variant,
+        "model_feature_family": next(iter(families)),
+        "quality": {"by_target": quality_by_target},
+    }
+
+
+def _unavailable_segment_score_projection(segment: str, source_status: str) -> dict[str, Any]:
+    """Return an explicitly non-numeric score projection state for a segment."""
+
+    return {
+        "available": False,
+        "coherent": False,
+        "reason": SCORE_PROJECTION_UNAVAILABLE_REASON,
+        "source_status": source_status,
+        "segment": segment,
+        "home_expected_points": None,
+        "away_expected_points": None,
+        "total_expected_points": None,
+        "margin_expected_points": None,
+        "model_route": None,
+        "model_feature_family": None,
+        "quality": None,
+    }
+
+
+def _validated_joint_score(value: Any) -> dict[str, float] | None:
+    if not isinstance(value, dict):
+        return None
+    parsed: dict[str, float] = {}
+    for field in _JOINT_SCORE_FIELDS:
+        numeric = _as_float(value.get(field))
+        if numeric is None:
+            return None
+        parsed[field] = numeric
+    if parsed["sigma_home"] <= 0.0 or parsed["sigma_away"] <= 0.0:
+        return None
+    if not -1.0 <= parsed["rho"] <= 1.0:
+        return None
+    return parsed
+
+
+def _same_joint_score(left: dict[str, float], right: dict[str, float]) -> bool:
+    return all(
+        math.isclose(left[field], right[field], abs_tol=1e-9) for field in _JOINT_SCORE_FIELDS
     )
 
 
@@ -560,6 +738,42 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
         "form.away_defensive_epa_roll_5": feature.get("away_def_epa_roll_5"),
         "form.home_cpoe_roll_5": feature.get("home_cpoe_roll_5"),
         "form.away_cpoe_roll_5": feature.get("away_cpoe_roll_5"),
+        "pbp_efficiency.home_red_zone_td_rate_roll_5": feature.get(
+            "home_red_zone_td_rate_roll_5"
+        ),
+        "pbp_efficiency.away_red_zone_td_rate_roll_5": feature.get(
+            "away_red_zone_td_rate_roll_5"
+        ),
+        "pbp_efficiency.home_red_zone_td_rate_allowed_roll_5": feature.get(
+            "home_red_zone_td_rate_allowed_roll_5"
+        ),
+        "pbp_efficiency.away_red_zone_td_rate_allowed_roll_5": feature.get(
+            "away_red_zone_td_rate_allowed_roll_5"
+        ),
+        "pbp_efficiency.home_third_down_conv_rate_roll_5": feature.get(
+            "home_third_down_conv_rate_roll_5"
+        ),
+        "pbp_efficiency.away_third_down_conv_rate_roll_5": feature.get(
+            "away_third_down_conv_rate_roll_5"
+        ),
+        "pbp_efficiency.home_third_down_conv_rate_allowed_roll_5": feature.get(
+            "home_third_down_conv_rate_allowed_roll_5"
+        ),
+        "pbp_efficiency.away_third_down_conv_rate_allowed_roll_5": feature.get(
+            "away_third_down_conv_rate_allowed_roll_5"
+        ),
+        "pbp_efficiency.home_fourth_down_conv_rate_roll_5": feature.get(
+            "home_fourth_down_conv_rate_roll_5"
+        ),
+        "pbp_efficiency.away_fourth_down_conv_rate_roll_5": feature.get(
+            "away_fourth_down_conv_rate_roll_5"
+        ),
+        "pbp_efficiency.home_fourth_down_conv_rate_allowed_roll_5": feature.get(
+            "home_fourth_down_conv_rate_allowed_roll_5"
+        ),
+        "pbp_efficiency.away_fourth_down_conv_rate_allowed_roll_5": feature.get(
+            "away_fourth_down_conv_rate_allowed_roll_5"
+        ),
         "injuries.home_qb_out_count": feature.get("home_qb_out_prior"),
         "injuries.away_qb_out_count": feature.get("away_qb_out_prior"),
         "injuries.home_skill_out_count": feature.get("home_skill_out_prior"),
@@ -608,6 +822,45 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
                     "away_defensive_epa_roll_5": tracked["form.away_defensive_epa_roll_5"],
                     "home_cpoe_roll_5": tracked["form.home_cpoe_roll_5"],
                     "away_cpoe_roll_5": tracked["form.away_cpoe_roll_5"],
+                },
+                "pbp_efficiency_prior_five_completed_games": {
+                    "window": "same_season_prior_five_completed_games",
+                    "home_red_zone_td_rate": tracked[
+                        "pbp_efficiency.home_red_zone_td_rate_roll_5"
+                    ],
+                    "away_red_zone_td_rate": tracked[
+                        "pbp_efficiency.away_red_zone_td_rate_roll_5"
+                    ],
+                    "home_red_zone_td_rate_allowed": tracked[
+                        "pbp_efficiency.home_red_zone_td_rate_allowed_roll_5"
+                    ],
+                    "away_red_zone_td_rate_allowed": tracked[
+                        "pbp_efficiency.away_red_zone_td_rate_allowed_roll_5"
+                    ],
+                    "home_third_down_conversion_rate": tracked[
+                        "pbp_efficiency.home_third_down_conv_rate_roll_5"
+                    ],
+                    "away_third_down_conversion_rate": tracked[
+                        "pbp_efficiency.away_third_down_conv_rate_roll_5"
+                    ],
+                    "home_third_down_conversion_rate_allowed": tracked[
+                        "pbp_efficiency.home_third_down_conv_rate_allowed_roll_5"
+                    ],
+                    "away_third_down_conversion_rate_allowed": tracked[
+                        "pbp_efficiency.away_third_down_conv_rate_allowed_roll_5"
+                    ],
+                    "home_fourth_down_conversion_rate": tracked[
+                        "pbp_efficiency.home_fourth_down_conv_rate_roll_5"
+                    ],
+                    "away_fourth_down_conversion_rate": tracked[
+                        "pbp_efficiency.away_fourth_down_conv_rate_roll_5"
+                    ],
+                    "home_fourth_down_conversion_rate_allowed": tracked[
+                        "pbp_efficiency.home_fourth_down_conv_rate_allowed_roll_5"
+                    ],
+                    "away_fourth_down_conversion_rate_allowed": tracked[
+                        "pbp_efficiency.away_fourth_down_conv_rate_allowed_roll_5"
+                    ],
                 },
                 "injuries": {
                     "home_qb_out_count": tracked["injuries.home_qb_out_count"],

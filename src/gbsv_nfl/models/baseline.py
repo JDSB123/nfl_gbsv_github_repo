@@ -17,9 +17,11 @@ from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 from gbsv_nfl.features.builder import build_game_feature_row, consensus_moneyline_probabilities
 from gbsv_nfl.features.schedule_strength import (
+    PBP_EFFICIENCY_FEATURE_COLS,
     SEGMENT_SCORING_FEATURE_COLS,
     attach_context_diffs,
     attach_prior_margins,
+    attach_prior_pbp_efficiency,
     attach_prior_segment_scoring,
     expected_calibration_error,
 )
@@ -30,8 +32,11 @@ from gbsv_nfl.models.feature_policy import (
     UNVERIFIED_SCHEDULE_IDENTITY_FEATURE_COLS,
 )
 from gbsv_nfl.models.learners import (
+    CORE_CONTEXT_RIDGE,
     CURATED_RIDGE,
     FULL_FEATURE_LEARNERS,
+    PBP_AUGMENTED_FEATURE_LEARNERS,
+    PBP_AUGMENTED_RIDGE,
     REGRESSION_LEARNERS,
     fit_regressor,
 )
@@ -119,8 +124,14 @@ RICH_OPTIONAL_FEATURE_COLS = (
     "away_takeaways_roll_5",
     # Prior-game 1Q/1H scoring profile (points for/against), leakage-safe rolling mean.
     *SEGMENT_SCORING_FEATURE_COLS,
+    # Completed-game PBP is transformed into strictly prior-week pooled efficiency
+    # rates. These are experimental full-feature bake-off candidates, not forced into
+    # the curated production learners without target-level promotion evidence.
+    *PBP_EFFICIENCY_FEATURE_COLS,
 )
 MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v6_segment_market_pit"
+CORE_CONTEXT_MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v6_core_candidate_pit"
+PBP_AUGMENTED_MODEL_FEATURE_FAMILY = "context_market_injury_h2h_v6_pbp_candidate_pit"
 
 MARKET_ANCHOR_SOURCE_CONSENSUS = "consensus_odds"
 MARKET_ANCHOR_SOURCE_SCHEDULE = "schedule_close"
@@ -588,6 +599,7 @@ def build_dataset(
                         tuple(schedule_history),
                     ),
                     "home_h2h_games_prior": _h2h_games_prior(record, tuple(schedule_history)),
+                    **_pbp_efficiency_count_columns(period_box),
                 }
                 import dataclasses
 
@@ -664,6 +676,7 @@ def _attach_contextual_enrichment(
     enriched = attach_prior_margins(enriched)
     enriched = attach_context_diffs(enriched)
     enriched = attach_prior_segment_scoring(enriched)
+    enriched = attach_prior_pbp_efficiency(enriched)
     return _attach_referee_qb_coach_context(enriched)
 
 
@@ -1023,6 +1036,32 @@ def _resolve_period_box(
     return by_key.get(key)
 
 
+def _pbp_efficiency_count_columns(period_box: PeriodBoxScore | None) -> dict[str, int | None]:
+    """Serialize raw completed-game PBP counts for the rolling feature transform.
+
+    A missing PBP game remains missing for every count. It is never filled from a
+    schedule score or an opponent value, so the downstream rate transformer can retain
+    missingness as source-quality information.
+    """
+    fields = (
+        "home_red_zone_opportunities",
+        "away_red_zone_opportunities",
+        "home_red_zone_touchdowns",
+        "away_red_zone_touchdowns",
+        "home_third_down_attempts",
+        "away_third_down_attempts",
+        "home_third_down_conversions",
+        "away_third_down_conversions",
+        "home_fourth_down_attempts",
+        "away_fourth_down_attempts",
+        "home_fourth_down_conversions",
+        "away_fourth_down_conversions",
+    )
+    return {
+        field: getattr(period_box, field) if period_box is not None else None for field in fields
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class FoldSkip:
     fold_id: str
@@ -1037,12 +1076,19 @@ def walk_forward_train_predict(
     target: str,
     *,
     fold_skips: list[FoldSkip] | None = None,
+    learner: str = CURATED_RIDGE,
 ) -> list[dict[str, Any]]:
     """Walk-forward predictions for ``target``.
 
     Every fold that produces no predictions is recorded in ``fold_skips`` (when provided)
-    with an explicit reason. Unexpected exceptions propagate; nothing is swallowed.
+    with an explicit reason. The ``core_context_ridge`` and ``pbp_augmented_ridge``
+    bake-off routes add approved schedule context, then PBP rates, to the curated
+    moneyline inputs. Unexpected exceptions propagate; nothing is swallowed.
     """
+    if learner not in {CURATED_RIDGE, CORE_CONTEXT_RIDGE, PBP_AUGMENTED_RIDGE}:
+        raise KeyError(f"unknown classification learner {learner!r}")
+    if learner != CURATED_RIDGE and not target.startswith("home_win"):
+        raise ValueError(f"{learner} is only defined for moneyline classification")
     skips = fold_skips if fold_skips is not None else []
     if df.empty:
         skips.append(FoldSkip("*", "dataset is empty"))
@@ -1070,8 +1116,12 @@ def walk_forward_train_predict(
             "home_skill_out_prior",
             "away_skill_out_prior",
         }
+        if learner in {CORE_CONTEXT_RIDGE, PBP_AUGMENTED_RIDGE}:
+            allowed.update(CORE_FEATURE_COLS)
+        if learner == PBP_AUGMENTED_RIDGE:
+            allowed.update(PBP_EFFICIENCY_FEATURE_COLS)
         feature_cols = [c for c in feature_cols if c in allowed]
-    
+
     dropped_core = int(df[list(CORE_FEATURE_COLS)].isna().any(axis=1).sum())
     df = df.dropna(subset=list(CORE_FEATURE_COLS)).copy()
     if dropped_core:
@@ -1119,6 +1169,14 @@ def walk_forward_train_predict(
             test_df,
             feature_cols,
         )
+        if not model_feature_cols:
+            skips.append(
+                FoldSkip(
+                    fold_id,
+                    "no eligible model inputs after point-in-time availability filtering",
+                )
+            )
+            continue
         y_train = train_df[target]
 
         # Train base model
@@ -1191,8 +1249,17 @@ def walk_forward_train_predict(
                         else None
                     ),
                     "market_anchor_source": market_anchor_source,
-                    "model_feature_family": MODEL_FEATURE_FAMILY,
+                    "model_feature_family": (
+                        PBP_AUGMENTED_MODEL_FEATURE_FAMILY
+                        if learner == PBP_AUGMENTED_RIDGE
+                        else (
+                            CORE_CONTEXT_MODEL_FEATURE_FAMILY
+                            if learner == CORE_CONTEXT_RIDGE
+                            else MODEL_FEATURE_FAMILY
+                        )
+                    ),
                     "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                    "model_learner": learner,
                     "model_feature_count": len(model_feature_cols),
                     "model_feature_columns": model_feature_cols,
                 }
@@ -1323,6 +1390,7 @@ REGRESSION_TARGETS: dict[str, RegressionTargetSpec] = {
     ),
 }
 REGRESSION_MODEL_FAMILY = "ridgecv_market_anchor_v2_pit"
+PBP_AUGMENTED_REGRESSION_MODEL_FAMILY = "ridgecv_market_anchor_v2_pbp_candidate_pit"
 REGRESSION_PROBABILITY_METHOD = "normal_residual_continuity"
 MIN_REGRESSION_TRAIN_ROWS = 30
 REGRESSION_ALPHA_GRID: tuple[float, ...] = tuple(10.0 ** (k / 5.0) for k in range(26))
@@ -1344,6 +1412,10 @@ REGRESSION_FEATURE_COLS: tuple[str, ...] = (
     "wind",
     "home_skill_out_prior",
     "away_skill_out_prior",
+)
+PBP_AUGMENTED_REGRESSION_FEATURE_COLS: tuple[str, ...] = (
+    *REGRESSION_FEATURE_COLS,
+    *PBP_EFFICIENCY_FEATURE_COLS,
 )
 
 
@@ -1458,6 +1530,8 @@ def walk_forward_regress_predict(
 
     if learner in FULL_FEATURE_LEARNERS:
         feature_cols = _available_feature_columns(df)
+    elif learner in PBP_AUGMENTED_FEATURE_LEARNERS:
+        feature_cols = [column for column in PBP_AUGMENTED_REGRESSION_FEATURE_COLS if column in df]
     else:
         feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
     if line_column in df.columns and line_column not in feature_cols:
@@ -1549,7 +1623,11 @@ def walk_forward_regress_predict(
                 "outcome_actual": (float(outcome_actual) if pd.notna(outcome_actual) else None),
                 "actual": int(actual) if pd.notna(actual) else None,
                 "model_probability_method": REGRESSION_PROBABILITY_METHOD,
-                "model_feature_family": REGRESSION_MODEL_FAMILY,
+                "model_feature_family": (
+                    PBP_AUGMENTED_REGRESSION_MODEL_FAMILY
+                    if learner == PBP_AUGMENTED_RIDGE
+                    else REGRESSION_MODEL_FAMILY
+                ),
                 "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                 "model_learner": learner,
                 "model_feature_count": len(model_feature_cols),

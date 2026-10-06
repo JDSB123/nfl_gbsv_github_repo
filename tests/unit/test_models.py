@@ -3,12 +3,14 @@ from typing import Any
 import pandas as pd  # type: ignore[import-untyped]
 import pytest
 
+from gbsv_nfl.features.schedule_strength import PBP_EFFICIENCY_FEATURE_COLS
 from gbsv_nfl.models.baseline import (
     MONEYLINE_MARKET_WEIGHT,
     MONEYLINE_MODEL_WEIGHT,
     REGRESSION_CANDIDATE_QUALITY,
     REGRESSION_STUB_QUALITY,
     REGRESSION_TARGETS,
+    RICH_OPTIONAL_FEATURE_COLS,
     FoldSkip,
     promote_model_quality,
     promote_regression_quality,
@@ -19,6 +21,7 @@ from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
     unverified_pre_event_feature_columns,
 )
+from gbsv_nfl.models.learners import CORE_CONTEXT_RIDGE, PBP_AUGMENTED_RIDGE
 
 
 def _build_frame(
@@ -133,6 +136,74 @@ def test_segment_moneyline_does_not_substitute_full_game_market_when_missing() -
     assert row["market_home_prob_novig"] is None
     assert row["market_anchor_source"] is None
     assert row["p_calibrated"] == pytest.approx(row["p_raw"])
+
+
+def test_pbp_moneyline_challenger_adds_only_pbp_rate_features() -> None:
+    df = _build_frame()
+    df["home_red_zone_td_rate_roll_5"] = 0.35 + (df.index % 5) / 100
+    df["away_red_zone_td_rate_roll_5"] = 0.45 - (df.index % 5) / 100
+    df["home_third_down_conv_rate_roll_5"] = 0.4 + (df.index % 4) / 100
+    df["away_third_down_conv_rate_roll_5"] = 0.35 - (df.index % 4) / 100
+    df["home_fourth_down_conv_rate_roll_5"] = 0.5 + (df.index % 3) / 100
+    df["away_fourth_down_conv_rate_roll_5"] = 0.25 + (df.index % 3) / 100
+
+    predictions = walk_forward_train_predict(
+        df,
+        "home_win",
+        learner=PBP_AUGMENTED_RIDGE,
+    )
+
+    assert predictions
+    first = predictions[0]
+    assert first["model_learner"] == PBP_AUGMENTED_RIDGE
+    assert first["model_feature_family"] == "context_market_injury_h2h_v6_pbp_candidate_pit"
+    assert set(("rest_diff", "div_game", "short_week")).issubset(first["model_feature_columns"])
+    assert "home_red_zone_td_rate_roll_5" in first["model_feature_columns"]
+    assert "away_third_down_conv_rate_roll_5" in first["model_feature_columns"]
+    assert "home_h2h_win_pct_prior" not in first["model_feature_columns"]
+
+
+def test_curated_moneyline_route_excludes_pbp_efficiency_candidate_features() -> None:
+    df = _build_frame()
+    for index, column in enumerate(PBP_EFFICIENCY_FEATURE_COLS):
+        df[column] = 0.25 + ((df.index + index) % 5) / 100
+
+    predictions = walk_forward_train_predict(df, "home_win")
+
+    assert predictions
+    assert not (
+        set(predictions[0]["model_feature_columns"]) & set(PBP_EFFICIENCY_FEATURE_COLS)
+    )
+
+
+def test_core_context_moneyline_challenger_adds_approved_schedule_context() -> None:
+    predictions = walk_forward_train_predict(
+        _build_frame(),
+        "home_win",
+        learner=CORE_CONTEXT_RIDGE,
+    )
+
+    assert predictions
+    first = predictions[0]
+    assert first["model_learner"] == CORE_CONTEXT_RIDGE
+    assert first["model_feature_family"] == "context_market_injury_h2h_v6_core_candidate_pit"
+    assert set(("rest_diff", "div_game", "short_week")).issubset(first["model_feature_columns"])
+
+
+def test_moneyline_records_explicit_skip_when_no_eligible_inputs_remain() -> None:
+    df = _build_frame()
+    for column in RICH_OPTIONAL_FEATURE_COLS:
+        if column in df:
+            df[column] = None
+    skips: list[FoldSkip] = []
+
+    predictions = walk_forward_train_predict(df, "home_win", fold_skips=skips)
+
+    assert predictions == []
+    assert any(
+        skip.reason == "no eligible model inputs after point-in-time availability filtering"
+        for skip in skips
+    )
 
 
 def test_unlabeled_future_games_not_in_y() -> None:

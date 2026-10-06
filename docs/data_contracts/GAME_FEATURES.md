@@ -99,6 +99,42 @@ These columns are attached on the modeling dataset from completed nflverse score
 - `home_margin_roll_5` (float, optional): Home team's mean scoring margin over the prior 5 completed games, strictly earlier `(season, week)` only. `None` if fewer than 5 prior games. Never imputed as 0.
 - `away_margin_roll_5` (float, optional): Away team's mean scoring margin over the prior 5 completed games, same rule.
 
+### Play-by-play efficiency (candidate feature family)
+The following PBP-derived rates are calculated only from **completed games in the same season
+with a strictly earlier week**. They are present for research and bake-off evaluation; they are
+not inputs to the currently active curated production routes.
+
+- `home_red_zone_td_rate_roll_5` / `away_red_zone_td_rate_roll_5` (float, optional): Pooled
+	red-zone touchdowns divided by pooled red-zone opportunities over the team's most recent five
+	eligible completed games.
+- `home_red_zone_td_rate_allowed_roll_5` / `away_red_zone_td_rate_allowed_roll_5` (float,
+	optional): The opponent offense's corresponding pooled rate, representing the team's allowed
+	red-zone touchdown rate.
+- `home_third_down_conv_rate_roll_5` / `away_third_down_conv_rate_roll_5` and
+	`home_fourth_down_conv_rate_roll_5` / `away_fourth_down_conv_rate_roll_5` (float, optional):
+	Pooled offensive conversions divided by pooled attempts.
+- `home_third_down_conv_rate_allowed_roll_5` /
+	`away_third_down_conv_rate_allowed_roll_5` and
+	`home_fourth_down_conv_rate_allowed_roll_5` /
+	`away_fourth_down_conv_rate_allowed_roll_5` (float, optional): Corresponding opponent
+	offensive rates allowed by the team.
+
+#### PBP primitive definitions
+- A **red-zone opportunity** is counted once for a unique offensive drive when a scrimmage down
+	is 1–4 and `yardline_100` is in the inclusive range 0–20.
+- A **red-zone touchdown** is credited to the possession team only when that drive is already a
+	qualifying red-zone drive.
+- Third- and fourth-down attempts and conversions use the provider's explicit
+	converted/failed flags. Penalty and administrative plays are not guessed into attempts.
+- A rate is pooled as $\sum \mathrm{successes} / \sum \mathrm{opportunities}$, not as an
+	unweighted mean of game-level rates.
+- Any unavailable primitive, insufficient history, or zero pooled denominator remains `null`.
+	It is never made into a zero efficiency rate.
+
+The public diagnostic summary labels these fields
+`pbp_efficiency_prior_five_completed_games` so a dashboard cannot mistake them for target-game
+observations.
+
 ## Period labels (1Q / 1H)
 - The wide production frame uses `home_score` / `away_score` for final scores.
 	`home_score_1h` / `away_score_1h` and `home_score_1q` / `away_score_1q` hold
@@ -123,3 +159,5 @@ These columns are attached on the modeling dataset from completed nflverse score
 7. **Line provenance**: A direct line used for historical pricing MUST retain the exact
 	selected observation IDs, bookmakers, provider timestamp, and local ingestion timestamp.
 	A schedule close MUST remain visibly distinct from a direct quote.
+8. **PBP timing**: Target-game PBP is a label only. PBP efficiency inputs for week $N$ select
+   same-season completed games with `week < N`; same-week completed games are excluded.

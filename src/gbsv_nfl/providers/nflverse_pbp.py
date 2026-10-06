@@ -1,7 +1,9 @@
-"""Immutable nflverse play-by-play adapter for 1Q/1H scores.
+"""Immutable nflverse play-by-play adapter for period labels and team aggregates.
 
 Period scores are labels only. They must never be copied into pre-kickoff
 features, and full-game scores must never stand in for a missing quarter/half.
+The completed-game red-zone and conversion aggregates emitted here likewise become
+features only through a strictly prior-game rolling transformation.
 """
 
 from __future__ import annotations
@@ -34,6 +36,18 @@ REQUIRED_COLUMNS = (
     "home_team",
     "away_team",
 )
+EFFICIENCY_COLUMNS = (
+    "posteam",
+    "yardline_100",
+    "down",
+    "drive",
+    "third_down_converted",
+    "third_down_failed",
+    "fourth_down_converted",
+    "fourth_down_failed",
+    "touchdown",
+    "td_team",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +63,20 @@ class PeriodBoxScore:
     away_score_1h: int | None
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...]
+    # Completed-game PBP aggregates. These are deliberately raw counts rather than
+    # current-game rates; the feature layer turns them into prior-game rolling rates.
+    home_red_zone_opportunities: int | None = None
+    away_red_zone_opportunities: int | None = None
+    home_red_zone_touchdowns: int | None = None
+    away_red_zone_touchdowns: int | None = None
+    home_third_down_attempts: int | None = None
+    away_third_down_attempts: int | None = None
+    home_third_down_conversions: int | None = None
+    away_third_down_conversions: int | None = None
+    home_fourth_down_attempts: int | None = None
+    away_fourth_down_attempts: int | None = None
+    home_fourth_down_conversions: int | None = None
+    away_fourth_down_conversions: int | None = None
 
 
 class NflversePlayByPlay:
@@ -91,20 +119,13 @@ def normalize_pbp_csv(
     if missing:
         raise ValueError(f"nflverse pbp schema missing columns: {missing}")
     has_quarter_end = "quarter_end" in columns
+    has_efficiency_columns = all(column in columns for column in EFFICIENCY_COLUMNS)
     pending: dict[str, dict[str, Any]] = {}
     for row in reader:
         if _parse_int_optional(row, "season") != season:
             continue
         game_id = (row.get("game_id") or "").strip()
         if not game_id:
-            continue
-        quarter = _parse_int_optional(row, "qtr")
-        play_id = _parse_int_optional(row, "play_id")
-        if quarter not in {1, 2} or play_id is None:
-            continue
-        home_score = _parse_int_optional(row, "total_home_score")
-        away_score = _parse_int_optional(row, "total_away_score")
-        if home_score is None or away_score is None:
             continue
         bucket = pending.setdefault(
             game_id,
@@ -116,8 +137,20 @@ def normalize_pbp_csv(
                 "q1": None,
                 "q2": None,
                 "used_quarter_end": False,
+                "efficiency_by_team": {},
             },
         )
+        if has_efficiency_columns:
+            _accumulate_efficiency(bucket, row)
+
+        quarter = _parse_int_optional(row, "qtr")
+        play_id = _parse_int_optional(row, "play_id")
+        if quarter not in {1, 2} or play_id is None:
+            continue
+        home_score = _parse_int_optional(row, "total_home_score")
+        away_score = _parse_int_optional(row, "total_away_score")
+        if home_score is None or away_score is None:
+            continue
         end_flag = _is_quarter_end(row.get("quarter_end")) if has_quarter_end else False
         if not end_flag:
             continue
@@ -155,6 +188,12 @@ def normalize_pbp_csv(
         ]
         if item["used_quarter_end"]:
             flags.append("quarter_end_row")
+        if has_efficiency_columns:
+            flags.append("pbp_red_zone_and_conversion_aggregates")
+        else:
+            flags.append("pbp_efficiency_schema_unavailable")
+        home_efficiency = _team_efficiency(item, home.team_id, available=has_efficiency_columns)
+        away_efficiency = _team_efficiency(item, away.team_id, available=has_efficiency_columns)
         records.append(
             PeriodBoxScore(
                 provider_game_id=game_id,
@@ -168,9 +207,124 @@ def normalize_pbp_csv(
                 away_score_1h=None if q2 is None else int(q2[2]),
                 raw_payload_ref=raw_payload_ref,
                 source_quality_flags=tuple(flags),
+                home_red_zone_opportunities=home_efficiency["red_zone_opportunities"],
+                away_red_zone_opportunities=away_efficiency["red_zone_opportunities"],
+                home_red_zone_touchdowns=home_efficiency["red_zone_touchdowns"],
+                away_red_zone_touchdowns=away_efficiency["red_zone_touchdowns"],
+                home_third_down_attempts=home_efficiency["third_down_attempts"],
+                away_third_down_attempts=away_efficiency["third_down_attempts"],
+                home_third_down_conversions=home_efficiency["third_down_conversions"],
+                away_third_down_conversions=away_efficiency["third_down_conversions"],
+                home_fourth_down_attempts=home_efficiency["fourth_down_attempts"],
+                away_fourth_down_attempts=away_efficiency["fourth_down_attempts"],
+                home_fourth_down_conversions=home_efficiency["fourth_down_conversions"],
+                away_fourth_down_conversions=away_efficiency["fourth_down_conversions"],
             )
         )
     return tuple(records)
+
+
+def _empty_efficiency() -> dict[str, Any]:
+    return {
+        "red_zone_drives": set(),
+        "red_zone_touchdown_drives": set(),
+        "third_down_attempts": 0,
+        "third_down_conversions": 0,
+        "fourth_down_attempts": 0,
+        "fourth_down_conversions": 0,
+    }
+
+
+def _canonical_team_id(value: str | None) -> str | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        return resolve_team(raw).team_id
+    except ValueError:
+        return None
+
+
+def _drive_key(row: dict[str, str | None]) -> str | None:
+    raw = (row.get("drive") or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(int(float(raw)))
+    except ValueError:
+        return None
+
+
+def _is_true(value: str | None) -> bool:
+    raw = (value or "").strip().lower()
+    return raw in {"1", "1.0", "true", "t", "yes"}
+
+
+def _accumulate_efficiency(bucket: dict[str, Any], row: dict[str, str | None]) -> None:
+    """Accumulate one offence's completed-game PBP counts without guessing plays.
+
+    A red-zone opportunity is a unique offensive drive with a scrimmage down at or
+    inside the opponent's 20. Third/fourth attempts are the provider's explicit
+    converted/failed events, which excludes penalties and administrative rows.
+    """
+    team_id = _canonical_team_id(row.get("posteam"))
+    if team_id is None:
+        return
+    by_team = bucket["efficiency_by_team"]
+    stats = by_team.setdefault(team_id, _empty_efficiency())
+
+    third_converted = _is_true(row.get("third_down_converted"))
+    third_failed = _is_true(row.get("third_down_failed"))
+    if third_converted != third_failed:
+        stats["third_down_attempts"] += 1
+        stats["third_down_conversions"] += int(third_converted)
+
+    fourth_converted = _is_true(row.get("fourth_down_converted"))
+    fourth_failed = _is_true(row.get("fourth_down_failed"))
+    if fourth_converted != fourth_failed:
+        stats["fourth_down_attempts"] += 1
+        stats["fourth_down_conversions"] += int(fourth_converted)
+
+    down = _parse_int_optional(row, "down")
+    yardline = _parse_float_optional(row, "yardline_100")
+    drive = _drive_key(row)
+    if (
+        down not in {1, 2, 3, 4}
+        or yardline is None
+        or not 0.0 <= yardline <= 20.0
+        or drive is None
+    ):
+        return
+    stats["red_zone_drives"].add(drive)
+    touchdown_team = _canonical_team_id(row.get("td_team"))
+    if _is_true(row.get("touchdown")) and touchdown_team == team_id:
+        stats["red_zone_touchdown_drives"].add(drive)
+
+
+def _team_efficiency(
+    item: dict[str, Any],
+    team_id: str,
+    *,
+    available: bool,
+) -> dict[str, int | None]:
+    if not available:
+        return {
+            "red_zone_opportunities": None,
+            "red_zone_touchdowns": None,
+            "third_down_attempts": None,
+            "third_down_conversions": None,
+            "fourth_down_attempts": None,
+            "fourth_down_conversions": None,
+        }
+    stats = item["efficiency_by_team"].get(team_id, _empty_efficiency())
+    return {
+        "red_zone_opportunities": len(stats["red_zone_drives"]),
+        "red_zone_touchdowns": len(stats["red_zone_touchdown_drives"]),
+        "third_down_attempts": int(stats["third_down_attempts"]),
+        "third_down_conversions": int(stats["third_down_conversions"]),
+        "fourth_down_attempts": int(stats["fourth_down_attempts"]),
+        "fourth_down_conversions": int(stats["fourth_down_conversions"]),
+    }
 
 
 def _decode_pbp_bytes(payload: bytes) -> str:
@@ -185,6 +339,16 @@ def _parse_int_optional(row: dict[str, str | None], field: str) -> int | None:
         return None
     try:
         return int(float(raw))
+    except ValueError:
+        return None
+
+
+def _parse_float_optional(row: dict[str, str | None], field: str) -> float | None:
+    raw = (row.get(field) or "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
     except ValueError:
         return None
 

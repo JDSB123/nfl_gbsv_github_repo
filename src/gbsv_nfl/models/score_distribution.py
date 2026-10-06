@@ -30,6 +30,7 @@ from gbsv_nfl.models.baseline import (
     MIN_REGRESSION_TRAIN_ROWS,
     MONEYLINE_MARKET_WEIGHT,
     MONEYLINE_MODEL_WEIGHT,
+    PBP_AUGMENTED_REGRESSION_FEATURE_COLS,
     REGRESSION_FEATURE_COLS,
     REGRESSION_PROBABILITY_METHOD,
     REGRESSION_TARGETS,
@@ -41,10 +42,17 @@ from gbsv_nfl.models.baseline import (
     moneyline_market_anchor_source_column,
 )
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
-from gbsv_nfl.models.learners import CURATED_RIDGE, FULL_FEATURE_LEARNERS, fit_regressor
+from gbsv_nfl.models.learners import (
+    CURATED_RIDGE,
+    FULL_FEATURE_LEARNERS,
+    PBP_AUGMENTED_FEATURE_LEARNERS,
+    PBP_AUGMENTED_RIDGE,
+    fit_regressor,
+)
 from gbsv_nfl.models.normal_outcome import MIN_SIGMA, cover_probability
 
 JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v3_segment_market_pit"
+PBP_AUGMENTED_JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v3_pbp_candidate_pit"
 
 SEGMENT_SCORE_COLUMNS: dict[str, tuple[str, str]] = {
     "fg": ("home_score", "away_score"),
@@ -106,6 +114,8 @@ def walk_forward_joint_score_predict(
 
     if learner in FULL_FEATURE_LEARNERS:
         feature_cols = _available_feature_columns(df)
+    elif learner in PBP_AUGMENTED_FEATURE_LEARNERS:
+        feature_cols = [c for c in PBP_AUGMENTED_REGRESSION_FEATURE_COLS if c in df]
     else:
         feature_cols = [c for c in REGRESSION_FEATURE_COLS if c in df]
     moneyline_anchor = moneyline_market_anchor_column(targets["moneyline"])
@@ -246,7 +256,11 @@ def walk_forward_joint_score_predict(
                     "outcome_actual": outcome_actual,
                     "actual": int(actual) if pd.notna(actual) else None,
                     "model_probability_method": REGRESSION_PROBABILITY_METHOD,
-                    "model_feature_family": JOINT_SCORE_MODEL_FAMILY,
+                    "model_feature_family": (
+                        PBP_AUGMENTED_JOINT_SCORE_MODEL_FAMILY
+                        if learner == PBP_AUGMENTED_RIDGE
+                        else JOINT_SCORE_MODEL_FAMILY
+                    ),
                     "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
                     "model_learner": learner,
                     "model_feature_count": len(model_cols),

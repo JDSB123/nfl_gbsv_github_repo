@@ -13,7 +13,7 @@ from gbsv_nfl.domain.models import (
 )
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.features.builder import build_game_feature_row
-from gbsv_nfl.features.schedule_strength import attach_prior_margins
+from gbsv_nfl.features.schedule_strength import attach_prior_margins, attach_prior_pbp_efficiency
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 
 
@@ -302,6 +302,60 @@ def test_current_game_period_score_is_label_not_feature() -> None:
     assert week2["home_margin_roll_5"] == 3.0
     assert week2["home_score"] == 3
     assert week2["away_score"] == 17
+
+
+def test_pbp_efficiency_features_exclude_target_game_counts() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "game_id": "w1",
+                "season": 2025,
+                "week": 1,
+                "home_team_id": "SEA",
+                "away_team_id": "NE",
+                "home_red_zone_opportunities": 2,
+                "away_red_zone_opportunities": 4,
+                "home_red_zone_touchdowns": 1,
+                "away_red_zone_touchdowns": 2,
+                "home_third_down_attempts": 4,
+                "away_third_down_attempts": 4,
+                "home_third_down_conversions": 2,
+                "away_third_down_conversions": 1,
+                "home_fourth_down_attempts": 1,
+                "away_fourth_down_attempts": 1,
+                "home_fourth_down_conversions": 1,
+                "away_fourth_down_conversions": 0,
+            },
+            {
+                "game_id": "w2",
+                "season": 2025,
+                "week": 2,
+                "home_team_id": "SEA",
+                "away_team_id": "ARI",
+                # Deliberately impossible current-game values: they must not affect W2.
+                "home_red_zone_opportunities": 100,
+                "away_red_zone_opportunities": 100,
+                "home_red_zone_touchdowns": 100,
+                "away_red_zone_touchdowns": 100,
+                "home_third_down_attempts": 100,
+                "away_third_down_attempts": 100,
+                "home_third_down_conversions": 100,
+                "away_third_down_conversions": 100,
+                "home_fourth_down_attempts": 100,
+                "away_fourth_down_attempts": 100,
+                "home_fourth_down_conversions": 100,
+                "away_fourth_down_conversions": 100,
+            },
+        ]
+    )
+
+    out = attach_prior_pbp_efficiency(frame, window=1)
+    week2 = out.loc[out["week"] == 2].iloc[0]
+
+    assert week2["home_red_zone_td_rate_roll_5"] == 0.5
+    assert week2["home_red_zone_td_rate_allowed_roll_5"] == 0.5
+    assert week2["home_third_down_conv_rate_roll_5"] == 0.5
+    assert week2["home_fourth_down_conv_rate_roll_5"] == 1.0
 
 
 def test_prediction_board_drops_post_kickoff_quotes() -> None:

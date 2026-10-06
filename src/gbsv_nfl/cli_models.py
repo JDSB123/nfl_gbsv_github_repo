@@ -253,8 +253,11 @@ def bakeoff_models(
     ] = None,
     learners: Annotated[
         str,
-        typer.Option(help="Comma-separated regression learners to compare"),
-    ] = "curated_ridge,lasso_select_ridge,full_ridge,gbm_full",
+        typer.Option(help="Comma-separated bake-off learners to compare"),
+    ] = (
+        "curated_ridge,core_context_ridge,pbp_augmented_ridge,lasso_select_ridge,"
+        "full_ridge,gbm_full"
+    ),
     no_joint: Annotated[bool, typer.Option("--no-joint", help="Skip joint score model")] = False,
     max_workers: Annotated[
         int,
@@ -272,12 +275,12 @@ def bakeoff_models(
     from pathlib import Path
 
     from gbsv_nfl.models.bakeoff import (
+        BAKEOFF_LEARNERS,
         load_feature_frame,
         render_table,
         run_bakeoff,
         write_bakeoff,
     )
-    from gbsv_nfl.models.learners import REGRESSION_LEARNERS
 
     settings = get_settings()
     if pipeline_dir is None:
@@ -289,9 +292,9 @@ def bakeoff_models(
     else:
         run_dir = Path(pipeline_dir)
     chosen = tuple(part.strip() for part in learners.split(",") if part.strip())
-    unknown = [name for name in chosen if name not in REGRESSION_LEARNERS]
+    unknown = [name for name in chosen if name not in BAKEOFF_LEARNERS]
     if unknown:
-        raise typer.BadParameter(f"unknown learners {unknown}; known: {REGRESSION_LEARNERS}")
+        raise typer.BadParameter(f"unknown learners {unknown}; known: {BAKEOFF_LEARNERS}")
 
     frame = load_feature_frame(run_dir)
     payload = run_bakeoff(

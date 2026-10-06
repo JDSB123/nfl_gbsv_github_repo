@@ -26,7 +26,12 @@ from gbsv_nfl.models.baseline import (
     walk_forward_train_predict,
 )
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
-from gbsv_nfl.models.learners import CURATED_RIDGE, REGRESSION_LEARNERS
+from gbsv_nfl.models.learners import (
+    CORE_CONTEXT_RIDGE,
+    CURATED_RIDGE,
+    PBP_AUGMENTED_RIDGE,
+    REGRESSION_LEARNERS,
+)
 from gbsv_nfl.models.quality import (
     classification_quality_metrics,
     promote_classification_quality,
@@ -71,6 +76,11 @@ PRODUCTION_VARIANTS: dict[str, str] = {target: PRODUCTION_VARIANT for target in 
 # policy records a replacement decision. This is intentionally a configuration rollback,
 # not evidence that the joint estimators are mathematically invalid.
 
+CLASSIFICATION_LEARNERS: frozenset[str] = frozenset(
+    {CURATED_RIDGE, CORE_CONTEXT_RIDGE, PBP_AUGMENTED_RIDGE}
+)
+BAKEOFF_LEARNERS: tuple[str, ...] = (CORE_CONTEXT_RIDGE, *REGRESSION_LEARNERS)
+
 
 def predict_target_with_variant(
     df: pd.DataFrame,
@@ -97,9 +107,9 @@ def predict_target_with_variant(
         return baseline.walk_forward_regress_predict(
             df, target, fold_skips=fold_skips, learner=learner
         )
-    if learner != CURATED_RIDGE:
+    if learner not in CLASSIFICATION_LEARNERS:
         raise ValueError(f"classification target {target!r} has one production learner")
-    return baseline.walk_forward_train_predict(df, target, fold_skips=fold_skips)
+    return baseline.walk_forward_train_predict(df, target, fold_skips=fold_skips, learner=learner)
 
 
 def _hit_rate_vs_line(predictions: list[dict[str, Any]]) -> tuple[float | None, int]:
@@ -155,7 +165,7 @@ def _summarise(
 def run_bakeoff(
     df: pd.DataFrame,
     *,
-    learners: tuple[str, ...] = REGRESSION_LEARNERS,
+    learners: tuple[str, ...] = BAKEOFF_LEARNERS,
     include_joint: bool = True,
     targets: tuple[str, ...] = ALL_TARGETS,
     max_workers: int | None = None,
@@ -174,12 +184,18 @@ def run_bakeoff(
     indep_tasks: list[tuple[str, str]] = []
     for learner in learners:
         for target in targets:
-            if target in REGRESSION_TARGETS or learner == CURATED_RIDGE:
+            if (
+                (target in REGRESSION_TARGETS and learner in REGRESSION_LEARNERS)
+                or (target not in REGRESSION_TARGETS and learner in CLASSIFICATION_LEARNERS)
+            ):
                 indep_tasks.append((learner, target))
     joint_tasks: list[tuple[str, str]] = []
     if include_joint:
         joint_tasks = [
-            (learner, segment) for learner in learners for segment in SEGMENT_SCORE_COLUMNS
+            (learner, segment)
+            for learner in learners
+            if learner in REGRESSION_LEARNERS
+            for segment in SEGMENT_SCORE_COLUMNS
         ]
 
     total = len(indep_tasks) + len(joint_tasks)
@@ -258,8 +274,8 @@ def _run_independent_unit(learner: str, target: str) -> tuple[str, str, dict[str
     skips: list[FoldSkip] = []
     if target in REGRESSION_TARGETS:
         preds = walk_forward_regress_predict(df, target, fold_skips=skips, learner=learner)
-    elif learner == CURATED_RIDGE:
-        preds = walk_forward_train_predict(df, target, fold_skips=skips)
+    elif learner in CLASSIFICATION_LEARNERS:
+        preds = walk_forward_train_predict(df, target, fold_skips=skips, learner=learner)
     else:
         return None
     return (target, f"independent:{learner}", _summarise(target, preds, skips))

@@ -156,6 +156,36 @@ SEGMENT_SCORING_FEATURE_COLS = (
     "away_seg_1h_pa_roll_5",
 )
 
+PBP_EFFICIENCY_FEATURE_COLS = (
+    "home_red_zone_td_rate_roll_5",
+    "away_red_zone_td_rate_roll_5",
+    "home_red_zone_td_rate_allowed_roll_5",
+    "away_red_zone_td_rate_allowed_roll_5",
+    "home_third_down_conv_rate_roll_5",
+    "away_third_down_conv_rate_roll_5",
+    "home_third_down_conv_rate_allowed_roll_5",
+    "away_third_down_conv_rate_allowed_roll_5",
+    "home_fourth_down_conv_rate_roll_5",
+    "away_fourth_down_conv_rate_roll_5",
+    "home_fourth_down_conv_rate_allowed_roll_5",
+    "away_fourth_down_conv_rate_allowed_roll_5",
+)
+
+_PBP_COUNT_COLUMNS = (
+    "home_red_zone_opportunities",
+    "away_red_zone_opportunities",
+    "home_red_zone_touchdowns",
+    "away_red_zone_touchdowns",
+    "home_third_down_attempts",
+    "away_third_down_attempts",
+    "home_third_down_conversions",
+    "away_third_down_conversions",
+    "home_fourth_down_attempts",
+    "away_fourth_down_attempts",
+    "home_fourth_down_conversions",
+    "away_fourth_down_conversions",
+)
+
 
 def _team_segment_scores(frame: pd.DataFrame, home_col: str, away_col: str) -> pd.DataFrame:
     """Long per-team prior-game segment points-for/against from production columns."""
@@ -245,6 +275,178 @@ def attach_prior_segment_scoring(
         out[hpa] = home_pa
         out[apf] = away_pf
         out[apa] = away_pa
+    return out
+
+
+def _team_pbp_efficiency(frame: pd.DataFrame) -> pd.DataFrame:
+    """Return one offensive and defensive PBP count row per team-game.
+
+    The source counts are from the game's final PBP, but this helper only prepares
+    history. ``attach_prior_pbp_efficiency`` applies a strict earlier-week cutoff
+    before any row can receive an aggregate rate.
+    """
+    needed = {
+        "season",
+        "week",
+        "game_id",
+        "home_team_id",
+        "away_team_id",
+        *_PBP_COUNT_COLUMNS,
+    }
+    empty = pd.DataFrame(
+        columns=[
+            "team_id",
+            "season",
+            "week",
+            "game_id",
+            "off_red_zone_opportunities",
+            "off_red_zone_touchdowns",
+            "def_red_zone_opportunities",
+            "def_red_zone_touchdowns",
+            "off_third_down_attempts",
+            "off_third_down_conversions",
+            "def_third_down_attempts",
+            "def_third_down_conversions",
+            "off_fourth_down_attempts",
+            "off_fourth_down_conversions",
+            "def_fourth_down_attempts",
+            "def_fourth_down_conversions",
+        ]
+    )
+    if frame.empty or not needed.issubset(set(frame.columns)):
+        return empty
+    completed = frame.dropna(subset=["home_team_id", "away_team_id", *_PBP_COUNT_COLUMNS])
+    if completed.empty:
+        return empty
+
+    home = pd.DataFrame(
+        {
+            "team_id": completed["home_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "off_red_zone_opportunities": completed["home_red_zone_opportunities"],
+            "off_red_zone_touchdowns": completed["home_red_zone_touchdowns"],
+            "def_red_zone_opportunities": completed["away_red_zone_opportunities"],
+            "def_red_zone_touchdowns": completed["away_red_zone_touchdowns"],
+            "off_third_down_attempts": completed["home_third_down_attempts"],
+            "off_third_down_conversions": completed["home_third_down_conversions"],
+            "def_third_down_attempts": completed["away_third_down_attempts"],
+            "def_third_down_conversions": completed["away_third_down_conversions"],
+            "off_fourth_down_attempts": completed["home_fourth_down_attempts"],
+            "off_fourth_down_conversions": completed["home_fourth_down_conversions"],
+            "def_fourth_down_attempts": completed["away_fourth_down_attempts"],
+            "def_fourth_down_conversions": completed["away_fourth_down_conversions"],
+        }
+    )
+    away = pd.DataFrame(
+        {
+            "team_id": completed["away_team_id"],
+            "season": completed["season"],
+            "week": completed["week"],
+            "game_id": completed["game_id"],
+            "off_red_zone_opportunities": completed["away_red_zone_opportunities"],
+            "off_red_zone_touchdowns": completed["away_red_zone_touchdowns"],
+            "def_red_zone_opportunities": completed["home_red_zone_opportunities"],
+            "def_red_zone_touchdowns": completed["home_red_zone_touchdowns"],
+            "off_third_down_attempts": completed["away_third_down_attempts"],
+            "off_third_down_conversions": completed["away_third_down_conversions"],
+            "def_third_down_attempts": completed["home_third_down_attempts"],
+            "def_third_down_conversions": completed["home_third_down_conversions"],
+            "off_fourth_down_attempts": completed["away_fourth_down_attempts"],
+            "off_fourth_down_conversions": completed["away_fourth_down_conversions"],
+            "def_fourth_down_attempts": completed["home_fourth_down_attempts"],
+            "def_fourth_down_conversions": completed["home_fourth_down_conversions"],
+        }
+    )
+    return pd.concat([home, away], ignore_index=True).sort_values(
+        ["season", "week", "game_id", "team_id"]
+    )
+
+
+def _pooled_prior_pbp_rate(
+    history: pd.DataFrame,
+    team_id: str,
+    season: int,
+    week: int,
+    numerator: str,
+    denominator: str,
+    *,
+    window: int,
+) -> float | None:
+    """Return a same-season pooled prior-game rate without synthesizing a zero.
+
+    A five-game rate is calculated as total conversions/touchdowns divided by total
+    attempts/opportunities across the five completed games. The target week and any
+    future weeks are excluded, including already-finished games within the target
+    calendar week.
+    """
+    prior = history[
+        (history["team_id"] == team_id)
+        & (history["season"] == season)
+        & (history["week"] < week)
+    ]
+    if len(prior) < window:
+        return None
+    recent = prior.sort_values(["week", "game_id"]).tail(window)
+    numerators = pd.to_numeric(recent[numerator], errors="coerce")
+    denominators = pd.to_numeric(recent[denominator], errors="coerce")
+    if numerators.isna().any() or denominators.isna().any():
+        return None
+    denominator_total = float(denominators.sum())
+    if denominator_total <= 0.0:
+        return None
+    return float(numerators.sum()) / denominator_total
+
+
+def attach_prior_pbp_efficiency(
+    frame: pd.DataFrame, *, window: int = MARGIN_WINDOW
+) -> pd.DataFrame:
+    """Attach strictly prior-game red-zone and conversion rates for both teams.
+
+    The PBP parser supplies only completed-game count primitives. This transformation
+    is the only model-frame path for them and is intentionally same-season and
+    earlier-week-only. Missing source data, insufficient history, and zero-denominator
+    windows remain null rather than receiving an invented rate.
+    """
+    if frame.empty:
+        return frame
+    out = frame.copy()
+    history = _team_pbp_efficiency(out)
+    rates = {
+        "red_zone_td_rate": ("off_red_zone_touchdowns", "off_red_zone_opportunities"),
+        "red_zone_td_rate_allowed": ("def_red_zone_touchdowns", "def_red_zone_opportunities"),
+        "third_down_conv_rate": ("off_third_down_conversions", "off_third_down_attempts"),
+        "third_down_conv_rate_allowed": (
+            "def_third_down_conversions",
+            "def_third_down_attempts",
+        ),
+        "fourth_down_conv_rate": ("off_fourth_down_conversions", "off_fourth_down_attempts"),
+        "fourth_down_conv_rate_allowed": (
+            "def_fourth_down_conversions",
+            "def_fourth_down_attempts",
+        ),
+    }
+    for rate_name, (numerator, denominator) in rates.items():
+        for side in ("home", "away"):
+            feature = f"{side}_{rate_name}_roll_5"
+            if history.empty or f"{side}_team_id" not in out.columns:
+                out[feature] = None
+                continue
+            values: list[float | None] = []
+            for row in out.itertuples(index=False):
+                values.append(
+                    _pooled_prior_pbp_rate(
+                        history,
+                        str(getattr(row, f"{side}_team_id")),
+                        int(row.season),
+                        int(row.week),
+                        numerator,
+                        denominator,
+                        window=window,
+                    )
+                )
+            out[feature] = values
     return out
 
 
