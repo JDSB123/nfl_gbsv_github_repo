@@ -12,6 +12,7 @@ from gbsv_nfl.domain.models import (
 from gbsv_nfl.features.builder import (
     build_game_feature_row,
     compute_rolling_epa,
+    compute_rolling_epa_carryover,
     consensus_moneyline_probabilities,
 )
 from gbsv_nfl.features.models import TeamGameStats
@@ -43,6 +44,34 @@ def test_compute_rolling_epa_strictly_prior_weeks() -> None:
     # If we request week 3, it should only use weeks 1 and 2.
     # Looking back 3 games should be None (only 2 exist)
     assert compute_rolling_epa("SEA", 2026, 3, stats, 3, "off") is None
+
+
+def test_carryover_epa_spans_seasons_but_never_leaks() -> None:
+    stats = [
+        # Prior season (2025) — end-of-year form carries into early 2026.
+        TeamGameStats("g-2025-16", 2025, 16, "SEA", 0.40, -0.10),
+        TeamGameStats("g-2025-17", 2025, 17, "SEA", 0.20, 0.00),
+        TeamGameStats("g-2025-18", 2025, 18, "SEA", 0.30, -0.20),
+        TeamGameStats("g-2026-01", 2026, 1, "SEA", 0.10, 0.10),
+        # A later game that must never count for an earlier target week.
+        TeamGameStats("g-2026-05", 2026, 5, "SEA", 9.00, 9.00),
+    ]
+
+    # Same-season rolling collapses to None in Week 2 (only one prior week this season).
+    assert compute_rolling_epa("SEA", 2026, 2, stats, 3, "off") is None
+
+    # Cross-season carryover produces a real prior in Week 2 from 2025 + 2026 W1.
+    week2 = compute_rolling_epa_carryover("SEA", 2026, 2, stats, 10, "off", min_games=4)
+    assert week2 is not None
+    # Recency weighting keeps the value inside the span of the four prior games.
+    assert 0.10 <= week2 <= 0.40
+
+    # Strictly pre-event: the Week 5 blowout never contaminates a Week 2 feature.
+    assert week2 < 1.0
+
+    # Below the minimum-games floor returns None instead of a noisy single-game prior.
+    sparse = [TeamGameStats("g-2026-01", 2026, 1, "SEA", 0.10, 0.10)]
+    assert compute_rolling_epa_carryover("SEA", 2026, 2, sparse, 10, "off", min_games=4) is None
 
 
 def test_feature_row_ignores_post_kickoff_data() -> None:

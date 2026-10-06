@@ -86,6 +86,13 @@ class GameFeatureRow:
     home_takeaways_roll_5: float | None = None
     away_takeaways_roll_5: float | None = None
 
+    # Cross-season recency-weighted EPA (leakage-safe, prior games spanning seasons).
+    # Gives early-season rows a real prior instead of collapsing to league mean.
+    home_off_epa_cross: float | None = None
+    away_off_epa_cross: float | None = None
+    home_def_epa_cross: float | None = None
+    away_def_epa_cross: float | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class TeamGameStats:

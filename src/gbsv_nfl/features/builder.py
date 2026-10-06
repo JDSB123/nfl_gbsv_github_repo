@@ -41,6 +41,51 @@ def compute_rolling_epa(
     return sum(values) / len(values)
 
 
+def compute_rolling_epa_carryover(
+    team_id: str,
+    target_season: int,
+    target_week: int,
+    stats: Sequence[TeamGameStats],
+    window: int,
+    epa_type: str,
+    *,
+    min_games: int = 4,
+    half_life_games: float = 8.0,
+) -> float | None:
+    """Recency-weighted team EPA from prior games spanning season boundaries.
+
+    Unlike :func:`compute_rolling_epa` (same-season, prior weeks only), this walks the
+    team's most recent ``window`` completed games regardless of season so early-season
+    weeks carry last season's end-of-year form instead of collapsing to ``None``.
+
+    Leakage-safe: a game counts only when its chronological key is strictly earlier than
+    the target game's ``(season, week)``. Older games are exponentially down-weighted by
+    ``half_life_games`` so a new season's fresh form dominates while a prior-season prior
+    still contributes. Returns ``None`` until at least ``min_games`` prior games exist.
+    """
+    target_key = int(target_season) * 64 + int(target_week)
+    prior_games = [
+        s
+        for s in stats
+        if s.team_id == team_id and (int(s.season) * 64 + int(s.week)) < target_key
+    ]
+    if len(prior_games) < min_games:
+        return None
+    prior_games.sort(key=lambda s: int(s.season) * 64 + int(s.week), reverse=True)
+    recent = prior_games[:window]
+    decay = 0.5 ** (1.0 / half_life_games)
+    weighted_sum = 0.0
+    weight_total = 0.0
+    for age, game in enumerate(recent):
+        weight = decay**age
+        value = game.off_epa if epa_type == "off" else game.def_epa
+        weighted_sum += weight * value
+        weight_total += weight
+    if weight_total == 0.0:
+        return None
+    return weighted_sum / weight_total
+
+
 def compute_rolling_cpoe(
     team_id: str,
     target_season: int,
@@ -612,5 +657,16 @@ def build_game_feature_row(
             5,
             "takeaways",
         ),
+        home_off_epa_cross=compute_rolling_epa_carryover(
+            record.game.home_team_id, record.game.season, record.game.week, team_stats, 10, "off"
+        ),
+        away_off_epa_cross=compute_rolling_epa_carryover(
+            record.game.away_team_id, record.game.season, record.game.week, team_stats, 10, "off"
+        ),
+        home_def_epa_cross=compute_rolling_epa_carryover(
+            record.game.home_team_id, record.game.season, record.game.week, team_stats, 10, "def"
+        ),
+        away_def_epa_cross=compute_rolling_epa_carryover(
+            record.game.away_team_id, record.game.season, record.game.week, team_stats, 10, "def"
+        ),
     )
-

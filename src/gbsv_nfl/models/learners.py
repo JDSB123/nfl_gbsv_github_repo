@@ -25,6 +25,7 @@ from sklearn.model_selection import KFold, cross_val_predict  # type: ignore[imp
 CURATED_RIDGE = "curated_ridge"
 CORE_CONTEXT_RIDGE = "core_context_ridge"
 PBP_AUGMENTED_RIDGE = "pbp_augmented_ridge"
+CROSS_SEASON_RIDGE = "cross_season_ridge"
 FULL_RIDGE = "full_ridge"
 LASSO_SELECT_RIDGE = "lasso_select_ridge"
 GBM_FULL = "gbm_full"
@@ -32,6 +33,7 @@ GBM_FULL = "gbm_full"
 REGRESSION_LEARNERS: tuple[str, ...] = (
     CURATED_RIDGE,
     PBP_AUGMENTED_RIDGE,
+    CROSS_SEASON_RIDGE,
     FULL_RIDGE,
     LASSO_SELECT_RIDGE,
     GBM_FULL,
@@ -44,6 +46,9 @@ FULL_FEATURE_LEARNERS: frozenset[str] = frozenset({FULL_RIDGE, LASSO_SELECT_RIDG
 # It remains distinct from broad full-feature candidates so bake-offs can evaluate the
 # named PBP signal family without confounding every research-only column.
 PBP_AUGMENTED_FEATURE_LEARNERS: frozenset[str] = frozenset({PBP_AUGMENTED_RIDGE})
+# Curated inputs plus cross-season recency-weighted EPA so early-season rows carry a real
+# prior instead of the league mean. Evaluated as a distinct named route in the bake-off.
+CROSS_SEASON_FEATURE_LEARNERS: frozenset[str] = frozenset({CROSS_SEASON_RIDGE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +84,7 @@ def fit_regressor(
         raise KeyError(f"unknown regression learner {learner!r}; known: {REGRESSION_LEARNERS}")
     y = y_train.astype(float).to_numpy()
 
-    if learner in (CURATED_RIDGE, PBP_AUGMENTED_RIDGE, FULL_RIDGE):
+    if learner in (CURATED_RIDGE, PBP_AUGMENTED_RIDGE, CROSS_SEASON_RIDGE, FULL_RIDGE):
         model = RidgeCV(alphas=RIDGE_ALPHA_GRID)
         model.fit(X_train, y, sample_weight=sample_weight)
         residuals = y - model.predict(X_train)

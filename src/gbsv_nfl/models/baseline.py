@@ -33,6 +33,7 @@ from gbsv_nfl.models.feature_policy import (
 )
 from gbsv_nfl.models.learners import (
     CORE_CONTEXT_RIDGE,
+    CROSS_SEASON_FEATURE_LEARNERS,
     CURATED_RIDGE,
     FULL_FEATURE_LEARNERS,
     PBP_AUGMENTED_FEATURE_LEARNERS,
@@ -1417,6 +1418,16 @@ PBP_AUGMENTED_REGRESSION_FEATURE_COLS: tuple[str, ...] = (
     *REGRESSION_FEATURE_COLS,
     *PBP_EFFICIENCY_FEATURE_COLS,
 )
+CROSS_SEASON_EPA_FEATURE_COLS: tuple[str, ...] = (
+    "home_off_epa_cross",
+    "away_off_epa_cross",
+    "home_def_epa_cross",
+    "away_def_epa_cross",
+)
+CROSS_SEASON_REGRESSION_FEATURE_COLS: tuple[str, ...] = (
+    *REGRESSION_FEATURE_COLS,
+    *CROSS_SEASON_EPA_FEATURE_COLS,
+)
 
 
 def regression_outcome(df: pd.DataFrame, target: str) -> pd.Series:
@@ -1532,6 +1543,8 @@ def walk_forward_regress_predict(
         feature_cols = _available_feature_columns(df)
     elif learner in PBP_AUGMENTED_FEATURE_LEARNERS:
         feature_cols = [column for column in PBP_AUGMENTED_REGRESSION_FEATURE_COLS if column in df]
+    elif learner in CROSS_SEASON_FEATURE_LEARNERS:
+        feature_cols = [column for column in CROSS_SEASON_REGRESSION_FEATURE_COLS if column in df]
     else:
         feature_cols = [column for column in REGRESSION_FEATURE_COLS if column in df]
     if line_column in df.columns and line_column not in feature_cols:

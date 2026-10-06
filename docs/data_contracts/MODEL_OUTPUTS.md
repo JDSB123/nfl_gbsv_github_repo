@@ -199,6 +199,18 @@ PBP red-zone and third/fourth-down conversion rates to candidate paths only. It 
 route unless a current-policy target-level bake-off records a gate-passing strict improvement.
 See [GAME_FEATURES.md](GAME_FEATURES.md) for rate definitions and timing rules.
 
+### Cross-season EPA challenger status
+
+`cross_season_ridge` is a narrowly registered challenger. It adds recency-weighted team EPA drawn
+from prior completed games that span season boundaries (`*_epa_cross` columns) so early-season rows
+carry a real prior instead of collapsing to the league mean. It is leakage-safe (a game counts only
+when its `(season, week)` is strictly earlier than the target) and is evaluated as a distinct named
+route in the bake-off. In the 2026-10-06 current-policy bake-off it changed exactly one cell
+(`home_team_total`, `skill_vs_training_mean` 0.04441 → 0.04483 — a noise-level gain) and beat the
+market on no cell, so production remains `independent:curated_ridge` for all 15 cells and staking
+remains `PASS`. It is not an active route unless a future bake-off records a robust gate-passing
+improvement.
+
 ## Serving policy
 
 - `staking_policy` is always `PASS` in this repository state.
