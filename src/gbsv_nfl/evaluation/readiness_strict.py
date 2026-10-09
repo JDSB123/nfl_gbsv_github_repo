@@ -322,7 +322,13 @@ def _load_artifacts(data_dir: Path) -> ArtifactBundle:
     root = data_dir / "pipeline"
     if not root.is_dir():
         return ArtifactBundle(None, [], {}, {}, (f"pipeline artifact root missing: {root}",))
-    directories = sorted(path for path in root.iterdir() if path.is_dir())
+    directories = sorted(
+        path
+        for path in root.iterdir()
+        if path.is_dir() and (path / "predictions.json").is_file()
+    )
+    if not directories:
+        directories = sorted(path for path in root.iterdir() if path.is_dir())
     if not directories:
         return ArtifactBundle(None, [], {}, {}, ("no pipeline artifact directories found",))
     directory = directories[-1]

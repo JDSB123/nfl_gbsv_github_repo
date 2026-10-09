@@ -37,6 +37,7 @@ from gbsv_nfl.models.feature_policy import (
     unverified_pre_event_feature_columns,
 )
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
+from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -223,8 +224,17 @@ def build_today_pick_card(
             "picks": picks,
             "blocked_count": len(blocked_rows),
             "blocked_reasons": _count_reasons(blocked_rows),
+            "human_summary": _human_summary(
+                game_rows=game_rows,
+                candidate_records=candidate_records,
+                official_bets=official_bets,
+                tracking_leans=tracking_leans,
+                observations=observations,
+                max_quote_age_hours=max_quote_age_hours,
+            ),
             "games": game_rows,
             "model_diagnostics": model_diagnostics,
+            "model_projection": _model_projection(model_diagnostics),
             "source_artifacts": {
                 "pipeline_dir": str(artifact_dir),
                 "features": str(artifact_dir / "features.json"),
@@ -1200,12 +1210,18 @@ def _score_row(
         if side in {"home", "over"}
         else quote.secondary_price_american
     )
+    # Market-relative validation for regression is proven only by the pre-registered
+    # forward closing-line-value gate (candidate_v4_forward_clv_gate). A model that only
+    # beats a training-mean baseline (candidate_v2_ridgecv_market_anchor) has NOT proven
+    # it beats the sportsbook, so it stays blocked. Classification clears Gate 1 directly.
+    clv_validated = model_quality == CLV_CANDIDATE_QUALITY
+    is_regression = prediction.get("model_kind") == "regression"
     decision = "PASS"
     reason = "edge below tracking threshold"
     if model_quality.endswith("_stub") or model_quality == "":
         decision = "DATA_QUALITY_BLOCK"
         reason = "model quality is not promotable"
-    elif prediction.get("model_kind") == "regression" and edge >= MIN_TRACKING_EDGE:
+    elif is_regression and not clv_validated and edge >= MIN_TRACKING_EDGE:
         decision = "DATA_QUALITY_BLOCK"
         reason = (
             "regression model lacks market-relative validation; "
@@ -1213,7 +1229,11 @@ def _score_row(
         )
     elif edge >= MIN_TRACKING_EDGE:
         decision = "LEAN"
-        reason = "positive model-vs-market edge; staking policy remains PASS"
+        reason = (
+            "forward-CLV-validated model edge; staking policy remains PASS"
+            if clv_validated
+            else "positive model-vs-market edge; staking policy remains PASS"
+        )
 
     return {
         **base,
@@ -1306,7 +1326,11 @@ def _load_latest_pipeline_artifacts(
     pipeline_root = data_dir / "pipeline"
     if not pipeline_root.is_dir():
         raise FileNotFoundError(f"pipeline artifact root missing: {pipeline_root}")
-    date_dirs = sorted(path for path in pipeline_root.iterdir() if path.is_dir())
+    date_dirs = sorted(
+        path
+        for path in pipeline_root.iterdir()
+        if path.is_dir() and (path / "predictions.json").is_file()
+    )
     if not date_dirs:
         raise FileNotFoundError("no pipeline artifact directories found")
     latest = date_dirs[-1]
@@ -1370,6 +1394,238 @@ def _count_reasons(rows: list[dict[str, Any]]) -> dict[str, int]:
         reason = str(row.get("reason"))
         counts[reason] = counts.get(reason, 0) + 1
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+# Ordered substring -> plain-English translations for block reasons. First match wins.
+_PLAIN_REASONS: tuple[tuple[str, str], ...] = (
+    ("market baseline unavailable", "No fresh sportsbook price before kickoff to compare against."),
+    (
+        "lacks market-relative validation",
+        "Model is calibrated but has not proven an edge over the sportsbook, so no pick.",
+    ),
+    ("is not promotable", "Model is not accurate enough to bet this market yet."),
+    ("missing prediction row", "No model prediction is available for this market."),
+    ("missing feature row", "Missing input data for this game."),
+    ("cannot price", "Not enough price data to evaluate this market."),
+)
+
+
+def _plain_reason(reason: str | None) -> str:
+    text = str(reason or "").strip()
+    if not text:
+        return "No pick."
+    lowered = text.lower()
+    for needle, friendly in _PLAIN_REASONS:
+        if needle in lowered:
+            return friendly
+    return text
+
+
+def _cell_projection_text(
+    *,
+    market: str,
+    kind: str | None,
+    mu: float | None,
+    prob: float | None,
+    line: float | None,
+    away_team: str,
+    home_team: str,
+) -> str | None:
+    """Plain-English description of the engine's own projection for one market."""
+    line_text = "no market line" if line is None else f"market line {line:g}"
+    if market == "moneyline":
+        if prob is None:
+            return None
+        return f"{home_team} win probability {prob * 100:.0f}% ({line_text})"
+    if mu is None:
+        return None
+    if market == "spread":
+        side = home_team if mu >= 0 else away_team
+        return f"projected margin {abs(mu):.1f} toward {side} ({line_text})"
+    if market == "total":
+        return f"projected total {mu:.1f} points ({line_text})"
+    if market == "away_team_total":
+        return f"projected {away_team} points {mu:.1f} ({line_text})"
+    if market == "home_team_total":
+        return f"projected {home_team} points {mu:.1f} ({line_text})"
+    return None
+
+
+def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
+    """A plain-English view of what the prediction engine actually projected.
+
+    Additive and read-only. Surfaces the engine's own per-market projections (already
+    computed in ``model_diagnostics``) so they are visible even when a market is not an
+    actionable bet. A projection is labelled ACTIONABLE only when the model passed the
+    pre-registered forward closing-line-value gate; otherwise it is RESEARCH_ONLY.
+    """
+    games: list[dict[str, Any]] = []
+    validated_total = 0
+    for game in model_diagnostics.get("games", []):
+        away = str(game.get("away_team_id"))
+        home = str(game.get("home_team_id"))
+        projections: list[dict[str, Any]] = []
+        for cell in game.get("cells", []):
+            model = cell.get("model", {})
+            market = str(cell.get("market"))
+            if not model.get("available"):
+                projections.append(
+                    {
+                        "segment": cell.get("segment"),
+                        "market": market,
+                        "available": False,
+                        "status": "UNAVAILABLE",
+                        "projection": None,
+                        "note": str(model.get("reason") or "projection unavailable"),
+                    }
+                )
+                continue
+            quality = model.get("quality")
+            validated = quality == CLV_CANDIDATE_QUALITY
+            validated_total += int(validated)
+            text = _cell_projection_text(
+                market=market,
+                kind=model.get("kind"),
+                mu=_as_float(model.get("mu")),
+                prob=_as_float(model.get("p_calibrated_at_artifact_line")),
+                line=_as_float(model.get("artifact_line")),
+                away_team=away,
+                home_team=home,
+            )
+            projections.append(
+                {
+                    "segment": cell.get("segment"),
+                    "market": market,
+                    "available": True,
+                    "status": "ACTIONABLE" if validated else "RESEARCH_ONLY",
+                    "projection": text,
+                    "model_probability": _as_float(
+                        model.get("p_calibrated_at_artifact_line")
+                    ),
+                    "model_value": _as_float(model.get("mu")),
+                    "market_line": _as_float(model.get("artifact_line")),
+                    "validated_vs_closing_line": validated,
+                }
+            )
+        games.append(
+            {
+                "matchup": f"{away} @ {home}",
+                "kickoff_central": game.get("kickoff_central"),
+                "projections": projections,
+            }
+        )
+
+    game_count = len(games)
+    headline = (
+        f"The prediction engine ran and projected all 15 markets on {game_count} game(s). "
+        f"{validated_total} market(s) are validated as actionable; the rest are "
+        "research-only projections."
+    )
+    return {
+        "headline": headline,
+        "validated_actionable_count": validated_total,
+        "validation_rule": (
+            "A projection becomes an actionable pick only after the model has beaten the "
+            "sportsbook closing line over >=200 games (forward closing-line-value gate). "
+            "Research-only projections are the engine's honest estimate but have not "
+            "proven an edge over the market."
+        ),
+        "games": games,
+    }
+
+
+def _human_summary(
+    *,
+    game_rows: list[dict[str, Any]],
+    candidate_records: list[NflverseScheduleRecord],
+    official_bets: list[dict[str, Any]],
+    tracking_leans: list[dict[str, Any]],
+    observations: tuple[OddsObservation, ...],
+    max_quote_age_hours: int,
+) -> dict[str, Any]:
+    """A deterministic, plain-English view of the card for non-technical readers.
+
+    Purely additive: it summarizes the same decisions already present in ``games``
+    and never changes, hides, or overrides any raw field or decision.
+    """
+    rows_by_game: dict[str, list[dict[str, Any]]] = {}
+    for row in game_rows:
+        rows_by_game.setdefault(str(row.get("game_id")), []).append(row)
+
+    games: list[dict[str, Any]] = []
+    for record in candidate_records:
+        game = record.game
+        rows = rows_by_game.get(game.game_id, [])
+        bet = sum(1 for r in rows if r.get("decision") == "BET")
+        lean = sum(1 for r in rows if r.get("decision") == "LEAN")
+        blocked = sum(1 for r in rows if r.get("decision") == "DATA_QUALITY_BLOCK")
+        if bet:
+            status = f"{bet} official bet(s)"
+        elif lean:
+            status = f"No bets. {lean} tracking lean(s) only"
+        else:
+            status = f"No pick — all {len(rows) or 15} markets blocked"
+        top_reason = None
+        if not bet and not lean:
+            reasons = [
+                str(r.get("reason"))
+                for r in rows
+                if r.get("decision") == "DATA_QUALITY_BLOCK"
+            ]
+            if reasons:
+                top_reason = _plain_reason(max(set(reasons), key=reasons.count))
+        games.append(
+            {
+                "matchup": f"{game.away_team_id} @ {game.home_team_id}",
+                "kickoff_central": central_label(game.scheduled_start_utc),
+                "status": status,
+                "blocked_markets": blocked,
+                "lean_markets": lean,
+                "bet_markets": bet,
+                "why": top_reason,
+            }
+        )
+
+    game_count = len(candidate_records)
+    if official_bets:
+        headline = f"{len(official_bets)} official bet(s) today."
+    elif tracking_leans:
+        headline = (
+            f"No official bets. {len(tracking_leans)} tracking lean(s) "
+            f"across {game_count} game(s) — informational only."
+        )
+    elif game_count == 0:
+        headline = "No games in the window."
+    else:
+        headline = (
+            f"No bets today. {game_count} game(s) checked; every market is blocked "
+            "because the model has no proven edge or no fresh price is available."
+        )
+
+    if observations:
+        odds_status = "FRESH"
+        odds_message = (
+            f"{len(observations)} sportsbook price(s) captured within the last "
+            f"{max_quote_age_hours}h."
+        )
+    else:
+        odds_status = "NO_FRESH_ODDS"
+        odds_message = (
+            f"No sportsbook prices captured within the last {max_quote_age_hours}h — "
+            "odds are stale, so no market comparison is possible."
+        )
+
+    return {
+        "headline": headline,
+        "action": "NO_BET" if not official_bets else "BET_AVAILABLE",
+        "odds_freshness": {
+            "status": odds_status,
+            "message": odds_message,
+            "fresh_quote_count": len(observations),
+            "window_hours": max_quote_age_hours,
+        },
+        "games": games,
+    }
 
 
 def _as_float(value: Any) -> float | None:

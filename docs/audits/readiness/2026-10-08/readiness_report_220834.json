@@ -1,0 +1,1797 @@
+{
+  "ready": false,
+  "generated_at_utc": "2026-10-08T22:08:33.434240+00:00",
+  "quote_date_utc": "2026-10-08",
+  "blockers": [
+    "model quality is still stub for required targets: away_team_total_1h, away_team_total_1q, home_cover_1q, home_team_total_1q, home_win, home_win_1h, home_win_1q, over, over_1h, over_1q"
+  ],
+  "evidence": {
+    "freshness": {
+      "last_observation_utc": "2026-10-08T21:22:09+00:00",
+      "observation_count": 2204,
+      "games_covered": 29,
+      "quoted_cell_count_distribution": {
+        "2": 47,
+        "3": 190,
+        "8": 4,
+        "9": 15,
+        "11": 6,
+        "13": 10,
+        "15": 5
+      },
+      "provider": "the_odds_api",
+      "date": "2026-10-08"
+    },
+    "coverage": {
+      "report_count": 277,
+      "full_15_count": 5
+    },
+    "serving_window": {
+      "start_utc": "2026-10-08T14:08:33.434240+00:00",
+      "end_utc": "2026-10-08T22:08:33.434240+00:00",
+      "max_observation_age_hours": 8,
+      "observation_count": 2204
+    },
+    "pipeline": {
+      "directory": "data/pipeline/2026-10-08",
+      "errors": [],
+      "run_completed_utc": "2026-10-08T21:36:00.694641+00:00",
+      "max_prediction_age_hours": 168,
+      "ingestion_error_count": 0,
+      "source_gap_count": 0,
+      "manifest": {
+        "season": 2026,
+        "run_started_utc": "2026-10-08T21:22:07.252218+00:00",
+        "run_completed_utc": "2026-10-08T21:36:00.694641+00:00",
+        "continue_on_ingestion_error": true,
+        "ingestion_errors": [],
+        "ingestion_skips": [
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4a4cf52c-9049-5790-a82c-f5608fd53dd2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ba1f222c-5763-57a2-8e65-f881e3aee419 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0de881d4-6d32-5410-b9c8-db015662bc15 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-78a4d1f1-ae59-50f1-944c-060ed8b9d131 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-707a2323-5c85-5736-aa89-a11e6a394b6d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-78da9749-5272-5c85-afeb-af8da18e089d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-da4a137f-4977-5e6d-acb5-e6ff6289b8e9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-bab5ca05-741e-5fd6-bff0-447ab733dcfc not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-fc6d3c94-a910-542f-b69e-b91b2b3731a8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ed35d079-e07e-5341-937a-e1002e38352c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3ab7de30-3d27-5515-98c3-372b1989df63 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-55eef85b-e959-5149-b560-fb50d5a984c2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ecc57382-a200-5301-a50f-f3db2e76c24f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-b33b0afb-0831-5de7-9681-7ffcb22190df not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-52ddfb5f-ed1b-5596-b32d-78618a28911c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c466aecf-32f8-5d6b-8552-c7356b591619 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3fbe1680-ee38-5fc5-8c3f-290e196a4be5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f2f90262-b480-5180-8ab4-2e1b6f3def63 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1b559e4e-518b-53e0-b5bc-dd5ecd0fe403 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7d504377-a351-5a82-aa3a-3f13adb09e73 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8720e7a2-cf78-5235-a628-4ed502433edc not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e948dbce-a5fa-51af-9117-3b3afa6a9edb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-039ad15e-73c6-5da8-803b-6bfe256fd1b8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-98040b3d-b58d-5137-ab14-26d926b4a076 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-50fbea33-8a30-5be2-8aa2-344936cc6c66 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4f3e84f0-26f9-5a90-8e22-0f843e6b9d82 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-529241f2-bdd2-56a1-800f-0b5781f5388f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-93d34527-3938-51fe-bf90-ad0e10f3e4ec not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-06020bc7-ae1a-53dd-820e-e7e32c9498a2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ccfa5dfa-625a-5e08-b81c-873abd317038 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-928031cf-3ec1-58de-9ae8-c77c41a75375 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5ba2733a-4dec-5e28-91c6-b889bf11e063 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-19d86f0e-831d-5e44-a3c2-b93f5b1221f7 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f8b322f1-3b69-5e68-9e4d-4d5c7e40c2c0 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-26adeec6-7868-5a34-bb1b-3acab0bc41ff not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9427bf10-8654-52ef-8b8f-0ebac4721d30 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-eac2b3d2-0611-5df8-af07-579e8fe474b7 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8ee953db-1f04-544e-8476-0574fd10425b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-583e05da-b89c-5988-910c-060ced0ee8b4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-938dc8b9-a71c-5a54-ac78-799f05cff2e4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-a5d06d73-ec3c-54a3-9001-65e9211d87c9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-bad5e3c4-396b-54e6-b44b-033d5dbf21cb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-87f7e0aa-a25e-5cac-b68d-ca9135fed5d9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f9519019-b396-549d-bb29-bc370de9fdbb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-47b7e7f1-76a2-5762-a7ef-42916ade19a2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-48153679-3f66-5453-9ccc-2a0262abd044 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-15cce943-618b-5c62-adf7-9f5bca12099f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-00e010b4-a98b-5555-9a2f-266c6ea4637a not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-65b367d2-faa6-5b02-8d2e-22d541d0eaf5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-17ac1a93-1b96-5519-bf9b-a8bf5a1402f4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0455bc49-56fb-5b72-80e6-e17fef273efb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ead680d6-d89a-5e24-b1a8-006bf030f7f9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-abaa61d1-18f9-5033-be3f-be6f4dc9e7d9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-12a3bbd1-86c3-5572-88c0-b363f91c15f7 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-dd7033c3-342b-598c-92e9-740c21248d0d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5adb4ce2-0a74-5f4d-8e9d-74cfbf698038 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f584cb10-b58f-5770-992c-b559610c7cb2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6665117e-cc4f-5ee8-8b48-40c86db3ae99 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4daeca03-041b-5d4b-9e29-47202bc9529f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5eb497be-0588-5a81-9b1d-a3c560381c20 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-a72623a8-0f35-5049-9491-1d89ecf36649 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-727aae4e-f8c2-525b-b52e-2a68e11f6f5d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5c517903-c411-51c7-aad3-a355ab894d3e not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3da0cf07-a177-5c8c-b408-ff40cdc571c5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-341225f0-df87-5782-9d89-b086e5e1535b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8a39ed90-0a73-500b-8285-3b3ae185defe not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7540c472-18e4-531c-9c9c-8c6a8586b1a9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9b83beb8-f051-54db-8f8b-11873b42e84b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8b105665-d23d-5e5b-824a-a065203070dc not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c0b1421b-8f99-5661-adca-fbf143e7e4c6 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-34047bc5-ccc0-568f-beb3-57836c3122f1 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-47233f11-8895-5925-b619-43ff2a2b2fdf not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d9d0ebe7-4395-5d28-940b-576d6970df94 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-47cffd8c-bfc1-52c2-9544-4e2771c4ed1b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0f747a1c-0229-562a-8c3a-dc6bad1aae7e not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4d77826c-d191-5abc-9e2a-3bd76bee82ed not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-deacc8c1-3173-5ce3-adc6-4e27beb95d57 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ef5bd84f-a78a-52e0-8b29-a77b94349c58 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-94aec342-b5e9-56aa-b8ab-dd35864ff6fa not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-61ef021d-fe47-5465-8f11-108a6d62320f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f74cc974-fab1-50e1-9c75-8b27245c6fe5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-cef3e45e-31aa-5250-a400-fbfa880e486c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0b71e516-22ac-5549-9b28-43b3c4be4dcf not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-44412b1a-371b-5fa1-8264-02184e3913d8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9b5769f1-6e20-5fd5-8a2e-f0deb677b858 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-74bd13b9-1e92-52ff-8d3e-cfae9e388557 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e97bb72d-c679-54e9-ad19-b6795933c3b7 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-51f6c65a-5dff-5747-a261-8e7ad503b7b8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-b45853c4-3ddd-5acf-8a1b-83ca3bdfb2e2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-2fbf0d01-07ae-50ed-8e8b-9da57a281577 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8687a3f9-1563-5159-8f0f-ea6d8d640ad0 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-870942ea-7dc6-5c5a-b7cc-ecdacc33c4f9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e40d386b-efa9-598a-8e5b-22e0de8aaeec not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-65363d06-1af9-5b82-b1b8-8eaa2800eaa2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3fd3cb4e-0c9a-58ca-a6e2-c96b7c00e565 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-b4585346-fced-5f80-9f85-6f9ff249105f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1e796d58-d5a3-519e-891a-f4fc5ea36935 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-38d73b9e-c3ac-5acb-998b-b2e895a3bd50 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-73f6fbdc-8115-581a-afe0-7fbb517e48ce not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3c2f03ab-889f-59d8-9ff4-64f720932a5c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d3432e5e-8a63-587d-98eb-2e778f541b29 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-839cec28-9239-55a1-8cbb-bd49b752c28c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f9d5dede-89b2-5701-8954-588071c03fe1 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-894bdbad-4ed1-558e-9271-f07d1e6b3917 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ab148e79-1d84-5a92-9369-bb782fbafd62 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9c6e0a33-9cf2-51a1-adf3-5112537d419a not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c3683cab-cdc1-5d60-9ddf-fb454baf444b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-120ff518-6138-5811-9051-3e9f5830133d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3e08ca28-a444-5f43-821d-c452d9ec9b18 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1d58c6b1-b107-5dc1-a87c-f1158729566a not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1b6bcdbd-cff0-5445-aff6-119110d5e4b9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0f755c55-8680-5730-a878-e9c7126d3fea not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9fd99b41-d56b-598a-a614-3ea4e7c1866d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d054d326-f6a8-5847-aa31-dff1ce0c19a8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0bb56d30-691e-5fa6-9d25-3de114405a66 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6ab3ab21-7583-5871-ba4a-52674fd1e81a not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-99e5833d-02a7-527e-aa59-017f0c93042f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-78777335-f4eb-5e45-9740-22c2edcaf3de not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8a15db7d-ea56-51e0-b596-d2ddf51a6b50 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1f8b6c18-2cb5-5402-ae47-9b78955f4d53 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-88d0abb6-c8e3-503b-b706-fd71c421473f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-85fc1485-91cb-515a-9296-396e14ef9f12 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-207639f6-4201-53fa-a3ac-bb6ed260cadf not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8d255c0b-b0bb-5610-84ec-4eeae85b7e42 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-78570259-52a7-52e6-bd6a-ced967438c70 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-bac3e497-6c00-5d26-8c20-b8c69231381f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7c9350e3-74b3-5a3d-90e5-53a38a27e082 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5166b28a-6089-57c2-b970-498576509d71 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-f84a8f7d-7b87-58d0-9820-9876dceadfb5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-fb9424b8-35be-598b-84f7-7a36f204a360 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-12997189-446a-5827-a86c-c2e001d3d988 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6a2aed28-722d-533a-9657-ba5370effd60 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c8d336e3-f9c1-5167-a4b4-3b8d31260889 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e19e988e-b690-565d-82ac-bc0f9cdb2017 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-072f72bd-e357-50d6-bfcc-baad9f6bfefd not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ea36ea0d-3b5e-5265-8693-311d0107181b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-579f1ce1-dfca-55f3-9db4-b8e755bfb175 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-81c22449-2c7c-54eb-8d3e-08aae480738c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c3311d5e-6543-5f67-969c-cc28cafc1ad2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-94cecafd-33fe-52e5-8caa-eb2913e94407 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-93eb0e7c-90ad-536e-9219-25046e30dbb3 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-dc625462-3f3f-5a86-93d9-a5b321f1a05f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ead534a6-0db8-5ccd-b0bf-aaac31f709c2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d30f7e9e-0c98-5595-974e-bfa77f9cb17f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d84f93fd-0c96-5769-9eba-2a0d5b7b0f17 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-d9fc0e5c-b394-549c-b91e-a0fbf2da20f4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-cad36dd1-9ee1-5525-b5eb-797e889fd734 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8bdc61b8-e015-5b44-81b0-b5b3cae783bb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-343bd500-92b0-5625-a574-63745b716e89 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-aea462a6-60e9-5216-aafd-436876a81263 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-a2614bae-5d17-582e-8682-21822827079b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-9cdca978-7b25-521c-8f3e-5e8e0c6fcda0 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4512942e-3af3-5cf6-bf19-2ae1fd6afcd4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c30bea3d-75be-59ef-843a-104f30ed337d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6245f8c1-9839-58b6-bb72-849c6670e7a3 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e6a4f863-10eb-5ba6-bde4-95c5f4e4ede9 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-183ef413-a359-5fd8-bee4-12b30bc9d05d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-983f70fd-5627-5d9b-a4c3-2b0943b7eb31 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-c156e5b1-d96e-5336-953b-b96adf27289e not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-01f0d85e-3fac-5e79-affa-9e317131f598 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-95ab6188-9fd8-59e0-a0d3-8ebc6bd752fe not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e462e305-c981-5e9e-ae84-9b65c74a8c1a not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-5c691db4-4982-55d5-8a85-c1c3b156ef81 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3e55088e-3250-590c-9d07-906eb54176c3 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-49e5aa9b-bb17-5f6b-9eda-2f219d22c6a4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-77dbcec8-54d8-5fbf-90fb-2450735684d5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6d9346b8-7196-5afd-b530-30dc0e93e082 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-900a8087-a50a-5428-8ae9-82cd00ea1481 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-b34d58a8-edd9-5841-930d-58bc63990859 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-67b750e5-c012-5c4b-a611-64ca6152abdb not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4f75f049-e04b-5a9e-bbdc-465e0d9945b4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1d96c630-695a-5635-a19c-07f0e2b4625d not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e3649dd3-973b-560b-a9bb-990c8abccec2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ab1999fa-1273-57b4-903f-5ddb355d8294 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-27833ca6-a24b-5e6b-9015-073d017ec27f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-4ae887c5-f7e2-55ea-a855-6e0b003bca36 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-1ff1db8f-293b-5ebe-9dd9-161596ae23e5 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-31706b18-274f-5064-b0f2-6f1c3c6985bc not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-079321a4-7257-594d-8061-022b75865e59 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7dbc65ab-3947-5b66-83c0-0669867615df not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-ec5f31b5-fb98-5e3c-a26e-85edf29b946f not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-6c235149-f243-5402-a7df-a92dcc07c7ea not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-a60acdb3-7470-5f58-b5ba-1010db0e24cf not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3e172d4f-9394-527e-95de-e3aadac12f9b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8da3dc96-e5a6-5058-abc6-7d2501dc2af1 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-a2a22c5b-5a44-5777-a242-215d30306fb8 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-2405779d-35eb-5f2c-b7a3-480d1d1ae81c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-227641f6-5d82-51bd-8613-4a8b80f66d01 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-31c2faca-f105-545f-a6ba-201f5a6bc5ef not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-96efe294-ce4f-58d7-b133-89d5e7e388cf not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8f0c99cd-497c-5a65-a78b-c5f0d07f0a6b not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-e5caef99-e00f-5deb-bb33-f030fa1c441e not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-51595e3a-b273-5875-9d71-4375397749a7 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-58960b41-9b3a-5b01-a020-7ed06f76df39 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-b35884e1-c6e4-55e9-b6f0-3818dc7784e4 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7176cc46-c70a-5c63-b45a-759fd4510a1e not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-be0d6df9-9a86-56c6-9b5f-13f153fbf343 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-db090b5b-d721-5d44-9f67-f394c2c1ac2c not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-7d45ddb1-bac7-5eb6-8735-0e3288547549 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-0a7f8a91-4274-569f-a1ae-ce7665ddbab0 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-71af3929-0f42-5390-af09-5d3beff55bef not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3b9473a1-ef90-5806-93ea-6af03025e1ff not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-8c985eaf-3912-5d33-b8a6-7c9b9e942ae2 not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-364b28a4-8af1-539d-b656-47a46ffda2da not fetched"
+          },
+          {
+            "stage": "virtual_crossing",
+            "reason": "weather venue limit 3 reached; game nfl-3353ea25-90e5-52e6-b9fc-7e553ee2c15f not fetched"
+          }
+        ],
+        "weather_venue_limit": 3,
+        "weather_rows_persisted": 96,
+        "source_gaps": [],
+        "fold_skips_by_target": {
+          "home_win": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient labelled training rows: 0 < 10"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "no eligible model inputs after point-in-time availability filtering"
+            }
+          ],
+          "home_cover": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "over": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "home_win_1h": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient labelled training rows: 0 < 10"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "no eligible model inputs after point-in-time availability filtering"
+            },
+            {
+              "fold_id": "2022_W3",
+              "reason": "no eligible model inputs after point-in-time availability filtering"
+            }
+          ],
+          "home_cover_1h": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "over_1h": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "home_win_1q": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient labelled training rows: 0 < 10"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "no eligible model inputs after point-in-time availability filtering"
+            },
+            {
+              "fold_id": "2022_W3",
+              "reason": "no eligible model inputs after point-in-time availability filtering"
+            }
+          ],
+          "home_cover_1q": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "over_1q": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "away_team_total_1q": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "home_team_total_1q": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "away_team_total_1h": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "home_team_total_1h": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "away_team_total": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ],
+          "home_team_total": [
+            {
+              "fold_id": "2022_W1",
+              "reason": "insufficient outcome-labelled training rows: 0 < 30"
+            },
+            {
+              "fold_id": "2022_W2",
+              "reason": "insufficient outcome-labelled training rows: 16 < 30"
+            }
+          ]
+        },
+        "train_min_season": 2022,
+        "dataset_seasons": [
+          2022,
+          2023,
+          2024,
+          2025,
+          2026
+        ],
+        "dataset_row_count": 1411,
+        "model_input_policy_version": "pre_event_inputs_v1",
+        "production_variants": {
+          "home_win": "independent:curated_ridge",
+          "home_cover": "independent:curated_ridge",
+          "over": "independent:curated_ridge",
+          "home_win_1h": "independent:curated_ridge",
+          "home_cover_1h": "independent:curated_ridge",
+          "over_1h": "independent:curated_ridge",
+          "home_win_1q": "independent:curated_ridge",
+          "home_cover_1q": "independent:curated_ridge",
+          "over_1q": "independent:curated_ridge",
+          "away_team_total_1q": "independent:curated_ridge",
+          "home_team_total_1q": "independent:curated_ridge",
+          "away_team_total_1h": "independent:curated_ridge",
+          "home_team_total_1h": "independent:curated_ridge",
+          "away_team_total": "independent:curated_ridge",
+          "home_team_total": "independent:curated_ridge"
+        }
+      },
+      "model_quality": {
+        "model_quality": "walk_forward_logistic_stub",
+        "quality_blockers": [
+          "no skill over no-vig market baseline: -0.004131901396646098"
+        ],
+        "prediction_count": 20653,
+        "model_input_policy_version": "pre_event_inputs_v1",
+        "target_quality": {
+          "home_win": {
+            "model_kind": "classification",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_logistic_stub",
+            "quality_blockers": [
+              "no skill over no-vig market baseline: -0.004131901396646098"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "labeled_rows": 1169,
+              "logloss_model": 0.610269187025549,
+              "logloss_constant": 0.6882006105793786,
+              "skill_vs_constant": 0.11323939902962477,
+              "brier_model": 0.21136247082782864,
+              "calibration_error": 0.025478912895786673,
+              "market_rows": 1169,
+              "logloss_market": 0.6077579909339861,
+              "skill_vs_market": -0.004131901396646098,
+              "clv_mean": 0.003535686304381033,
+              "clv_median": 0.0,
+              "clv_sample_n": 264
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 264,
+              "min_games": 200,
+              "mean_signed_clv": 0.003535686304381033,
+              "lower_95_bca": 0.0006466376698741916,
+              "beat_close_rate": 0.17424242424242425,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "beat-close rate 0.174 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_cover": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "candidate_v2_ridgecv_market_anchor",
+            "quality_blockers": [],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 12.895392796019856,
+              "rmse_training_mean": 13.877493306343833,
+              "skill_vs_training_mean": 0.07076930167748874,
+              "mae_model": 9.981115085884316,
+              "coverage_1sigma": 0.6934244235695987,
+              "mse_gain_mean": 26.293665103977116,
+              "mse_gain_lower_95": 18.624822647241192,
+              "priced_market_rows": 1371,
+              "direct_market_line_rows": 264,
+              "schedule_close_line_rows": 1107,
+              "clv_mean": 0.00013589338233265593,
+              "clv_median": 0.0,
+              "clv_sample_n": 240
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 240,
+              "min_games": 200,
+              "mean_signed_clv": 0.00013589338233265593,
+              "lower_95_bca": -0.00039723894419874437,
+              "beat_close_rate": 0.058333333333333334,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00040",
+                "beat-close rate 0.058 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "over": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=5.1423, lower_95=-0.8578"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 13.535981226182603,
+              "rmse_training_mean": 13.724616751731944,
+              "skill_vs_training_mean": 0.01374432007549764,
+              "mae_model": 10.684453798418044,
+              "coverage_1sigma": 0.6994022203245089,
+              "mse_gain_mean": 5.142317226353198,
+              "mse_gain_lower_95": -0.8578423469922578,
+              "priced_market_rows": 1371,
+              "direct_market_line_rows": 264,
+              "schedule_close_line_rows": 1107,
+              "clv_mean": -7.033490583241753e-05,
+              "clv_median": 0.0,
+              "clv_sample_n": 241
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 241,
+              "min_games": 200,
+              "mean_signed_clv": -7.033490583241753e-05,
+              "lower_95_bca": -0.00035301350532763114,
+              "beat_close_rate": 0.04149377593360996,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00035",
+                "beat-close rate 0.041 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_win_1h": {
+            "model_kind": "classification",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_logistic_stub",
+            "quality_blockers": [
+              "no skill over constant training-rate baseline: -0.027338644803737377",
+              "insufficient no-vig market baseline rows: 23 < 100"
+            ],
+            "metrics": {
+              "prediction_rows": 1363,
+              "labeled_rows": 1070,
+              "logloss_model": 0.7090023454060365,
+              "logloss_constant": 0.6901349900465237,
+              "skill_vs_constant": -0.027338644803737377,
+              "brier_model": 0.2520708621931692,
+              "calibration_error": 0.0532034588590657,
+              "market_rows": 23,
+              "logloss_market": 0.6632034151726116,
+              "skill_vs_market": 0.01142153281664915,
+              "clv_mean": 0.004145901188232477,
+              "clv_median": 0.0,
+              "clv_sample_n": 29
+            },
+            "prediction_count": 1363,
+            "fold_skip_count": 3,
+            "clv_gate": {
+              "games_scored": 29,
+              "min_games": 200,
+              "mean_signed_clv": 0.004145901188232477,
+              "lower_95_bca": -0.0003598695431256118,
+              "beat_close_rate": 0.3793103448275862,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 29 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00036",
+                "beat-close rate 0.379 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_cover_1h": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "candidate_v2_ridgecv_market_anchor",
+            "quality_blockers": [],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 10.020570488250204,
+              "rmse_training_mean": 10.39560213258143,
+              "skill_vs_training_mean": 0.03607599055333399,
+              "mae_model": 7.920224445082181,
+              "coverage_1sigma": 0.7216054654141759,
+              "mse_gain_mean": 7.6567107889406545,
+              "mse_gain_lower_95": 4.322269284815043,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -0.003075062927931273,
+              "clv_median": 0.0,
+              "clv_sample_n": 28
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 28,
+              "min_games": 200,
+              "mean_signed_clv": -0.003075062927931273,
+              "lower_95_bca": -0.007400327414153265,
+              "beat_close_rate": 0.21428571428571427,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 28 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00740",
+                "beat-close rate 0.214 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "over_1h": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=1.5606, lower_95=-0.6876"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 8.886418242480143,
+              "rmse_training_mean": 8.973797525178178,
+              "skill_vs_training_mean": 0.009737157814500574,
+              "mae_model": 7.0841443593954425,
+              "coverage_1sigma": 0.6874466268146883,
+              "mse_gain_mean": 1.5606128426101153,
+              "mse_gain_lower_95": -0.6876477584041814,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -3.662670608535096e-05,
+              "clv_median": 0.0,
+              "clv_sample_n": 29
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 29,
+              "min_games": 200,
+              "mean_signed_clv": -3.662670608535096e-05,
+              "lower_95_bca": -0.0028482165664834892,
+              "beat_close_rate": 0.2413793103448276,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 29 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00285",
+                "beat-close rate 0.241 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_win_1q": {
+            "model_kind": "classification",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_logistic_stub",
+            "quality_blockers": [
+              "no skill over constant training-rate baseline: -0.04448473338366088",
+              "insufficient no-vig market baseline rows: 22 < 100"
+            ],
+            "metrics": {
+              "prediction_rows": 1363,
+              "labeled_rows": 901,
+              "logloss_model": 0.7231534975168261,
+              "logloss_constant": 0.6923543010285407,
+              "skill_vs_constant": -0.04448473338366088,
+              "brier_model": 0.2616995804040306,
+              "calibration_error": 0.07820419527742277,
+              "market_rows": 22,
+              "logloss_market": 0.7246910710030019,
+              "skill_vs_market": 0.016158536863255746,
+              "clv_mean": 0.0018938606545685795,
+              "clv_median": 0.0,
+              "clv_sample_n": 29
+            },
+            "prediction_count": 1363,
+            "fold_skip_count": 3,
+            "clv_gate": {
+              "games_scored": 29,
+              "min_games": 200,
+              "mean_signed_clv": 0.0018938606545685795,
+              "lower_95_bca": -0.0015886103935040888,
+              "beat_close_rate": 0.20689655172413793,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 29 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00159",
+                "beat-close rate 0.207 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_cover_1q": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=0.7389, lower_95=-0.2310"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 6.3676124132184295,
+              "rmse_training_mean": 6.425370234425809,
+              "skill_vs_training_mean": 0.008989026172830372,
+              "mae_model": 5.025249452119225,
+              "coverage_1sigma": 0.6840307429547395,
+              "mse_gain_mean": 0.7388948044717417,
+              "mse_gain_lower_95": -0.2310176808642106,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -0.0013184182387513538,
+              "clv_median": 0.0,
+              "clv_sample_n": 28
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 28,
+              "min_games": 200,
+              "mean_signed_clv": -0.0013184182387513538,
+              "lower_95_bca": -0.004080971660679429,
+              "beat_close_rate": 0.25,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 28 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00408",
+                "beat-close rate 0.250 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "over_1q": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=-0.2029, lower_95=-0.7231",
+              "no skill over training-mean baseline: skill=-0.0032 (rmse_model=5.616, rmse_mean=5.598)"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 5.616351391434541,
+              "rmse_training_mean": 5.598258216333251,
+              "skill_vs_training_mean": -0.0032319293612612654,
+              "mae_model": 4.5407785032441765,
+              "coverage_1sigma": 0.6823228010247652,
+              "mse_gain_mean": -0.20290789532595055,
+              "mse_gain_lower_95": -0.7231128625647528,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -0.000469011745781941,
+              "clv_median": 0.0,
+              "clv_sample_n": 29
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 29,
+              "min_games": 200,
+              "mean_signed_clv": -0.000469011745781941,
+              "lower_95_bca": -0.0020893530626730785,
+              "beat_close_rate": 0.1724137931034483,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 29 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00209",
+                "beat-close rate 0.172 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "away_team_total_1q": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=-0.2553, lower_95=-0.6209",
+              "no skill over training-mean baseline: skill=-0.0074 (rmse_model=4.190, rmse_mean=4.160)"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 4.19043550428618,
+              "rmse_training_mean": 4.1598602056605545,
+              "skill_vs_training_mean": -0.007350078395427673,
+              "mae_model": 3.4986898419052355,
+              "coverage_1sigma": 0.7421007685738685,
+              "mse_gain_mean": -0.25531278494390125,
+              "mse_gain_lower_95": -0.6209162537314216,
+              "priced_market_rows": 27,
+              "direct_market_line_rows": 27,
+              "schedule_close_line_rows": 0,
+              "clv_mean": 6.683546371524038e-05,
+              "clv_median": 0.0,
+              "clv_sample_n": 22
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 22,
+              "min_games": 200,
+              "mean_signed_clv": 6.683546371524038e-05,
+              "lower_95_bca": -0.004756417477691082,
+              "beat_close_rate": 0.36363636363636365,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 22 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00476",
+                "beat-close rate 0.364 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_team_total_1q": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=0.2592, lower_95=-0.1734"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 4.330046231110453,
+              "rmse_training_mean": 4.359874071857546,
+              "skill_vs_training_mean": 0.006841445476516994,
+              "mae_model": 3.5953023090723746,
+              "coverage_1sigma": 0.677198975234842,
+              "mse_gain_mean": 0.2592015589018522,
+              "mse_gain_lower_95": -0.17343394674332568,
+              "priced_market_rows": 27,
+              "direct_market_line_rows": 27,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -0.003511732118381839,
+              "clv_median": 0.0,
+              "clv_sample_n": 21
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 21,
+              "min_games": 200,
+              "mean_signed_clv": -0.003511732118381839,
+              "lower_95_bca": -0.007890784262911326,
+              "beat_close_rate": 0.2857142857142857,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 21 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00789",
+                "beat-close rate 0.286 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "away_team_total_1h": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "walk_forward_ridgecv_stub",
+            "quality_blockers": [
+              "paired MSE improvement is not positive at 95% confidence: mean_gain=1.2704, lower_95=-0.2940"
+            ],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 6.529739046454009,
+              "rmse_training_mean": 6.62630538020391,
+              "skill_vs_training_mean": 0.014573178899721762,
+              "mae_model": 5.214480287634098,
+              "coverage_1sigma": 0.6848847139197267,
+              "mse_gain_mean": 1.270430976933181,
+              "mse_gain_lower_95": -0.29404764035671827,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": 0.001198035043701327,
+              "clv_median": 0.0,
+              "clv_sample_n": 26
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 26,
+              "min_games": 200,
+              "mean_signed_clv": 0.001198035043701327,
+              "lower_95_bca": -0.0033968505092830757,
+              "beat_close_rate": 0.3076923076923077,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 26 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00340",
+                "beat-close rate 0.308 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "home_team_total_1h": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "candidate_v2_ridgecv_market_anchor",
+            "quality_blockers": [],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 6.8977533005374,
+              "rmse_training_mean": 7.0986526798536564,
+              "skill_vs_training_mean": 0.02830105773260594,
+              "mae_model": 5.494584140293452,
+              "coverage_1sigma": 0.6968403074295474,
+              "mse_gain_mean": 2.8118692741189077,
+              "mse_gain_lower_95": 1.2477251462105166,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -0.0006051585852869312,
+              "clv_median": 0.0,
+              "clv_sample_n": 25
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 25,
+              "min_games": 200,
+              "mean_signed_clv": -0.0006051585852869312,
+              "lower_95_bca": -0.005247055570206067,
+              "beat_close_rate": 0.28,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 25 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00525",
+                "beat-close rate 0.280 < 0.5"
+              ],
+              "applied": false
+            }
+          },
+          "away_team_total": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "candidate_v2_ridgecv_market_anchor",
+            "quality_blockers": [],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 9.32407135028567,
+              "rmse_training_mean": 9.588879882708424,
+              "skill_vs_training_mean": 0.027616211242804445,
+              "mae_model": 7.406675705577012,
+              "coverage_1sigma": 0.6908625106746371,
+              "mse_gain_mean": 5.00831085979227,
+              "mse_gain_lower_95": 1.2821551163916611,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": 0.001814454174079719,
+              "clv_median": 0.0006205673758865327,
+              "clv_sample_n": 27
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 27,
+              "min_games": 200,
+              "mean_signed_clv": 0.001814454174079719,
+              "lower_95_bca": -0.0006753041572826464,
+              "beat_close_rate": 0.5555555555555556,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 27 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00068"
+              ],
+              "applied": false
+            }
+          },
+          "home_team_total": {
+            "model_kind": "regression",
+            "model_variant": "independent:curated_ridge",
+            "model_input_policy_version": "pre_event_inputs_v1",
+            "model_quality": "candidate_v2_ridgecv_market_anchor",
+            "quality_blockers": [],
+            "metrics": {
+              "prediction_rows": 1379,
+              "scored_rows": 1171,
+              "rmse_model": 9.484818729423893,
+              "rmse_training_mean": 9.92614453449874,
+              "skill_vs_training_mean": 0.0444609489153619,
+              "mae_model": 7.480715847573534,
+              "coverage_1sigma": 0.6840307429547395,
+              "mse_gain_mean": 8.566558989728929,
+              "mse_gain_lower_95": 4.752195732740194,
+              "priced_market_rows": 31,
+              "direct_market_line_rows": 31,
+              "schedule_close_line_rows": 0,
+              "clv_mean": -7.339597422739922e-05,
+              "clv_median": 0.0,
+              "clv_sample_n": 26
+            },
+            "prediction_count": 1379,
+            "fold_skip_count": 2,
+            "clv_gate": {
+              "games_scored": 26,
+              "min_games": 200,
+              "mean_signed_clv": -7.339597422739922e-05,
+              "lower_95_bca": -0.00364307533355394,
+              "beat_close_rate": 0.2692307692307692,
+              "min_beat_close_rate": 0.5,
+              "passed": false,
+              "blockers": [
+                "insufficient forward CLV games: 26 < 200",
+                "BCa lower-95 bound on mean signed CLV not positive: -0.00364",
+                "beat-close rate 0.269 < 0.5"
+              ],
+              "applied": false
+            }
+          }
+        }
+      }
+    },
+    "predictions": {
+      "latest_count": 20653,
+      "target_counts": {
+        "home_win": 1379,
+        "home_cover": 1379,
+        "over": 1379,
+        "home_win_1h": 1363,
+        "home_cover_1h": 1379,
+        "over_1h": 1379,
+        "home_win_1q": 1363,
+        "home_cover_1q": 1379,
+        "over_1q": 1379,
+        "away_team_total_1q": 1379,
+        "home_team_total_1q": 1379,
+        "away_team_total_1h": 1379,
+        "home_team_total_1h": 1379,
+        "away_team_total": 1379,
+        "home_team_total": 1379
+      },
+      "target_distinct_game_counts": {
+        "home_win": 1379,
+        "home_cover": 1379,
+        "over": 1379,
+        "home_win_1h": 1363,
+        "home_cover_1h": 1379,
+        "over_1h": 1379,
+        "home_win_1q": 1363,
+        "home_cover_1q": 1379,
+        "over_1q": 1379,
+        "away_team_total_1q": 1379,
+        "home_team_total_1q": 1379,
+        "away_team_total_1h": 1379,
+        "home_team_total_1h": 1379,
+        "away_team_total": 1379,
+        "home_team_total": 1379
+      },
+      "required_targets": [
+        "home_win",
+        "home_cover",
+        "over",
+        "away_team_total",
+        "home_team_total",
+        "home_win_1h",
+        "home_cover_1h",
+        "over_1h",
+        "away_team_total_1h",
+        "home_team_total_1h",
+        "home_win_1q",
+        "home_cover_1q",
+        "over_1q",
+        "away_team_total_1q",
+        "home_team_total_1q"
+      ],
+      "required_targets_by_segment": {
+        "FG": [
+          "home_win"
+        ],
+        "1H": [
+          "home_win_1h"
+        ],
+        "1Q": [
+          "home_win_1q"
+        ]
+      },
+      "unknown_targets": [],
+      "duplicate_game_target_rows": 0,
+      "rows_missing_identity": 0,
+      "rows_missing_model_quality": 0,
+      "stub_targets": [
+        "away_team_total_1h",
+        "away_team_total_1q",
+        "home_cover_1q",
+        "home_team_total_1q",
+        "home_win",
+        "home_win_1h",
+        "home_win_1q",
+        "over",
+        "over_1h",
+        "over_1q"
+      ],
+      "stub_required_targets": [
+        "away_team_total_1h",
+        "away_team_total_1q",
+        "home_cover_1q",
+        "home_team_total_1q",
+        "home_win",
+        "home_win_1h",
+        "home_win_1q",
+        "over",
+        "over_1h",
+        "over_1q"
+      ],
+      "has_non_null_clv": true,
+      "min_rows_per_required_target": 100,
+      "min_distinct_games_per_required_target": 100
+    }
+  }
+}

@@ -17,6 +17,7 @@ from gbsv_nfl.evaluation.picks import (
 )
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
+from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.storage.observations import ObservationStore
 
@@ -228,6 +229,34 @@ def test_build_today_pick_card_emits_tracking_lean(mock_schedules: object, tmp_p
     assert result.payload["model_version"] == "context_market_injury_h2h_v2"
     assert result.payload["candidate_window"]["candidate_game_count"] == 1
     assert result.payload["quote_window"]["max_quote_age_hours"] == 8
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_pick_card_human_summary_is_additive_and_readable(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    # Additive: raw dashboard contract keys are preserved alongside the summary.
+    assert "games" in result.payload
+    assert "tracking_leans" in result.payload
+    summary = result.payload["human_summary"]
+    assert isinstance(summary["headline"], str) and summary["headline"]
+    assert summary["action"] in {"NO_BET", "BET_AVAILABLE"}
+    assert summary["odds_freshness"]["status"] == "FRESH"
+    assert summary["odds_freshness"]["fresh_quote_count"] >= 1
+    assert summary["odds_freshness"]["window_hours"] == 8
+    assert len(summary["games"]) == 1
+    game = summary["games"][0]
+    assert " @ " in game["matchup"]
+    assert "kickoff_central" in game
+    assert isinstance(game["status"], str) and game["status"]
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
@@ -939,6 +968,68 @@ def test_regression_prediction_is_priced_at_market_modal_line(
         "regression model lacks market-relative validation; research lean disabled"
     )
     assert result.payload["tracking_lean_count"] == 0
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_forward_clv_validated_regression_emits_tracking_lean(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    # Same setup as the modal-line test, but the regression model has passed the
+    # pre-registered forward closing-line-value gate. That IS market-relative
+    # validation, so an edge now becomes a tracking LEAN instead of a block.
+    _write_artifacts(
+        tmp_path,
+        [
+            _regression_prediction(
+                "home_cover_1h", mu=4.0, sigma=6.0, model_quality=CLV_CANDIDATE_QUALITY
+            ),
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.SPREAD, p_home=0.5, line=-1.5),
+            *_two_sided(
+                segment=Segment.FIRST_HALF,
+                market=Market.SPREAD,
+                p_home=0.5,
+                line=-1.5,
+                bookmaker="fanduel",
+            ),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1H", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["reason"] == "forward-CLV-validated model edge; staking policy remains PASS"
+    assert result.payload["tracking_lean_count"] == 1
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_model_projection_surfaces_engine_output_additively(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    # Additive: raw diagnostics are preserved alongside the plain-English projection.
+    assert "model_diagnostics" in result.payload
+    projection = result.payload["model_projection"]
+    assert isinstance(projection["headline"], str) and projection["headline"]
+    assert projection["validated_actionable_count"] >= 0
+    assert len(projection["games"]) == 1
+    game = projection["games"][0]
+    assert " @ " in game["matchup"]
+    assert len(game["projections"]) == len(CELL_CONFIGS)
+    for cell in game["projections"]:
+        assert cell["status"] in {"ACTIONABLE", "RESEARCH_ONLY", "UNAVAILABLE"}
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
