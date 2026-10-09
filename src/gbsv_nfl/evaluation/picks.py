@@ -1465,14 +1465,17 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
         away = str(game.get("away_team_id"))
         home = str(game.get("home_team_id"))
         projections: list[dict[str, Any]] = []
+        cell_models: dict[tuple[str, str], dict[str, Any]] = {}
         for cell in game.get("cells", []):
             model = cell.get("model", {})
-            market = str(cell.get("market"))
+            seg = str(cell.get("segment"))
+            mkt = str(cell.get("market"))
+            cell_models[(seg, mkt)] = model
             if not model.get("available"):
                 projections.append(
                     {
-                        "segment": cell.get("segment"),
-                        "market": market,
+                        "segment": seg,
+                        "market": mkt,
                         "available": False,
                         "status": "UNAVAILABLE",
                         "projection": None,
@@ -1484,7 +1487,7 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
             validated = quality == CLV_CANDIDATE_QUALITY
             validated_total += int(validated)
             text = _cell_projection_text(
-                market=market,
+                market=mkt,
                 kind=model.get("kind"),
                 mu=_as_float(model.get("mu")),
                 prob=_as_float(model.get("p_calibrated_at_artifact_line")),
@@ -1494,8 +1497,8 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
             )
             projections.append(
                 {
-                    "segment": cell.get("segment"),
-                    "market": market,
+                    "segment": seg,
+                    "market": mkt,
                     "available": True,
                     "status": "ACTIONABLE" if validated else "RESEARCH_ONLY",
                     "projection": text,
@@ -1507,11 +1510,45 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
                     "validated_vs_closing_line": validated,
                 }
             )
+
+        segment_scores: list[dict[str, Any]] = []
+        for seg in ("1Q", "1H", "FG"):
+            home_tt_mu = _as_float(cell_models.get((seg, "home_team_total"), {}).get("mu"))
+            away_tt_mu = _as_float(cell_models.get((seg, "away_team_total"), {}).get("mu"))
+            tot_mu = _as_float(cell_models.get((seg, "total"), {}).get("mu"))
+            spread_mu = _as_float(cell_models.get((seg, "spread"), {}).get("mu"))
+            ml_p = _as_float(
+                cell_models.get((seg, "moneyline"), {}).get("p_calibrated_at_artifact_line")
+            )
+            implied_tot = (
+                home_tt_mu + away_tt_mu
+                if home_tt_mu is not None and away_tt_mu is not None
+                else None
+            )
+            implied_spd = (
+                home_tt_mu - away_tt_mu
+                if home_tt_mu is not None and away_tt_mu is not None
+                else None
+            )
+            segment_scores.append(
+                {
+                    "segment": seg,
+                    "projected_home_score": home_tt_mu,
+                    "projected_away_score": away_tt_mu,
+                    "implied_total": implied_tot,
+                    "direct_total_projection": tot_mu,
+                    "implied_margin": implied_spd,
+                    "direct_spread_projection": spread_mu,
+                    "home_win_probability": ml_p,
+                }
+            )
+
         games.append(
             {
                 "matchup": f"{away} @ {home}",
                 "kickoff_central": game.get("kickoff_central"),
                 "projections": projections,
+                "segment_scores": segment_scores,
             }
         )
 

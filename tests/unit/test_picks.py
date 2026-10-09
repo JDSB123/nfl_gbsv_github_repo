@@ -1030,6 +1030,10 @@ def test_model_projection_surfaces_engine_output_additively(
     assert len(game["projections"]) == len(CELL_CONFIGS)
     for cell in game["projections"]:
         assert cell["status"] in {"ACTIONABLE", "RESEARCH_ONLY", "UNAVAILABLE"}
+    assert "segment_scores" in game
+    assert len(game["segment_scores"]) == 3
+    for seg_score in game["segment_scores"]:
+        assert seg_score["segment"] in {"1Q", "1H", "FG"}
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
