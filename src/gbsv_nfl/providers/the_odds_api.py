@@ -55,11 +55,10 @@ DOCUMENTED_REQUEST_MARKET_KEYS: tuple[str, ...] = tuple(
 # Sport-level historical endpoint only accepts h2h, spreads, totals (not team_totals)
 FEATURED_MARKET_KEYS: tuple[str, ...] = ("h2h", "spreads", "totals")
 # Per-event markets: periods + team_totals (which requires per-event after 2023-05-03)
-ADDITIONAL_MARKET_KEYS: tuple[str, ...] = tuple(
-    key
-    for segment in ("1Q", "1H")
-    for key in DOCUMENTED_MARKET_KEYS[segment]
-) + ("team_totals",)
+ADDITIONAL_MARKET_KEYS: tuple[str, ...] = (
+    *[key for segment in ("1Q", "1H") for key in DOCUMENTED_MARKET_KEYS[segment]],
+    "team_totals",
+)
 
 
 def unwrap_historical_payload(payload: Any) -> Any:
