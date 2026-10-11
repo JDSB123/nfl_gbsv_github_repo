@@ -1,7 +1,3 @@
-@minLength(1)
-@description('Stable azd environment name used for deterministic resource names.')
-param environmentName string
-
 @description('Azure region for the contained workload.')
 param location string = resourceGroup().location
 

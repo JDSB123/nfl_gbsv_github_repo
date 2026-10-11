@@ -14,13 +14,11 @@ param environmentName string
 @description('Subscription-policy-compliant Azure region.')
 param location string = 'centralus'
 
-@description('Explicit guard to prevent accidental creation of a second resource group or stack.')
-param allowNewResourceGroup bool = false
-
-@description('Dedicated resource group for all resource-group-capable workload assets.')
+@allowed([
+  'nfl_gbsv_v1.26_az_rg'
+])
+@description('Dedicated resource group for all resource-group-capable workload assets. Restricted to live production RG.')
 param resourceGroupName string = 'nfl_gbsv_v1.26_az_rg'
-
-// Note: RG guard implemented in deploy pipeline script (not Bicep) for compatibility
 
 @description('Override for the name suffix to pin resource names to the live production stack.')
 param resourceToken string = 'w4mvyt43ca5us'
@@ -56,7 +54,6 @@ module workloadResources 'resources.bicep' = {
   name: 'nfl-gbsv-${resourceToken}'
   scope: rg
   params: {
-    environmentName: environmentName
     location: location
     tags: tags
     resourceToken: resourceToken
