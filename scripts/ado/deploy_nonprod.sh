@@ -16,6 +16,16 @@ if [[ -z "${AZURE_RESOURCE_GROUP:-}" ]]; then
   exit 1
 fi
 
+# Guard: Prevent accidental deployment to wrong resource group
+allowed_rg="nfl_gbsv_v1.26_az_rg"
+allow_new_rg="${ALLOW_NEW_RESOURCE_GROUP:-false}"
+if [[ "$AZURE_RESOURCE_GROUP" != "$allowed_rg" && "$allow_new_rg" != "true" ]]; then
+  echo "ERROR: Refusing to deploy to resource group '$AZURE_RESOURCE_GROUP'." >&2
+  echo "The live production resource group is '$allowed_rg'." >&2
+  echo "To override this guard, set ALLOW_NEW_RESOURCE_GROUP=true" >&2
+  exit 1
+fi
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../.." && pwd)"
 cd "$repo_root"

@@ -86,23 +86,22 @@ def test_bicep_compiles_successfully() -> None:
 
 
 def test_resource_group_guard_is_present() -> None:
-    """Verify the RG guard is present in main.bicep to prevent duplicate stacks."""
+    """Verify the RG guard is present in deploy script to prevent duplicate stacks."""
     repo_root = Path(__file__).parent.parent.parent
-    main_bicep = repo_root / "infra" / "main.bicep"
+    deploy_script = repo_root / "scripts" / "ado" / "deploy_nonprod.sh"
     
-    with open(main_bicep) as f:
+    with open(deploy_script) as f:
         content = f.read()
     
-    # Check for the guard variable and allowNewResourceGroup parameter
-    assert "allowNewResourceGroup" in content, (
-        "main.bicep must have allowNewResourceGroup parameter"
-    )
+    # Guard is implemented in the deploy script for Bicep compatibility
     assert "nfl_gbsv_v1.26_az_rg" in content, (
-        "main.bicep must reference the live RG name in the guard"
+        "deploy_nonprod.sh must reference the live RG name"
     )
-    # Guard can use various mechanisms: error(), json().invalidProperty, @allowed, etc.
-    assert "_guardRg" in content or "_rgGuard" in content, (
-        "main.bicep must have a guard variable to prevent duplicate stacks"
+    assert "ALLOW_NEW_RESOURCE_GROUP" in content, (
+        "deploy_nonprod.sh must check ALLOW_NEW_RESOURCE_GROUP override"
+    )
+    assert "Refusing to deploy" in content or "ERROR:" in content, (
+        "deploy_nonprod.sh must fail when deploying to wrong RG"
     )
 
 

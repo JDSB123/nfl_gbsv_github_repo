@@ -20,12 +20,7 @@ param allowNewResourceGroup bool = false
 @description('Dedicated resource group for all resource-group-capable workload assets.')
 param resourceGroupName string = 'nfl_gbsv_v1.26_az_rg'
 
-// Guard: Fail deployment if targeting wrong RG without explicit override
-// Using assert pattern: if condition is false, reference undefined variable to cause compilation error
-var _rgGuardCondition = allowNewResourceGroup || resourceGroupName == 'nfl_gbsv_v1.26_az_rg'
-var _rgGuardMessage = 'GUARD_FAILED: Refusing to create a new NFL stack. Set allowNewResourceGroup=true to override.'
-// This will cause a deployment-time validation error if condition is false
-var _guardRg = _rgGuardCondition ? true : json(_rgGuardMessage).invalidProperty
+// Note: RG guard implemented in deploy pipeline script (not Bicep) for compatibility
 
 @description('Override for the name suffix to pin resource names to the live production stack.')
 param resourceToken string = 'w4mvyt43ca5us'
