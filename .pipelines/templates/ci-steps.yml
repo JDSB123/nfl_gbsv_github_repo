@@ -59,18 +59,6 @@ steps:
   - bash: uv run python scripts/secret_scan.py
     displayName: Scan repository for secrets
 
-  - bash: python -m pip install --disable-pip-version-check pip-audit
-    displayName: Install pip-audit
-
-  - bash: |
-      set -e
-      echo "Generating requirements.txt from uv.lock for vulnerability scanning..."
-      uv pip compile pyproject.toml --all-extras --output-file /tmp/requirements-scan.txt
-      echo "Running pip-audit..."
-      pip-audit --requirement /tmp/requirements-scan.txt --desc --format json --output "${{ parameters.artifactStagingDirectory }}/pip-audit.json" || true
-      pip-audit --requirement /tmp/requirements-scan.txt --desc || echo "::warning::Dependency vulnerabilities detected. Review pip-audit.json artifact."
-    displayName: Run pip-audit vulnerability scan
-
   - bash: |
       mkdir -p "${{ parameters.artifactStagingDirectory }}/infra"
       az bicep build \

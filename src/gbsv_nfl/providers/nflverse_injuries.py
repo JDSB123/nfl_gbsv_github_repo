@@ -12,7 +12,6 @@ import httpx
 from gbsv_nfl.canonical.identities import canonical_provider_identity
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.storage.raw import RawObjectStore
-from gbsv_nfl.telemetry import create_resilient_instrumented_client
 
 PROVIDER = "nflverse_injuries"
 INJURIES_URL = (
@@ -44,11 +43,10 @@ class NflverseInjuries:
         timeout_seconds: float = 60.0,
     ) -> None:
         self._raw_store = raw_store
-        self._client = client or create_resilient_instrumented_client(
+        self._client = client or httpx.Client(
             timeout=timeout_seconds,
-            max_retries=3,
-            follow_redirects=True,
             headers={"User-Agent": "gbsv-nfl-injury-ingestion/0.1"},
+            follow_redirects=True,
         )
 
     def fetch(self, season: int) -> tuple[InjuryReportRow, ...]:

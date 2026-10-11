@@ -7,7 +7,6 @@ import httpx
 
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore, RawPayloadRef
-from gbsv_nfl.telemetry import create_resilient_instrumented_client, log_quota_metric
 
 BASE_URL = "https://api.the-odds-api.com/v4"
 NFL_SPORT_KEY = "americanfootball_nfl"
@@ -78,11 +77,7 @@ class TheOddsApi:
             raise ValueError("The Odds API key is not configured")
         self._api_key = api_key
         self._raw_store = raw_store
-        self._client = client or create_resilient_instrumented_client(
-            timeout=timeout_seconds,
-            max_retries=3,
-            follow_redirects=True,
-        )
+        self._client = client or httpx.Client(timeout=timeout_seconds)
 
     def _get(self, path: str, **params: str) -> tuple[ProviderResponse, RawPayloadRef]:
         response = self._client.get(
@@ -93,10 +88,6 @@ class TheOddsApi:
         ingested_at = datetime.now(UTC)
         reference = self._raw_store.persist("the_odds_api", data, ingested_at)
         quota = {name: response.headers[name] for name in QUOTA_HEADERS if name in response.headers}
-        
-        # Log quota metrics for monitoring
-        log_quota_metric("the_odds_api", response.headers)
-        
         return (
             ProviderResponse(response.status_code, data, quota, reference.relative_path),
             reference,

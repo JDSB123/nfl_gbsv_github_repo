@@ -17,7 +17,6 @@ from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation, canonical_venue_id
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, ProviderEventMapping
 from gbsv_nfl.storage.raw import RawObjectStore, RawPayloadRef
-from gbsv_nfl.telemetry import create_resilient_instrumented_client
 
 PROVIDER = "nflverse"
 SOURCE_REPOSITORY = "https://github.com/nflverse/nfldata"
@@ -147,11 +146,10 @@ class NflverseSchedules:
         timeout_seconds: float = 30.0,
     ) -> None:
         self._raw_store = raw_store
-        self._client = client or create_resilient_instrumented_client(
+        self._client = client or httpx.Client(
             timeout=timeout_seconds,
-            max_retries=3,
-            follow_redirects=True,
             headers={"User-Agent": "gbsv-nfl-schedule-ingestion/0.1"},
+            follow_redirects=True,
         )
 
     def fetch(self, season: int) -> NflverseScheduleIngestion:

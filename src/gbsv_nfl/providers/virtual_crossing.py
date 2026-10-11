@@ -9,7 +9,6 @@ from gbsv_nfl.domain.models import WeatherObservation
 from gbsv_nfl.logging_redact import install_log_redaction
 from gbsv_nfl.providers.base import ProviderResponse
 from gbsv_nfl.storage.raw import RawObjectStore
-from gbsv_nfl.telemetry import create_resilient_instrumented_client
 
 BASE_URL = "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline"
 
@@ -28,11 +27,7 @@ class VirtualCrossing:
         install_log_redaction()
         self._api_key = api_key
         self._raw_store = raw_store
-        self._client = client or create_resilient_instrumented_client(
-            timeout=timeout_seconds,
-            max_retries=3,
-            follow_redirects=True,
-        )
+        self._client = client or httpx.Client(timeout=timeout_seconds)
 
     def fetch_hourly(
         self, latitude: float, longitude: float, start_utc: datetime, end_utc: datetime

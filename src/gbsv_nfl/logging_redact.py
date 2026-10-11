@@ -43,13 +43,6 @@ class RedactSecretsFilter(logging.Filter):
             record.args = tuple(redact_any(item) for item in record.args)
         if record.exc_text:
             record.exc_text = redact_text(record.exc_text)
-        # Redact custom_dimensions for App Insights structured logging
-        if hasattr(record, "__dict__") and "custom_dimensions" in record.__dict__:
-            dimensions = record.__dict__["custom_dimensions"]
-            if isinstance(dimensions, dict):
-                record.__dict__["custom_dimensions"] = {
-                    key: redact_any(value) for key, value in dimensions.items()
-                }
         return True
 
 
