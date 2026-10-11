@@ -8,6 +8,9 @@ param location string = resourceGroup().location
 @description('Governance and workload tags inherited from the resource group deployment.')
 param tags object
 
+@description('Optional action group resource ID for alert notifications. If empty, alerts are created but not connected.')
+param alertActionGroupId string = ''
+
 var resourceToken = toLower(
   uniqueString(subscription().id, resourceGroup().id, location, environmentName)
 )
@@ -304,8 +307,35 @@ resource functionDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-p
   }
 }
 
+// Create a default action group if none provided
+resource defaultActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(alertActionGroupId)) {
+  name: 'azag${resourceToken}'
+  location: 'global'
+  tags: tags
+  properties: {
+    groupShortName: 'nflgbsv'
+    enabled: true
+    emailReceivers: []
+    smsReceivers: []
+    webhookReceivers: []
+  }
+}
+
+// Deploy alert rules
+module alerts 'alerts.bicep' = {
+  name: 'nfl-gbsv-alerts-${resourceToken}'
+  params: {
+    applicationInsightsId: applicationInsights.id
+    functionAppId: functionApp.id
+    actionGroupId: empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
+    location: location
+    tags: tags
+  }
+}
+
 output functionAppName string = functionApp.name
 output keyVaultName string = keyVault.name
 output applicationInsightsName string = applicationInsights.name
 output managedIdentityName string = identity.name
 output storageAccountName string = storage.name
+output actionGroupId string = empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
