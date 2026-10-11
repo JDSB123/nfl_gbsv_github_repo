@@ -837,7 +837,11 @@ def odds_capture_timer(timer: func.TimerRequest) -> None:
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
         client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
 
-        credential = DefaultAzureCredential(managed_identity_client_id=client_id) if client_id else DefaultAzureCredential()
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
         blob_service = BlobServiceClient(
             account_url=f"https://{account}.blob.core.windows.net",
             credential=credential,
@@ -924,7 +928,11 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
         client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
 
-        credential = DefaultAzureCredential(managed_identity_client_id=client_id) if client_id else DefaultAzureCredential()
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
         blob_service = BlobServiceClient(
             account_url=f"https://{account}.blob.core.windows.net",
             credential=credential,
@@ -952,5 +960,82 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
     try:
         result = run_odds_capture_with_idempotency(settings, season, now, container, force)
         return _json_response(result)
+    finally:
+        lock.release()
+
+
+@app.timer_trigger(
+    schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def model_pipeline_timer(timer: func.TimerRequest) -> None:
+    """Model pipeline timer: check for kickoff windows and daily slot every 15 minutes.
+    
+    Detects:
+    1. Daily pipeline window (Tue/Sat 3 AM UTC ±30 min)
+    2. Kickoff windows (90 min before game kickoffs)
+    
+    Uses idempotency per window to ensure each window runs exactly once.
+    Runs under distributed lock to prevent concurrent executions.
+    """
+    from gbsv_nfl.concurrency.locks import (
+        DistributedLock,
+        LockAcquisitionError,
+        lock_blob_name,
+        lock_scope_key,
+    )
+    from gbsv_nfl.pipeline.timers import check_and_run_model_pipeline_windows
+
+    settings = Settings()
+    now = datetime.now(UTC)
+
+    logger.info("Model pipeline timer fired: %s", now.isoformat())
+
+    container = open_container()
+    if container is None:
+        logger.warning("Model pipeline timer skipped: blob persistence not configured")
+        return
+
+    # Distributed lock: prevent concurrent timer runs
+    lock_scope = lock_scope_key("model-pipeline", now.strftime("%Y-%m-%d-%H-%M"))
+    lock_blob = lock_blob_name(lock_scope)
+
+    try:
+        import os
+
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobServiceClient
+
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()
+        container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
+
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
+        blob_service = BlobServiceClient(
+            account_url=f"https://{account}.blob.core.windows.net",
+            credential=credential,
+        )
+        blob_client = blob_service.get_blob_client(container_name, lock_blob)
+
+        lock = DistributedLock(blob_client, lock_scope, duration_seconds=900)
+        lock.acquire(wait=False)
+    except LockAcquisitionError as error:
+        logger.info("Model pipeline timer skipped: lock held: %s", error)
+        return
+    except Exception as error:
+        logger.exception("Model pipeline timer failed to acquire lock: %s", error)
+        return
+
+    try:
+        result = check_and_run_model_pipeline_windows(settings, now, container, force=False)
+        logger.info(
+            "Model pipeline timer complete: windows_detected=%d",
+            result["windows_detected"],
+        )
+    except Exception as error:
+        logger.exception("Model pipeline timer failed: %s", error)
     finally:
         lock.release()

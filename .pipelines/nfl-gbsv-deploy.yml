@@ -298,6 +298,7 @@ stages:
                     path: $(Pipeline.Workspace)/drop
 
                 - task: AzureCLI@2
+                  name: deploy_function_app
                   displayName: azd provision and deploy
                   condition: ne(variables['check_deployed.alreadyDeployed'], 'true')
                   env:
@@ -327,7 +328,7 @@ stages:
                       
                       scripts/ado/deploy_nonprod.sh
                       
-                      # Tag deployment with commit SHA
+                      # Tag deployment with commit SHA and record last-known-good
                       if [ -n "$(azureFunctionName)" ]; then
                         az functionapp config appsettings set \
                           -g "$(azureResourceGroup)" \
@@ -335,10 +336,12 @@ stages:
                           --settings DEPLOYMENT_COMMIT_SHA="$commit_sha" \
                           DEPLOYMENT_BUILD_ID="$(Build.BuildId)" \
                           DEPLOYMENT_TIME_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                          LAST_KNOWN_GOOD_BUILD_ID="$(Build.BuildId)" \
                           >/dev/null 2>&1 || echo "Warning: failed to tag deployment"
                       fi
                       
                       echo "##vso[task.setvariable variable=deployedFunctionName;isOutput=true]$(azureFunctionName)"
+                      echo "##vso[task.setvariable variable=deploymentSucceeded;isOutput=true]true"
 
                 - bash: |
                     if [ "$(check_deployed.alreadyDeployed)" == "true" ]; then
@@ -479,8 +482,15 @@ stages:
             fetchDepth: 10
             persistCredentials: false
 
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion)
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
           - task: AzureCLI@2
-            displayName: Rollback to previous deployment
+            name: fetch_last_good
+            displayName: Fetch last known-good build ID
             inputs:
               azureSubscription: $(azureServiceConnection)
               scriptType: bash
@@ -496,35 +506,81 @@ stages:
                 echo "##[error]Smoke tests failed for commit $current_commit"
                 echo "##[error]Attempting automatic rollback to last known-good deployment"
                 
-                # Get deployment history
-                deployments=$(az functionapp deployment list \
+                # Get last known-good build ID from Function App settings
+                last_good_build=$(az functionapp config appsettings list \
+                  -g "$rg" -n "$function_app" \
+                  --query "[?name=='LAST_KNOWN_GOOD_BUILD_ID'].value | [0]" -o tsv 2>/dev/null || echo "")
+                
+                if [ -z "$last_good_build" ] || [ "$last_good_build" == "null" ]; then
+                  echo "##[error]No previous successful deployment found (LAST_KNOWN_GOOD_BUILD_ID not set)"
+                  echo "##[error]Manual intervention required: re-run pipeline from a known-good commit"
+                  exit 1
+                fi
+                
+                echo "Last known-good build ID: $last_good_build"
+                echo "##vso[task.setvariable variable=lastGoodBuildId;isOutput=true]$last_good_build"
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download last known-good package
+            inputs:
+              source: specific
+              project: $(System.TeamProject)
+              pipeline: $(System.DefinitionId)
+              runId: $(fetch_last_good.lastGoodBuildId)
+              artifact: drop
+              path: $(Pipeline.Workspace)/rollback
+
+          - task: AzureCLI@2
+            displayName: Redeploy last known-good package
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                rg="$(azureResourceGroup)"
+                rollback_package="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.zip"
+                
+                if [ ! -f "$rollback_package" ]; then
+                  echo "##[error]Rollback package not found: $rollback_package"
+                  exit 1
+                fi
+                
+                echo "Deploying rollback package: $rollback_package"
+                
+                # Deploy using zip deploy
+                az functionapp deployment source config-zip \
                   -g "$rg" \
                   -n "$function_app" \
-                  --query "[?status=='Success'].{id:id, message:message, end:endTime}" \
-                  -o json 2>/dev/null || echo "[]")
+                  --src "$rollback_package" \
+                  --build-remote false
                 
-                if [ "$deployments" == "[]" ] || [ -z "$deployments" ]; then
-                  echo "##[error]No previous successful deployments found; cannot auto-rollback"
-                  echo "##[error]Manual intervention required"
-                  exit 1
-                fi
+                echo "Rollback deployment complete; waiting for function app to restart..."
+                sleep 30
+
+          - task: AzureCLI@2
+            displayName: Re-verify smoke tests after rollback
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                chmod +x scripts/ado/verify_postdeploy.sh
                 
-                # Get last successful deployment (excluding current)
-                last_good=$(echo "$deployments" | jq -r '.[0].id' 2>/dev/null || echo "")
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                 
-                if [ -z "$last_good" ] || [ "$last_good" == "null" ]; then
-                  echo "##[error]Cannot identify last known-good deployment"
-                  echo "##[error]Manual intervention required"
-                  exit 1
-                fi
+                echo "Re-running smoke tests after rollback..."
+                scripts/ado/verify_postdeploy.sh
                 
-                echo "Rolling back to deployment: $last_good"
+                echo "##[warning]Rollback successful; smoke tests passed with previous deployment"
+                echo "##[error]Current commit failed smoke tests: $(Build.SourceVersion)"
+                echo "##vso[task.logissue type=error]Deployment rolled back - fix and retry"
                 
-                # Note: Azure Functions doesn't support slot-based rollback in Flex Consumption
-                # Alternative: redeploy from artifact of last successful build
-                echo "##[warning]Automatic package rollback not implemented for Flex Consumption"
-                echo "##[error]Rollback required: Re-run pipeline from last known-good commit"
-                echo "##[error]Current (failed) commit: $current_commit"
-                echo "##vso[task.logissue type=error]Smoke tests failed - automatic rollback not available"
-                
+                # Exit with failure to mark the pipeline as failed
                 exit 1

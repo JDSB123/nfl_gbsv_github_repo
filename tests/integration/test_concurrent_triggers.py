@@ -124,14 +124,19 @@ def test_run_odds_capture_with_idempotency_fresh_capture(
     mock_api: MagicMock,
     mock_schedules: MagicMock,
     mock_capture: MagicMock,
+    tmp_path: Path,
 ) -> None:
     """First capture executes and records idempotency."""
+    from azure.core.exceptions import ResourceNotFoundError
+
     mock_container = MagicMock()
     mock_blob_client = MagicMock()
     mock_container.get_blob_client.return_value = mock_blob_client
-    mock_blob_client.download_blob.side_effect = Exception("Not found")  # No existing
+    mock_blob_client.download_blob.side_effect = ResourceNotFoundError("Not found")  # No existing
 
-    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
+    settings = Settings(
+        the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=tmp_path
+    )
     now = datetime(2026, 10, 11, 18, 0, tzinfo=UTC)
     
     mock_schedules.return_value.fetch.return_value = MagicMock(records=[])
@@ -142,8 +147,6 @@ def test_run_odds_capture_with_idempotency_fresh_capture(
         observed_count=75,
     )
     mock_capture.return_value = capture_result
-
-    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
 
     result = run_odds_capture_with_idempotency(
         settings=settings,
@@ -191,7 +194,9 @@ def test_run_odds_capture_with_idempotency_reuses_existing(
         existing_record.to_dict()
     ).encode()
 
-    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
+    settings = Settings(
+        the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data")
+    )
 
     result = run_odds_capture_with_idempotency(
         settings=settings,

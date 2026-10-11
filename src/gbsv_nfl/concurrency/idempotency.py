@@ -6,9 +6,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
-
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from azure.core.exceptions import ResourceNotFoundError
 
@@ -102,19 +100,21 @@ class IdempotencyRecord:
 class IdempotencyTracker:
     """Track and enforce idempotent operations using Azure Blob Storage."""
 
-    def __init__(self, container_client: "ContainerClient | None"):
+    def __init__(self, container_client: ContainerClient | None, data_dir: Path | None = None):
         """Initialize idempotency tracker.
         
         Args:
             container_client: Azure Container client for tracking storage.
                              If None, tracking is disabled (local dev).
+            data_dir: Base directory for local fallback cache. Defaults to current directory.
         """
         self.container = container_client
+        self.data_dir = data_dir or Path(".")
         self._local_cache: dict[str, IdempotencyRecord] = {}
 
     def _local_fallback_path(self, key: IdempotencyKey) -> Path:
         """Generate local filesystem path when blob storage unavailable."""
-        return Path(f".idempotency-cache/{key.blob_name()}")
+        return self.data_dir / ".idempotency-cache" / key.blob_name()
 
     def check_existing(
         self, key: IdempotencyKey, *, force: bool = False
