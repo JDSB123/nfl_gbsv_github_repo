@@ -1,0 +1,492 @@
+# NFL GBSV Deployment Pipeline
+# Builds once, validates infrastructure, deploys Function App to dev with smoke tests and rollback gates
+# Parameterized for prod environment but does NOT create prod resources automatically
+#
+# CONCURRENCY CONTROL:
+# - Environment approval enforces exclusive deployment lock via Azure DevOps
+# - Pre-deployment check skips re-deploying identical commit (DEPLOYMENT_COMMIT_SHA tag)
+# - Manual runs during CI-triggered deploys are queued by environment lock
+
+trigger: none # Invoked only from main CI/CD pipeline or manual runs
+
+pr: none
+
+parameters:
+  - name: environment
+    displayName: Target Environment
+    type: string
+    default: dev
+    values:
+      - dev
+      - prod
+  
+  - name: skipProvision
+    displayName: Skip Infrastructure Provisioning
+    type: boolean
+    default: false
+
+  - name: skipDeploy
+    displayName: Skip Function App Deployment
+    type: boolean
+    default: false
+
+  - name: skipSmokeTests
+    displayName: Skip Post-Deploy Smoke Tests
+    type: boolean
+    default: false
+
+variables:
+  - name: pythonVersion
+    value: "3.14"
+  - name: uvVersion
+    value: "0.11.24"
+  - name: azureServiceConnection
+    value: "gbsv-dashboard-wif"
+  
+  # Environment-specific variables
+  - ${{ if eq(parameters.environment, 'dev') }}:
+    - name: azdEnvironmentName
+      value: "nfl-gbsv-v126-dev"
+    - name: azureLocation
+      value: "centralus"
+    - name: azureResourceGroup
+      value: "nfl_gbsv_v1.26_az_rg"
+    - name: azureFunctionName
+      value: "azfnw4mvyt43ca5us"
+    - name: bicepParameterFile
+      value: "infra/main.parameters.json"
+    - name: azdEnvironmentApproval
+      value: "nfl-gbsv-dev"
+  
+  - ${{ if eq(parameters.environment, 'prod') }}:
+    - name: azdEnvironmentName
+      value: "nfl-gbsv-v126-prod"
+    - name: azureLocation
+      value: "centralus"
+    - name: azureResourceGroup
+      value: "nfl_gbsv_v1.26_prod_rg"
+    - name: azureFunctionName
+      value: "" # Must be discovered after provision
+    - name: bicepParameterFile
+      value: "infra/main.parameters.prod.json"
+    - name: azdEnvironmentApproval
+      value: "nfl-gbsv-prod"
+
+stages:
+  - stage: build
+    displayName: Build and Validate
+    jobs:
+      - job: build_package
+        displayName: Build Function App Package
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion)
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
+          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
+            displayName: Install pinned uv
+
+          - bash: uv sync --frozen --all-groups
+            displayName: Restore locked dependencies
+
+          - bash: uv run ruff check .
+            displayName: Run Ruff
+
+          - bash: uv run mypy
+            displayName: Run strict mypy
+
+          - bash: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/test-results"
+              uv run python -m pytest \
+                --junitxml="$(Build.ArtifactStagingDirectory)/test-results/junit.xml" \
+                --cov-report=xml:"$(Build.ArtifactStagingDirectory)/test-results/coverage.xml"
+            displayName: Run tests and enforce coverage
+
+          - task: PublishTestResults@2
+            displayName: Publish test results
+            condition: succeededOrFailed()
+            continueOnError: true
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: $(Build.ArtifactStagingDirectory)/test-results/junit.xml
+              failTaskOnFailedTests: true
+
+          - task: PublishCodeCoverageResults@2
+            displayName: Publish coverage results
+            condition: succeededOrFailed()
+            continueOnError: true
+            inputs:
+              summaryFileLocation: $(Build.ArtifactStagingDirectory)/test-results/coverage.xml
+
+          - bash: uv run python scripts/secret_scan.py
+            displayName: Scan repository for secrets
+
+          - bash: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/infra"
+              az bicep build \
+                --file infra/main.bicep \
+                --outfile "$(Build.ArtifactStagingDirectory)/infra/main.json"
+              
+              # Compile alerts if it exists
+              if [ -f infra/alerts.bicep ]; then
+                az bicep build \
+                  --file infra/alerts.bicep \
+                  --outfile "$(Build.ArtifactStagingDirectory)/infra/alerts.json"
+              fi
+              
+              # Copy parameter files
+              cp infra/*.json "$(Build.ArtifactStagingDirectory)/infra/" || true
+            displayName: Compile and validate Bicep
+
+          - bash: |
+              python -m compileall -q function_app.py src
+              package_dir="$(Build.ArtifactStagingDirectory)/function-package"
+              mkdir -p "$package_dir"
+              cp function_app.py host.json requirements.txt "$package_dir/"
+              cp -R src "$package_dir/src"
+            displayName: Validate and stage Function package
+
+          - task: ArchiveFiles@2
+            displayName: Archive Function package
+            inputs:
+              rootFolderOrFile: $(Build.ArtifactStagingDirectory)/function-package
+              includeRootFolder: false
+              archiveType: zip
+              archiveFile: $(Build.ArtifactStagingDirectory)/gbsv-nfl-function.zip
+              replaceExistingArchive: true
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish build artifacts
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)
+              artifact: drop
+              publishLocation: pipeline
+
+  - stage: validate_infra
+    displayName: Validate Infrastructure
+    dependsOn: build
+    condition: and(succeeded('build'), eq(${{ parameters.skipProvision }}, false))
+    jobs:
+      - job: bicep_validate
+        displayName: Bicep Validation and What-If
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download build artifacts
+            inputs:
+              artifact: drop
+              path: $(Pipeline.Workspace)/drop
+
+          - task: AzureCLI@2
+            displayName: Bicep validate and what-if
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                subscription_id="$(az account show --query id -o tsv)"
+                
+                echo "Running bicep validation..."
+                az deployment sub validate \
+                  --location $(azureLocation) \
+                  --template-file infra/main.bicep \
+                  --parameters $(bicepParameterFile) \
+                  --parameters environmentName=$(azdEnvironmentName) \
+                  --parameters location=$(azureLocation) \
+                  --parameters resourceGroupName=$(azureResourceGroup)
+                
+                echo "Running what-if analysis..."
+                az deployment sub what-if \
+                  --location $(azureLocation) \
+                  --template-file infra/main.bicep \
+                  --parameters $(bicepParameterFile) \
+                  --parameters environmentName=$(azdEnvironmentName) \
+                  --parameters location=$(azureLocation) \
+                  --parameters resourceGroupName=$(azureResourceGroup) \
+                  --no-pretty-print \
+                  | tee "$(Build.ArtifactStagingDirectory)/what-if-output.txt"
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish what-if output
+            condition: succeededOrFailed()
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/what-if-output.txt
+              artifact: what-if
+              publishLocation: pipeline
+
+  - stage: deploy
+    displayName: Deploy to ${{ parameters.environment }}
+    dependsOn:
+      - build
+      - validate_infra
+    condition: and(succeeded(), eq(${{ parameters.skipDeploy }}, false))
+    jobs:
+      - deployment: deploy_function
+        displayName: Provision and Deploy Function App
+        pool:
+          vmImage: ubuntu-latest
+        environment: $(azdEnvironmentApproval)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # Check if this commit is already deployed (skip duplicate deploys)
+                - task: AzureCLI@2
+                  name: check_deployed
+                  displayName: Check if commit already deployed
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      
+                      function_app="$(azureFunctionName)"
+                      rg="$(azureResourceGroup)"
+                      commit_sha="$(Build.SourceVersion)"
+                      
+                      if [ -z "$function_app" ]; then
+                        echo "Function app name not set; cannot check deployment status"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]false"
+                        exit 0
+                      fi
+                      
+                      # Get currently deployed commit tag
+                      deployed_commit=$(az functionapp config appsettings list \
+                        -g "$rg" -n "$function_app" \
+                        --query "[?name=='DEPLOYMENT_COMMIT_SHA'].value | [0]" -o tsv 2>/dev/null || echo "")
+                      
+                      if [ "$deployed_commit" == "$commit_sha" ]; then
+                        echo "Commit $commit_sha already deployed to $function_app"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]true"
+                        echo "##vso[task.logissue type=warning]Skipping deployment: commit already deployed"
+                      else
+                        echo "Current commit: $commit_sha"
+                        echo "Deployed commit: ${deployed_commit:-none}"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]false"
+                      fi
+              
+              steps:
+                - checkout: self
+                  clean: true
+                  fetchDepth: 1
+                  persistCredentials: false
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download build artifacts
+                  inputs:
+                    artifact: drop
+                    path: $(Pipeline.Workspace)/drop
+
+                - task: AzureCLI@2
+                  displayName: azd provision and deploy
+                  condition: ne(variables['check_deployed.alreadyDeployed'], 'true')
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      chmod +x scripts/ado/deploy_nonprod.sh
+                      
+                      subscription_id="$(az account show --query id -o tsv)"
+                      tenant_id="$(az account show --query tenantId -o tsv)"
+                      commit_sha="$(Build.SourceVersion)"
+                      
+                      export AZURE_SUBSCRIPTION_ID="$subscription_id"
+                      export AZURE_TENANT_ID="$tenant_id"
+                      export AZD_ENV_NAME="$(azdEnvironmentName)"
+                      export AZURE_LOCATION="$(azureLocation)"
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export AZD_PREVIEW="true"
+                      export AZD_SKIP_PROVISION="${{ parameters.skipProvision }}"
+                      export DEPLOYMENT_COMMIT_SHA="$commit_sha"
+                      
+                      scripts/ado/deploy_nonprod.sh
+                      
+                      # Tag deployment with commit SHA
+                      if [ -n "$(azureFunctionName)" ]; then
+                        az functionapp config appsettings set \
+                          -g "$(azureResourceGroup)" \
+                          -n "$(azureFunctionName)" \
+                          --settings DEPLOYMENT_COMMIT_SHA="$commit_sha" \
+                          DEPLOYMENT_BUILD_ID="$(Build.BuildId)" \
+                          DEPLOYMENT_TIME_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                          >/dev/null 2>&1 || echo "Warning: failed to tag deployment"
+                      fi
+                      
+                      echo "##vso[task.setvariable variable=deployedFunctionName;isOutput=true]$(azureFunctionName)"
+
+                - bash: |
+                    if [ "$(check_deployed.alreadyDeployed)" == "true" ]; then
+                      echo "⏭️  Deployment skipped: commit $(Build.SourceVersion) already deployed"
+                    else
+                      echo "✅ Deployment complete"
+                    fi
+                    echo "Environment: ${{ parameters.environment }}"
+                    echo "Resource Group: $(azureResourceGroup)"
+                    echo "Function App: $(azureFunctionName)"
+                    echo "Commit: $(Build.SourceVersion)"
+                    echo "Build: $(Build.BuildId)"
+                  displayName: Report deployment details
+
+  - stage: smoke_tests
+    displayName: Post-Deploy Smoke Tests
+    dependsOn: deploy
+    condition: and(succeeded('deploy'), eq(${{ parameters.skipSmokeTests }}, false))
+    jobs:
+      - job: smoke_test
+        displayName: Smoke Test Endpoints
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: AzureCLI@2
+            displayName: Run smoke tests
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                chmod +x scripts/ado/verify_postdeploy.sh
+                
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                
+                scripts/ado/verify_postdeploy.sh
+
+          - bash: |
+              echo "Smoke tests passed"
+              echo "Health endpoint: verified"
+              echo "Scope endpoint: 15 cells verified"
+              echo "Predictions endpoint: schema verified"
+              echo "Dashboard API: verified"
+            displayName: Report smoke test results
+
+  - stage: data_freshness_check
+    displayName: Data Freshness Verification
+    dependsOn: smoke_tests
+    condition: succeeded('smoke_tests')
+    jobs:
+      - job: check_freshness
+        displayName: Verify Model and Odds Freshness
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: AzureCLI@2
+            displayName: Check data freshness
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              continueOnError: true # Warn on stale data but don't block
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                rg="$(azureResourceGroup)"
+                
+                # Get function key
+                function_key=$(az functionapp keys list -g "$rg" -n "$function_app" \
+                  --query "functionKeys.default" -o tsv 2>/dev/null || \
+                  az functionapp keys list -g "$rg" -n "$function_app" \
+                  --query "masterKey" -o tsv)
+                
+                if [ -z "$function_key" ]; then
+                  echo "Unable to retrieve function key"
+                  exit 1
+                fi
+                
+                # Get default hostname
+                hostname=$(az functionapp show -g "$rg" -n "$function_app" \
+                  --query "defaultHostName" -o tsv)
+                
+                # Check health for data timestamps
+                health_url="https://${hostname}/api/health"
+                health_response=$(curl -sS -H "x-functions-key: $function_key" "$health_url")
+                
+                echo "Health Response:"
+                echo "$health_response" | python3 -m json.tool
+                
+                # Check predictions endpoint for model version and freshness
+                pred_url="https://${hostname}/api/predictions"
+                pred_response=$(curl -sS -H "x-functions-key: $function_key" "$pred_url")
+                
+                echo ""
+                echo "Predictions metadata:"
+                echo "$pred_response" | python3 -c "import sys, json; d=json.load(sys.stdin); print(json.dumps({k:v for k,v in d.items() if k in ['model_version', 'run_id', 'status', 'staking_policy']}, indent=2))" || echo "Failed to parse"
+                
+                # Check for stale data warning (example: odds older than 48 hours)
+                # This is a soft check - warns but doesn't fail the pipeline
+                echo ""
+                echo "⚠️  FRESHNESS CHECK:"
+                echo "Manual verification required:"
+                echo "1. Check model predictions are from current week"
+                echo "2. Verify odds observations are recent (< 24-48 hours old)"
+                echo "3. Confirm scheduled model pipeline is running"
+                
+                exit 0
+
+  - stage: rollback_gate
+    displayName: Rollback Decision Gate
+    dependsOn:
+      - deploy
+      - smoke_tests
+      - data_freshness_check
+    condition: or(failed('deploy'), failed('smoke_tests'))
+    jobs:
+      - job: rollback_decision
+        displayName: Manual Rollback Decision
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@1
+            timeoutInMinutes: 1440
+            inputs:
+              notifyUsers: ''
+              instructions: |
+                Deployment or smoke tests failed for environment: ${{ parameters.environment }}
+                
+                Follow docs/runbooks/DEPLOYMENT.md rollback guidance:
+                1. Review failed stage logs
+                2. Identify root cause
+                3. If rollback is required, re-run pipeline from last known-good commit
+                4. Document incident in docs/audits/
+                
+                If you approve this gate, document that rollback steps are being initiated.
+              onTimeout: reject

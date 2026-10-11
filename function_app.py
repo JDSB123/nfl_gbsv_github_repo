@@ -1,4 +1,11 @@
-"""Azure Functions HTTP surface for health and immutable NFL scope discovery."""
+"""Azure Functions HTTP and timer triggers for NFL GBSV production serving.
+
+CONCURRENCY & IDEMPOTENCY:
+- Timer triggers use distributed blob leases to prevent duplicate concurrent runs
+- Odds capture and model pipelines check idempotency keys before spending quota
+- Manual triggers during scheduled runs return existing result or 409 Conflict
+- force=true query parameter explicitly bypasses idempotency (logged to App Insights)
+"""
 
 import json
 import logging
