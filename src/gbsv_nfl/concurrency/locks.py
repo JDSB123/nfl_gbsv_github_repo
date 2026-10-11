@@ -161,7 +161,7 @@ class DistributedLock:
             self._acquired = False
             self.lease_client = None
 
-    def __enter__(self) -> DistributedLock:
+    def __enter__(self) -> "DistributedLock":
         """Context manager entry: acquire lock."""
         self.acquire(wait=False)
         return self

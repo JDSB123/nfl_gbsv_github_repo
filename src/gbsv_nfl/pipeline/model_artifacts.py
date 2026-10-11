@@ -49,7 +49,7 @@ class PredictionArtifact:
         }
     
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> PredictionArtifact:
+    def from_dict(cls, data: dict[str, Any]) -> "PredictionArtifact":
         return cls(
             manifest_version=data["manifest_version"],
             trained_at_utc=datetime.fromisoformat(data["trained_at_utc"]),
