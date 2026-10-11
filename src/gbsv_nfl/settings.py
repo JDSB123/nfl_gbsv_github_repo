@@ -36,6 +36,22 @@ class Settings(BaseSettings):
     # Weather ingestion configuration
     weather_ingestion_enabled: bool = False
     weather_venue_limit_per_run: int = 10  # Max venues per scheduled weather fetch
+    
+    # Enhanced odds capture configuration
+    odds_capture_enable_alternates: bool = True
+    odds_capture_enable_sharp_batch: bool = True
+    odds_capture_enable_exchange_batch: bool = True
+    odds_capture_enable_player_props: bool = False  # Storage only, no model
+    
+    # Market signal features (switched off by default)
+    market_signals_enabled: bool = False  # Enable for walk-forward backtest evaluation
+    market_signals_steam_window_minutes: float = 15.0
+    market_signals_min_steam_bookmakers: int = 3
+    
+    # Quota guardrails
+    odds_api_quota_warning_threshold: int = 1000  # Warn when remaining < threshold
+    odds_api_quota_stop_threshold: int = 100  # Stop captures when remaining < threshold
+    
     gbsv_nfl_data_dir: Path = Path("./data")
     gbsv_nfl_env: str = "dev"
     log_level: str = "INFO"

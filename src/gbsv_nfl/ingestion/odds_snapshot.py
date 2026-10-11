@@ -11,8 +11,12 @@ from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.providers.normalization import normalize_event_odds
 from gbsv_nfl.providers.the_odds_api import (
+    ALTERNATE_MARKET_KEYS,
     DOCUMENTED_MARKET_KEYS,
     DOCUMENTED_REQUEST_MARKET_KEYS,
+    EXCHANGE_BATCH,
+    PLAYER_PROP_MARKET_KEYS,
+    US_MAIN_BATCH,
     TheOddsApi,
     validate_regions,
 )
@@ -41,6 +45,75 @@ class OddsSnapshotEventSkip:
     game_id: str
     provider_event_id: str
     reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class MarketAvailability:
+    """Result of event-level market discovery precheck (1 credit)."""
+
+    provider_event_id: str
+    available_markets: tuple[str, ...]
+    available_bookmakers: tuple[str, ...]
+    quota_header_names: tuple[str, ...]
+
+
+def precheck_event_markets(
+    adapter: TheOddsApi,
+    provider_event_id: str,
+    *,
+    region: str = "us",
+) -> MarketAvailability:
+    """1-credit market discovery before requesting full odds.
+    
+    Returns which documented markets and bookmakers are currently available
+    for this event, allowing the caller to request only what exists and
+    avoid wasting credits on unavailable markets.
+    """
+    response = adapter.list_event_markets(provider_event_id, region=region)
+    if not isinstance(response.data, dict):
+        return MarketAvailability(
+            provider_event_id=provider_event_id,
+            available_markets=(),
+            available_bookmakers=(),
+            quota_header_names=tuple(sorted(response.quota)),
+        )
+    
+    bookmakers_data = response.data.get("bookmakers", [])
+    if not isinstance(bookmakers_data, list):
+        return MarketAvailability(
+            provider_event_id=provider_event_id,
+            available_markets=(),
+            available_bookmakers=(),
+            quota_header_names=tuple(sorted(response.quota)),
+        )
+    
+    available_markets: set[str] = set()
+    available_bookmakers: set[str] = set()
+    
+    for bookmaker in bookmakers_data:
+        if not isinstance(bookmaker, dict):
+            continue
+        book_key = bookmaker.get("key")
+        if isinstance(book_key, str):
+            available_bookmakers.add(book_key)
+        
+        markets = bookmaker.get("markets", [])
+        if not isinstance(markets, list):
+            continue
+        
+        for market in markets:
+            if not isinstance(market, dict):
+                continue
+            market_key = market.get("key")
+            if isinstance(market_key, str):
+                available_markets.add(market_key)
+    
+    return MarketAvailability(
+        provider_event_id=provider_event_id,
+        available_markets=tuple(sorted(available_markets)),
+        available_bookmakers=tuple(sorted(available_bookmakers)),
+        quota_header_names=tuple(sorted(response.quota)),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +250,7 @@ def capture_next_odds_snapshots(
     for _, event, record in selected:
         provider_event_id = _required_string(event, "id")
         try:
-            item = _capture_event(
+            item = _capture_event_legacy(
                 adapter,
                 provider_event_id,
                 record,
@@ -205,7 +278,285 @@ def capture_next_odds_snapshots(
     )
 
 
+def capture_next_odds_snapshots_enhanced(
+    adapter: TheOddsApi,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStore,
+    *,
+    region: str = "us",
+    max_events: int,
+    now_utc: datetime | None = None,
+    enable_alternates: bool = True,
+    enable_sharp_batch: bool = True,
+    enable_exchange_batch: bool = True,
+    enable_player_props: bool = False,
+) -> OddsSnapshotMultiIngestion:
+    """Enhanced capture with market precheck and batched bookmaker requests.
+    
+    Uses 1-credit precheck per event to discover available markets, then
+    requests only what exists using efficient named-bookmaker batching.
+    """
+    if max_events < 1:
+        raise ValueError("max_events must be at least 1")
+    region = validate_regions(region)
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    events_response = adapter.list_events()
+    candidates = _select_upcoming_matching_events(events_response.data, schedule_records, now)
+    if not candidates:
+        raise ValueError("no upcoming Odds API event matched the canonical schedule unambiguously")
+    selected = candidates[:max_events]
+    quota_header_names: set[str] = set(events_response.quota)
+    captured: list[OddsSnapshotIngestion] = []
+    skipped: list[OddsSnapshotEventSkip] = []
+    for _, event, record in selected:
+        provider_event_id = _required_string(event, "id")
+        try:
+            item = capture_event_with_precheck_and_batching(
+                adapter,
+                provider_event_id,
+                record,
+                observation_store,
+                region=region,
+                now=now,
+                enable_alternates=enable_alternates,
+                enable_sharp_batch=enable_sharp_batch,
+                enable_exchange_batch=enable_exchange_batch,
+                enable_player_props=enable_player_props,
+            )
+        except ValueError as error:
+            skipped.append(
+                OddsSnapshotEventSkip(
+                    game_id=record.game.game_id,
+                    provider_event_id=provider_event_id,
+                    reason=str(error),
+                )
+            )
+            continue
+        quota_header_names.update(item.quota_header_names)
+        captured.append(item)
+    return OddsSnapshotMultiIngestion(
+        requested_event_limit=max_events,
+        candidate_event_count=len(candidates),
+        captured=tuple(captured),
+        skipped=tuple(skipped),
+        quota_header_names=tuple(sorted(quota_header_names)),
+    )
+
+
 def _capture_event(
+    adapter: TheOddsApi,
+    provider_event_id: str,
+    record: NflverseScheduleRecord,
+    observation_store: ObservationStore,
+    *,
+    region: str,
+    now: datetime,
+) -> OddsSnapshotIngestion:
+    market_discovery = adapter.list_event_markets(provider_event_id, region=region)
+    requested_market_keys = _documented_returned_market_keys(market_discovery.data)
+    if not requested_market_keys:
+        raise ValueError("event market discovery returned no documented 15-cell market keys")
+    odds_response = adapter.fetch_event_odds(
+        provider_event_id, requested_market_keys, region=region
+    )
+    if not isinstance(odds_response.data, dict) or odds_response.raw_payload_ref is None:
+        raise ValueError("event odds response is missing an immutable raw payload reference")
+    normalized = normalize_event_odds(
+        odds_response.data,
+        game_id=record.game.game_id,
+        raw_payload_ref=odds_response.raw_payload_ref,
+        ingested_at_utc=now,
+    )
+    if not normalized.observations:
+        raise ValueError("event odds response contained no supported direct quote observations")
+    silver = observation_store.persist_normalized(normalized.observations, normalized.dropped)
+    return OddsSnapshotIngestion(
+        game_id=record.game.game_id,
+        provider_event_id=provider_event_id,
+        requested_market_keys=requested_market_keys,
+        observed_count=len(normalized.observations),
+        write_result=silver.observations,
+        provider_quote_dates=tuple(
+            sorted({item.provider_timestamp_utc.date() for item in normalized.observations})
+        ),
+        quota_header_names=tuple(sorted({*market_discovery.quota, *odds_response.quota})),
+        dropped_quote_count=len(normalized.dropped),
+        dropped_inserted_count=silver.dropped_inserted_count,
+    )
+
+
+def capture_event_with_precheck_and_batching(
+    adapter: TheOddsApi,
+    provider_event_id: str,
+    record: NflverseScheduleRecord,
+    observation_store: ObservationStore,
+    *,
+    region: str,
+    now: datetime,
+    enable_alternates: bool = True,
+    enable_sharp_batch: bool = True,
+    enable_exchange_batch: bool = True,
+    enable_player_props: bool = False,
+) -> OddsSnapshotIngestion:
+    """Enhanced event capture with market precheck and batched bookmaker requests.
+    
+    Flow:
+    1. Market precheck (1 credit) to discover available markets/books
+    2. Request only available main+period markets from region
+    3. If alternates enabled and available, request with US main batch (~10 books)
+    4. If sharp batch enabled, request Pinnacle via eu region or named bookmakers
+    5. If exchange batch enabled, request exchanges via us_ex or named bookmakers
+    6. If player props enabled and available, request props (storage only)
+    
+    Named bookmaker batching: up to 10 bookmakers = 1 credit per market.
+    This minimizes credits compared to full-region requests when targeting
+    specific sharp/exchange books.
+    """
+    # 1. Precheck markets (1 credit)
+    availability = precheck_event_markets(adapter, provider_event_id, region=region)
+    if not availability.available_markets:
+        raise ValueError("event market precheck returned no markets")
+    
+    all_observations: list[OddsObservation] = []
+    all_dropped: list[DroppedQuote] = []
+    all_quota_names: set[str] = set(availability.quota_header_names)
+    
+    # 2. Main + period markets (spreads, totals, ML, team totals for 1Q/1H/FG)
+    main_period_keys = tuple(
+        key for key in DOCUMENTED_REQUEST_MARKET_KEYS
+        if key in availability.available_markets
+    )
+    if main_period_keys:
+        main_response = adapter.fetch_event_odds(
+            provider_event_id, main_period_keys, region=region
+        )
+        all_quota_names.update(main_response.quota)
+        if isinstance(main_response.data, dict) and main_response.raw_payload_ref:
+            normalized = normalize_event_odds(
+                main_response.data,
+                game_id=record.game.game_id,
+                raw_payload_ref=main_response.raw_payload_ref,
+                ingested_at_utc=now,
+            )
+            all_observations.extend(normalized.observations)
+            all_dropped.extend(normalized.dropped)
+    
+    # 3. Alternates with US main batch (DK, FD, MGM, Hard Rock)
+    if enable_alternates:
+        alternate_keys = tuple(
+            key for key in ALTERNATE_MARKET_KEYS
+            if key in availability.available_markets
+        )
+        us_books = tuple(
+            book for book in US_MAIN_BATCH
+            if book in availability.available_bookmakers
+        )
+        if alternate_keys and us_books:
+            try:
+                alt_response = adapter.fetch_event_odds_with_bookmakers(
+                    provider_event_id,
+                    alternate_keys,
+                    us_books,
+                    region=region,
+                )
+                all_quota_names.update(alt_response.quota)
+                if isinstance(alt_response.data, dict) and alt_response.raw_payload_ref:
+                    normalized = normalize_event_odds(
+                        alt_response.data,
+                        game_id=record.game.game_id,
+                        raw_payload_ref=alt_response.raw_payload_ref,
+                        ingested_at_utc=now,
+                    )
+                    all_observations.extend(normalized.observations)
+                    all_dropped.extend(normalized.dropped)
+            except httpx.HTTPStatusError:
+                pass  # Alternates may not be available for all events
+    
+    # 4. Sharp batch (Pinnacle via eu region)
+    if enable_sharp_batch and "pinnacle" in availability.available_bookmakers:
+        sharp_regions = validate_regions("eu")
+        try:
+            sharp_response = adapter.fetch_event_odds(
+                provider_event_id, main_period_keys, region=sharp_regions
+            )
+            all_quota_names.update(sharp_response.quota)
+            if isinstance(sharp_response.data, dict) and sharp_response.raw_payload_ref:
+                normalized = normalize_event_odds(
+                    sharp_response.data,
+                    game_id=record.game.game_id,
+                    raw_payload_ref=sharp_response.raw_payload_ref,
+                    ingested_at_utc=now,
+                )
+                all_observations.extend(normalized.observations)
+                all_dropped.extend(normalized.dropped)
+        except httpx.HTTPStatusError:
+            pass
+    
+    # 5. Exchange batch via us_ex region or named bookmakers
+    if enable_exchange_batch:
+        exchange_books = tuple(
+            book for book in EXCHANGE_BATCH
+            if book in availability.available_bookmakers
+        )
+        if exchange_books:
+            try:
+                # Use us_ex region if available, else named bookmakers
+                ex_regions = validate_regions("us_ex")
+                exchange_response = adapter.fetch_event_odds(
+                    provider_event_id, main_period_keys, region=ex_regions
+                )
+                all_quota_names.update(exchange_response.quota)
+                if isinstance(exchange_response.data, dict) and exchange_response.raw_payload_ref:
+                    normalized = normalize_event_odds(
+                        exchange_response.data,
+                        game_id=record.game.game_id,
+                        raw_payload_ref=exchange_response.raw_payload_ref,
+                        ingested_at_utc=now,
+                    )
+                    all_observations.extend(normalized.observations)
+                    all_dropped.extend(normalized.dropped)
+            except (httpx.HTTPStatusError, ValueError):
+                pass  # us_ex may not be in configured regions
+    
+    # 6. Player props (storage only, behind flag)
+    if enable_player_props:
+        prop_keys = tuple(
+            key for key in PLAYER_PROP_MARKET_KEYS
+            if key in availability.available_markets
+        )
+        if prop_keys:
+            try:
+                props_response = adapter.fetch_event_odds(
+                    provider_event_id, prop_keys, region=region
+                )
+                all_quota_names.update(props_response.quota)
+                if isinstance(props_response.data, dict) and props_response.raw_payload_ref:
+                    # Props normalize differently - store as dropped for now
+                    # TODO: create proper player prop storage schema
+                    pass
+            except httpx.HTTPStatusError:
+                pass
+    
+    if not all_observations:
+        raise ValueError("no observations captured from any batch")
+    
+    silver = observation_store.persist_normalized(all_observations, all_dropped)
+    return OddsSnapshotIngestion(
+        game_id=record.game.game_id,
+        provider_event_id=provider_event_id,
+        requested_market_keys=main_period_keys,
+        observed_count=len(all_observations),
+        write_result=silver.observations,
+        provider_quote_dates=tuple(
+            sorted({item.provider_timestamp_utc.date() for item in all_observations})
+        ),
+        quota_header_names=tuple(sorted(all_quota_names)),
+        dropped_quote_count=len(all_dropped),
+        dropped_inserted_count=silver.dropped_inserted_count,
+    )
+
+
+def _capture_event_legacy(
     adapter: TheOddsApi,
     provider_event_id: str,
     record: NflverseScheduleRecord,

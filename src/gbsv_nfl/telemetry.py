@@ -186,6 +186,44 @@ def log_quota_metric(provider: str, headers: httpx.Headers | dict[str, str]) -> 
                 pass
 
 
+def check_quota_guardrails(
+    provider: str,
+    headers: httpx.Headers | dict[str, str],
+    warning_threshold: int = 1000,
+    stop_threshold: int = 100,
+) -> tuple[bool, str | None]:
+    """Check quota guardrails and return (should_continue, reason).
+    
+    Returns:
+        (True, None) if quota is healthy
+        (True, "warning message") if below warning threshold but can continue
+        (False, "stop message") if below stop threshold
+    """
+    if provider == "the_odds_api":
+        remaining = headers.get("x-requests-remaining")
+        if remaining:
+            try:
+                value = int(remaining)
+                if value < stop_threshold:
+                    msg = (
+                        f"Quota critical: {value} requests remaining "
+                        f"(threshold: {stop_threshold})"
+                    )
+                    logger.error(msg)
+                    return False, msg
+                if value < warning_threshold:
+                    msg = (
+                        f"Quota warning: {value} requests remaining "
+                        f"(threshold: {warning_threshold})"
+                    )
+                    logger.warning(msg)
+                    return True, msg
+                return True, None
+            except ValueError:
+                pass
+    return True, None
+
+
 def create_instrumented_client(
     *,
     timeout: float = 30.0,

@@ -16,7 +16,27 @@ QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
 # Official Odds API regions. `us2` adds additional US books; `eu` is where the
 # sharpest closing line (Pinnacle) is quoted. Quota cost scales with the number
 # of regions, so the production default is a deliberate configuration choice.
-ALLOWED_REGIONS: frozenset[str] = frozenset({"us", "us2", "uk", "eu", "au"})
+ALLOWED_REGIONS: frozenset[str] = frozenset({"us", "us2", "us_ex", "uk", "eu", "au"})
+
+# Sharp and exchange bookmakers for selective high-value capture
+# Pinnacle (sharp): eu region only
+# Exchanges: betfair_ex_eu in eu, kalshi/polymarket/novig/prophetx in us_ex
+SHARP_BOOKMAKERS: tuple[str, ...] = ("pinnacle",)
+EXCHANGE_BOOKMAKERS: tuple[str, ...] = (
+    "betfair_ex_eu",
+    "matchbook",
+    "kalshi",
+    "polymarket",
+    "novig",
+    "prophetx",
+)
+MAIN_US_BOOKMAKERS: tuple[str, ...] = ("draftkings", "fanduel", "betmgm", "hardrockbet")
+
+# Named-bookmaker batching: up to 10 bookmakers = 1 credit per market
+# Prefer sharp/exchange books for CLV and consensus benchmarks
+SHARP_BATCH: tuple[str, ...] = SHARP_BOOKMAKERS
+EXCHANGE_BATCH: tuple[str, ...] = EXCHANGE_BOOKMAKERS[:10]  # Max 10
+US_MAIN_BATCH: tuple[str, ...] = MAIN_US_BOOKMAKERS
 
 
 def validate_regions(value: str) -> str:
@@ -49,6 +69,42 @@ DOCUMENTED_MARKET_KEYS: dict[str, tuple[str, ...]] = {
     "FG": ("spreads", "totals", "h2h", "team_totals"),
 }
 
+# Alternate lines (main + alternates together)
+ALTERNATE_MARKET_KEYS: tuple[str, ...] = (
+    "alternate_spreads_q1",
+    "alternate_totals_q1",
+    "alternate_spreads_h1",
+    "alternate_totals_h1",
+    "alternate_spreads",
+    "alternate_totals",
+)
+
+# Player props (73 documented markets for NFL)
+PLAYER_PROP_MARKET_KEYS: tuple[str, ...] = (
+    "player_pass_tds",
+    "player_pass_yds",
+    "player_pass_completions",
+    "player_pass_attempts",
+    "player_pass_interceptions",
+    "player_pass_longest_completion",
+    "player_rush_yds",
+    "player_rush_attempts",
+    "player_rush_longest",
+    "player_receptions",
+    "player_reception_yds",
+    "player_reception_longest",
+    "player_1st_td",
+    "player_last_td",
+    "player_anytime_td",
+    "player_2+_tds",
+    "player_3+_tds",
+    "player_tackles_assists",
+    "player_sacks",
+    "player_interceptions",
+    "player_field_goals",
+    "player_kicking_points",
+)
+
 DOCUMENTED_REQUEST_MARKET_KEYS: tuple[str, ...] = tuple(
     key for segment in ("1Q", "1H", "FG") for key in DOCUMENTED_MARKET_KEYS[segment]
 )
@@ -56,6 +112,7 @@ FEATURED_MARKET_KEYS: tuple[str, ...] = DOCUMENTED_MARKET_KEYS["FG"]
 ADDITIONAL_MARKET_KEYS: tuple[str, ...] = tuple(
     key for segment in ("1Q", "1H") for key in DOCUMENTED_MARKET_KEYS[segment]
 )
+ALL_MAIN_AND_PERIOD_KEYS: tuple[str, ...] = DOCUMENTED_REQUEST_MARKET_KEYS + ALTERNATE_MARKET_KEYS
 
 
 def unwrap_historical_payload(payload: Any) -> Any:
@@ -137,6 +194,34 @@ class TheOddsApi:
             f"sports/{NFL_SPORT_KEY}/events/{event_id}/odds",
             regions=region,
             markets=",".join(market_keys),
+            oddsFormat="decimal",
+            dateFormat="iso",
+        )
+        return response
+
+    def fetch_event_odds_with_bookmakers(
+        self,
+        event_id: str,
+        market_keys: tuple[str, ...],
+        bookmakers: tuple[str, ...],
+        *,
+        region: str = "us",
+    ) -> ProviderResponse:
+        """Fetch event odds for specific bookmakers to minimize credit usage.
+        
+        Named bookmaker requests count as 1 credit when up to 10 bookmakers are requested.
+        This is more efficient than region-wide requests for selective sharp book capture.
+        """
+        if not bookmakers or len(bookmakers) > 10:
+            raise ValueError("bookmakers must contain 1-10 bookmaker keys")
+        if not market_keys:
+            raise ValueError("market_keys must not be empty")
+        
+        response, _ = self._get(
+            f"sports/{NFL_SPORT_KEY}/events/{event_id}/odds",
+            regions=region,
+            markets=",".join(market_keys),
+            bookmakers=",".join(bookmakers),
             oddsFormat="decimal",
             dateFormat="iso",
         )
