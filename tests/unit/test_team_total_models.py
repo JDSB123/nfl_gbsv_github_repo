@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation

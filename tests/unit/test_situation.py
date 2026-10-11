@@ -1,4 +1,4 @@
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.features.situation import _tz_shift, attach_situation, haversine_miles
 from gbsv_nfl.providers.nflverse_injuries import (

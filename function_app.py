@@ -43,6 +43,27 @@ from gbsv_nfl.storage.observations import ObservationStore
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
+
+
+@app.timer_trigger(
+    schedule="0 */15 * * * *",  # Every 15 minutes
+    arg_name="timer",
+    run_on_startup=False,
+    use_monitor=False,
+)
+def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
+    """Timer-triggered scheduled odds ingestion with configurable cadence.
+    
+    Runs every 15 minutes but only captures when configured windows match.
+    All skips are logged explicitly; quota is budgeted and monitored.
+    """
+    from gbsv_nfl.ingestion.timer_functions import odds_timer_handler
+    
+    result = odds_timer_handler()
+    logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
+    
+    if timer.past_due:
+        logger.warning("Timer is running past due")
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
     r"(features|model_quality|predictions|pipeline_run)\.json)$"

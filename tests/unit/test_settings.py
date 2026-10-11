@@ -6,8 +6,8 @@ from pydantic import ValidationError
 from gbsv_nfl.settings import Settings
 
 
-def test_regions_default_is_us() -> None:
-    assert Settings(the_odds_api_key=None).the_odds_api_regions == "us"
+def test_regions_default_includes_eu_for_pinnacle_clv() -> None:
+    assert Settings(the_odds_api_key=None).the_odds_api_regions == "us,eu"
 
 
 def test_regions_are_normalized_at_load() -> None:

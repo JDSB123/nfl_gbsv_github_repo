@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from math import asin, cos, radians, sin, sqrt
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, prior_week_out_counts
 

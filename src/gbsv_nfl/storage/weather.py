@@ -86,6 +86,37 @@ class WeatherStore:
             payload["ingested_at_utc"] = ingested_text
             observations.append(WeatherObservation.model_validate(payload))
         return tuple(observations)
+    
+    def get_for_venue_time_window(
+        self, venue_id: str, start_utc: datetime, end_utc: datetime
+    ) -> tuple[WeatherObservation, ...]:
+        """Get weather observations for a venue within a time window."""
+        if start_utc.tzinfo is None or end_utc.tzinfo is None:
+            raise ValueError("time window bounds must be timezone-aware")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT observation_json, ingested_at_utc FROM weather_observations "
+                "WHERE venue_id = ? AND observed_at_utc >= ? AND observed_at_utc <= ? "
+                "ORDER BY observed_at_utc",
+                (
+                    venue_id,
+                    start_utc.astimezone(UTC).isoformat(),
+                    end_utc.astimezone(UTC).isoformat(),
+                ),
+            ).fetchall()
+        finally:
+            connection.close()
+        observations: list[WeatherObservation] = []
+        for payload_text, ingested_text in rows:
+            payload = json.loads(payload_text)
+            if not isinstance(payload, dict):
+                raise ValueError("weather observation JSON must be an object")
+            payload["ingested_at_utc"] = ingested_text
+            observations.append(WeatherObservation.model_validate(payload))
+        return tuple(observations)
 
     @staticmethod
     def _initialize(connection: sqlite3.Connection) -> None:

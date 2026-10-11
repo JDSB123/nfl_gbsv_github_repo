@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 MARGIN_FEATURE_COLS = ("home_margin_roll_5", "away_margin_roll_5")
 DIFF_FEATURE_COLS = ("epa_net_diff_5", "cpoe_diff_5", "margin_diff_5")

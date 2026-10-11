@@ -14,14 +14,28 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     the_odds_api_key: SecretStr | None = None
-    # Comma-separated Odds API regions. Default "us" preserves current quota cost.
-    # Set to "us,us2,eu" to add premium US books (us2) and Pinnacle (eu, the
-    # sharpest closing line) for fuller 15-cell book coverage and CLV benchmarking.
-    # Quota cost scales with the number of regions requested.
-    the_odds_api_regions: str = "us"
+    # Comma-separated Odds API regions. Default "us,eu" includes Pinnacle (the sharpest
+    # closing line in eu region) for CLV benchmarking. Add "us2" for premium US books.
+    # Quota cost scales with the number of regions requested (~2x for us,eu vs us alone).
+    the_odds_api_regions: str = "us,eu"
     
     # Backward-compatible Visual Crossing key: accepts both correct and legacy names
     virtual_crossing_api_key: SecretStr | None = None
+    
+    # Scheduled odds ingestion configuration
+    scheduled_odds_ingestion_enabled: bool = False
+    scheduled_odds_opening_offset_hours: int = 168  # 7 days before kickoff
+    scheduled_odds_daily_offset_hours: int = 168  # Daily captures start 7 days out
+    scheduled_odds_daily_from_hours: int = 48  # Daily captures until 48h before kickoff
+    scheduled_odds_frequent_offset_hours: int = 48  # Frequent captures start 48h out
+    scheduled_odds_frequent_from_hours: int = 1  # Frequent captures until 1h before kickoff
+    scheduled_odds_frequent_interval_minutes: int = 60  # Every 60 minutes during frequent window
+    scheduled_odds_closing_offset_minutes: int = 30  # Closing snapshot 30min before kickoff
+    scheduled_odds_max_events_per_run: int = 16  # Max events per scheduled run
+    
+    # Weather ingestion configuration
+    weather_ingestion_enabled: bool = False
+    weather_venue_limit_per_run: int = 10  # Max venues per scheduled weather fetch
     gbsv_nfl_data_dir: Path = Path("./data")
     gbsv_nfl_env: str = "dev"
     log_level: str = "INFO"

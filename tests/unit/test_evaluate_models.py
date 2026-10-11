@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.models.baseline import evaluate_baseline
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 

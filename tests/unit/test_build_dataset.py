@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 import pytest
 
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation

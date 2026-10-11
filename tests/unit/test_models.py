@@ -1,6 +1,6 @@
 from typing import Any
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 import pytest
 
 from gbsv_nfl.features.schedule_strength import PBP_EFFICIENCY_FEATURE_COLS

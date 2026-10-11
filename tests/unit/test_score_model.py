@@ -1,4 +1,4 @@
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.models.score import KEEP_RULE, walk_forward_score_mae
 

@@ -9,13 +9,9 @@ Provides:
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
-
-if TYPE_CHECKING:
-    from opencensus.ext.azure.log_exporter import AzureLogHandler
-    from opencensus.trace.tracer import Tracer
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +37,8 @@ class DependencyTrackingTransport(httpx.BaseTransport):
     def __init__(self, wrapped: httpx.BaseTransport) -> None:
         self._wrapped = wrapped
         self._appinsights_available = is_appinsights_enabled()
-        self._tracer: Tracer | None = None
-        self._azure_handler: AzureLogHandler | None = None
+        self._tracer: Any = None
+        self._azure_handler: Any = None
         if self._appinsights_available:
             try:
                 # Import opencensus only when App Insights is configured

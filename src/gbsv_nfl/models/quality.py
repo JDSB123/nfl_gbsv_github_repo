@@ -6,7 +6,7 @@ import math
 from statistics import NormalDist
 from typing import Any
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 import sklearn.metrics as skmetrics  # type: ignore[import-untyped]
 
 from gbsv_nfl.features.schedule_strength import expected_calibration_error

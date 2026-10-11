@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME, Market, Segment

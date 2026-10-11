@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd  # type: ignore
+import pandas as pd
 import sklearn.metrics as skmetrics  # type: ignore
 from sklearn.calibration import CalibratedClassifierCV  # type: ignore
 from sklearn.linear_model import LogisticRegression  # type: ignore
@@ -238,10 +238,11 @@ def moneyline_market_anchor_source_column(target: str) -> str:
 
 
 # Earliest season used to build the training dataset. Schedules, team stats, injuries and
-# play-by-play period boxes are all available from nflverse for these seasons; with only
-# 2025+ the walk-forward folds trained on ~300 labelled games and no FG classifier beat a
-# constant-rate baseline.
-DEFAULT_TRAIN_MIN_SEASON = 2022
+# play-by-play period boxes are all available from nflverse back to 1999; injuries from 2009.
+# Extended from 2022 to 2015 to increase training sample depth for walk-forward validation.
+# With only 2022-2025 the walk-forward folds trained on ~300 labelled games; extending to
+# 2015+ provides ~2000+ additional games for better feature-target relationships.
+DEFAULT_TRAIN_MIN_SEASON = 2015
 
 
 def promote_model_quality(

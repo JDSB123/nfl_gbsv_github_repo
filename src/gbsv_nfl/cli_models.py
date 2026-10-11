@@ -88,7 +88,7 @@ def evaluate_score_model(
     season: Annotated[int, typer.Option(help="Evaluation season")],
 ) -> None:
     """Run the registered FG score-model keep rule. Does not stake."""
-    import pandas as pd  # type: ignore[import-untyped]
+    import pandas as pd
 
     from gbsv_nfl.models.baseline import build_dataset
     from gbsv_nfl.models.score import walk_forward_score_mae

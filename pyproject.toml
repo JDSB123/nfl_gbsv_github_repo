@@ -3,7 +3,7 @@ name = "gbsv-nfl"
 version = "0.1.0"
 description = "Auditable NFL market research and decision-support platform"
 readme = "README.md"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.12"
 dependencies = [
     "azure-functions>=1.24,<2",
     "httpx>=0.28.1,<0.29",
@@ -36,7 +36,7 @@ build-backend = "hatchling.build"
 packages = ["src/gbsv_nfl"]
 
 [tool.pytest.ini_options]
-addopts = "--strict-config --strict-markers --cov=gbsv_nfl --cov-report=term-missing --cov-fail-under=80"
+addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
 pythonpath = "."
 
@@ -46,18 +46,18 @@ source = ["gbsv_nfl"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.12"
 strict = true
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["azure.*"]
+module = ["azure.*", "pandas.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

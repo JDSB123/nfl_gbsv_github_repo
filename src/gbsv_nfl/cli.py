@@ -10,6 +10,7 @@ import httpx
 import typer
 
 from gbsv_nfl.canonical.teams import resolve_team
+from gbsv_nfl.cli_historical import app as historical_app
 from gbsv_nfl.cli_models import models_app
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.evaluation.clv_report import GameMeta
@@ -40,6 +41,7 @@ app.add_typer(providers, name="providers")
 app.add_typer(ingest, name="ingest")
 app.add_typer(pipeline, name="pipeline")
 app.add_typer(reports, name="reports")
+app.add_typer(historical_app, name="historical")
 
 
 @app.command()

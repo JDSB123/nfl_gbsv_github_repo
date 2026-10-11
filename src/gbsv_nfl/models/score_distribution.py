@@ -23,7 +23,7 @@ import math
 from typing import Any
 
 import numpy as np
-import pandas as pd  # type: ignore[import-untyped]
+import pandas as pd
 
 from gbsv_nfl.models.baseline import (
     CORE_FEATURE_COLS,
