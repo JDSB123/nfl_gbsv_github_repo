@@ -219,7 +219,6 @@ def run_model_pipeline_with_idempotency(
             now_utc=now,
             window_type="daily" if train_models else "kickoff",
             train_models=train_models,
-            weather_venue_limit=None,  # Use settings value (unlimited after PR#501)
             train_min_season=None,
         )
         

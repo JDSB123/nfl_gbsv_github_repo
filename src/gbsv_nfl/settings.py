@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     hosted_picks_required_fg_targets: str | None = None
     hosted_picks_required_1h_targets: str | None = None
     hosted_picks_required_1q_targets: str | None = None
+    weather_venue_limit: int | None = None  # None = unlimited; set to limit weather API budget
 
     @field_validator("the_odds_api_regions")
     @classmethod
