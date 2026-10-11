@@ -342,9 +342,7 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
     assert game["cell_count"] == 15
     assert len(game["cells"]) == 15
     moneyline = next(
-        cell
-        for cell in game["cells"]
-        if cell["segment"] == "FG" and cell["market"] == "moneyline"
+        cell for cell in game["cells"] if cell["segment"] == "FG" and cell["market"] == "moneyline"
     )
     assert moneyline["decision"] == "DATA_QUALITY_BLOCK"
     assert moneyline["model"] == {
@@ -1072,3 +1070,121 @@ def test_regression_prediction_blocks_without_two_sided_market_line(
     total = _cell(result.payload, "1Q", "total")
     assert total["decision"] == "DATA_QUALITY_BLOCK"
     assert total["reason"] == "regression prediction is missing a finite mu/sigma"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_displays_away_line_for_away_picks(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    """Away spread picks should display the away line (negated home line)."""
+    # Home line -2.5 means away line +2.5
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.46, line_used=-2.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=-2.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "away"
+    assert spread["pick_team_id"] == "BAL"
+    assert spread["line_used"] == -2.5  # stored as home line
+    assert spread["pick"] == "BAL +2.5"  # displayed as away line
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_displays_home_line_for_home_picks(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    """Home spread picks should display the home line unchanged."""
+    # Home line -2.5
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.54, line_used=-2.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=-2.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "home"
+    assert spread["pick_team_id"] == "IND"
+    assert spread["line_used"] == -2.5
+    assert spread["pick"] == "IND -2.5"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_handles_pickem_zero_line(mock_schedules: object, tmp_path: Path) -> None:
+    """Pick'em (0) lines should display correctly for both sides."""
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.54, line_used=0.0)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=0.0)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["line_used"] == 0.0
+    assert spread["pick"] in {"IND 0.0", "BAL 0.0"}  # either side, 0 displayed
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_handles_half_point_lines(mock_schedules: object, tmp_path: Path) -> None:
+    """Half-point spread lines should format correctly."""
+    # Home underdog +3.5 (stored as 3.5), away favorite -3.5 (displayed as -3.5)
+    _write_artifacts(tmp_path, [_prediction("home_cover", 0.46, line_used=3.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.50, line=3.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "FG", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "away"
+    assert spread["pick_team_id"] == "BAL"
+    assert spread["line_used"] == 3.5
+    assert spread["pick"] == "BAL -3.5"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_first_half_away_pick(mock_schedules: object, tmp_path: Path) -> None:
+    """1H away spread picks should display the away line."""
+    _write_artifacts(tmp_path, [_prediction("home_cover_1h", 0.46, line_used=-2.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FIRST_HALF, market=Market.SPREAD, p_home=0.50, line=-2.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1H", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "away"
+    assert spread["pick_team_id"] == "BAL"
+    assert spread["line_used"] == -2.5
+    assert spread["pick"] == "BAL +2.5"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_spread_pick_text_first_quarter_home_pick(mock_schedules: object, tmp_path: Path) -> None:
+    """1Q home spread picks should display the home line."""
+    _write_artifacts(tmp_path, [_prediction("home_cover_1q", 0.54, line_used=-1.5)])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FIRST_QUARTER, market=Market.SPREAD, p_home=0.50, line=-1.5)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1Q", "spread")
+    assert spread["decision"] == "LEAN"
+    assert spread["side"] == "home"
+    assert spread["pick_team_id"] == "IND"
+    assert spread["line_used"] == -1.5
+    assert spread["pick"] == "IND -1.5"

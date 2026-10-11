@@ -769,12 +769,8 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
         "form.away_defensive_epa_roll_5": feature.get("away_def_epa_roll_5"),
         "form.home_cpoe_roll_5": feature.get("home_cpoe_roll_5"),
         "form.away_cpoe_roll_5": feature.get("away_cpoe_roll_5"),
-        "pbp_efficiency.home_red_zone_td_rate_roll_5": feature.get(
-            "home_red_zone_td_rate_roll_5"
-        ),
-        "pbp_efficiency.away_red_zone_td_rate_roll_5": feature.get(
-            "away_red_zone_td_rate_roll_5"
-        ),
+        "pbp_efficiency.home_red_zone_td_rate_roll_5": feature.get("home_red_zone_td_rate_roll_5"),
+        "pbp_efficiency.away_red_zone_td_rate_roll_5": feature.get("away_red_zone_td_rate_roll_5"),
         "pbp_efficiency.home_red_zone_td_rate_allowed_roll_5": feature.get(
             "home_red_zone_td_rate_allowed_roll_5"
         ),
@@ -827,9 +823,7 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
                 "available": True,
                 "artifact_feature_as_of_utc": feature_as_of_utc,
                 "feature_as_of_status": (
-                    "RECORDED_NOT_PUBLICLY_VALIDATED"
-                    if feature_as_of_utc
-                    else "NOT_RECORDED"
+                    "RECORDED_NOT_PUBLICLY_VALIDATED" if feature_as_of_utc else "NOT_RECORDED"
                 ),
                 "context": {
                     "rest_home_days": tracked["context.rest_home_days"],
@@ -856,12 +850,8 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
                 },
                 "pbp_efficiency_prior_five_completed_games": {
                     "window": "same_season_prior_five_completed_games",
-                    "home_red_zone_td_rate": tracked[
-                        "pbp_efficiency.home_red_zone_td_rate_roll_5"
-                    ],
-                    "away_red_zone_td_rate": tracked[
-                        "pbp_efficiency.away_red_zone_td_rate_roll_5"
-                    ],
+                    "home_red_zone_td_rate": tracked["pbp_efficiency.home_red_zone_td_rate_roll_5"],
+                    "away_red_zone_td_rate": tracked["pbp_efficiency.away_red_zone_td_rate_roll_5"],
                     "home_red_zone_td_rate_allowed": tracked[
                         "pbp_efficiency.home_red_zone_td_rate_allowed_roll_5"
                     ],
@@ -922,9 +912,7 @@ def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:
                     ],
                     "moneyline_source": tracked["market_anchors.moneyline_source"],
                 },
-                "missing_fields": sorted(
-                    key for key, value in tracked.items() if value is None
-                ),
+                "missing_fields": sorted(key for key, value in tracked.items() if value is None),
             },
         ),
     )
@@ -1223,32 +1211,37 @@ def _format_pick_text(
     market: str,
 ) -> str:
     """Generate human-readable pick text for dashboard rendering.
-    
+
     Examples:
         - Spread: "KC -3.5", "LAC +3.5"
         - Total: "Over 47.5", "Under 47.5"
         - Moneyline: "KC ML"
         - Team total: "KC Over 24.5"
+
+    Note:
+        For spreads, line_used is always the HOME line. When picking the away team,
+        the displayed line is negated (away_line = -home_line).
     """
     if market == "moneyline":
         return f"{pick_team_id} ML" if pick_team_id else "ML"
-    
+
     if market in {"away_team_total", "home_team_total"}:
         direction = "Over" if side == "over" else "Under"
         team_prefix = f"{pick_team_id} " if pick_team_id else ""
         line_suffix = f" {line_used}" if line_used is not None else ""
         return f"{team_prefix}{direction}{line_suffix}".strip()
-    
+
     if market == "total":
         direction = "Over" if side == "over" else "Under"
         line_suffix = f" {line_used}" if line_used is not None else ""
         return f"{direction}{line_suffix}".strip()
-    
-    # spread
+
+    # spread: line_used is the home line; negate for away picks
     if pick_team_id and line_used is not None:
-        sign = "+" if line_used > 0 else ""
-        return f"{pick_team_id} {sign}{line_used}"
-    
+        display_line = line_used if side == "home" else -line_used
+        sign = "+" if display_line > 0 else ""
+        return f"{pick_team_id} {sign}{display_line}"
+
     return f"{pick_team_id or side}"
 
 
@@ -1281,9 +1274,7 @@ def _score_row(
     market_pick = consensus_home if side in {"home", "over"} else consensus_away
     edge = home_edge if side in {"home", "over"} else other_edge
     selected_price = (
-        quote.primary_price_american
-        if side in {"home", "over"}
-        else quote.secondary_price_american
+        quote.primary_price_american if side in {"home", "over"} else quote.secondary_price_american
     )
     # Market-relative validation for regression is proven only by the pre-registered
     # forward closing-line-value gate (candidate_v4_forward_clv_gate). A model that only
@@ -1298,10 +1289,7 @@ def _score_row(
         reason = "model quality is not promotable"
     elif is_regression and not clv_validated and edge >= MIN_TRACKING_EDGE:
         decision = "DATA_QUALITY_BLOCK"
-        reason = (
-            "regression model lacks market-relative validation; "
-            "research lean disabled"
-        )
+        reason = "regression model lacks market-relative validation; research lean disabled"
     elif edge >= MIN_TRACKING_EDGE:
         decision = "LEAN"
         reason = (
@@ -1309,7 +1297,7 @@ def _score_row(
             if clv_validated
             else "positive model-vs-market edge; staking policy remains PASS"
         )
-    
+
     line_used_value = _as_float(prediction.get("line_used"))
     pick_text = _format_pick_text(
         side=side,
@@ -1317,7 +1305,7 @@ def _score_row(
         line_used=line_used_value,
         market=config.market,
     )
-    
+
     # Dashboard expects block_reasons as an array; include for all decisions
     block_reasons = [reason] if decision == "DATA_QUALITY_BLOCK" else []
 
@@ -1590,9 +1578,7 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
                     "available": True,
                     "status": "ACTIONABLE" if validated else "RESEARCH_ONLY",
                     "projection": text,
-                    "model_probability": _as_float(
-                        model.get("p_calibrated_at_artifact_line")
-                    ),
+                    "model_probability": _as_float(model.get("p_calibrated_at_artifact_line")),
                     "model_value": _as_float(model.get("mu")),
                     "market_line": _as_float(model.get("artifact_line")),
                     "validated_vs_closing_line": validated,
@@ -1693,9 +1679,7 @@ def _human_summary(
         top_reason = None
         if not bet and not lean:
             reasons = [
-                str(r.get("reason"))
-                for r in rows
-                if r.get("decision") == "DATA_QUALITY_BLOCK"
+                str(r.get("reason")) for r in rows if r.get("decision") == "DATA_QUALITY_BLOCK"
             ]
             if reasons:
                 top_reason = _plain_reason(max(set(reasons), key=reasons.count))
