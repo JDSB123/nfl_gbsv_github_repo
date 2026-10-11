@@ -32,7 +32,7 @@ PERIOD_MARKETS_AVAILABLE_DATE = date(2023, 5, 3)
 
 # Cadence presets
 CADENCE_PRESETS = {
-    "default": {"T-7d", "T-24h", "T-6h", "T-1h", "T-10m"},
+    "default": {"open", "T-7d", "T-24h", "T-6h", "T-1h", "T-10m"},
     "hourly-last-48h": {
         "T-7d",
         "T-48h",
@@ -128,8 +128,10 @@ def parse_cadence_spec(spec: str) -> set[str]:
     return {s.strip() for s in spec.split(",") if s.strip()}
 
 
-def cadence_to_timedelta(spec: str) -> timedelta:
-    """Convert T-7d, T-24h, T-10m to timedelta."""
+def cadence_to_timedelta(spec: str) -> timedelta | None:
+    """Convert T-7d, T-24h, T-10m to timedelta. Returns None for 'open'."""
+    if spec == "open":
+        return None  # Special marker for earliest snapshot
     if not spec.startswith("T-"):
         raise ValueError(f"Invalid cadence spec: {spec}")
     value_str = spec[2:-1]
@@ -162,9 +164,27 @@ def build_kickoff_anchored_snapshots(
 
     requests: list[SnapshotRequest] = []
     for kickoff, _slot_games in slots.items():
-        # Open snapshot: earliest data available (7 days before kickoff by default)
-        for spec in sorted(cadence_specs, key=lambda s: cadence_to_timedelta(s), reverse=True):
-            snapshot_time = kickoff - cadence_to_timedelta(spec)
+        # Sort specs: 'open' first (None), then by timedelta descending
+        sorted_specs = sorted(
+            cadence_specs,
+            key=lambda s: (
+                cadence_to_timedelta(s) is None,
+                cadence_to_timedelta(s) or timedelta(days=999),
+            ),
+            reverse=True,
+        )
+        
+        for spec in sorted_specs:
+            if spec == "open":
+                # 'open' = earliest snapshot via binary search (T-7d to T-21d)
+                # Estimate as T-14d for cost calculation (actual execute will binary search)
+                snapshot_time = kickoff - timedelta(days=14)
+            else:
+                delta = cadence_to_timedelta(spec)
+                if delta is None:
+                    continue
+                snapshot_time = kickoff - delta
+            
             requests.append(
                 SnapshotRequest(
                     timestamp_utc=snapshot_time,
@@ -173,9 +193,9 @@ def build_kickoff_anchored_snapshots(
                 )
             )
 
-            # Add period markets for snapshots >= 2023-05-03 and only for open/close
+            # Add period + team_totals markets for snapshots >= 2023-05-03, open + close only
             if snapshot_time.date() >= PERIOD_MARKETS_AVAILABLE_DATE and spec in {
-                "T-7d",
+                "open",
                 "T-10m",
             }:
                 requests.append(
