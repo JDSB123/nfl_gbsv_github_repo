@@ -94,46 +94,44 @@ if spec.kind == "total":
 
 ## Proposed Fix
 
-### Option 1: **Predict residuals from market_total (recommended)**
+### Attempted Fixes (FAILED)
 
-Instead of predicting absolute total points, predict:
+#### ❌ Option 1: Predict residuals from market_total
+
+Trained on `y = actual_total - market_total` and added market line back at prediction.
+
+**Result:** WORSE - bias increased from +1.27 to +1.37, over-rate bias from 17% to 40%. Removing `market_total` from features caused model to rely entirely on EPA/injuries which are even more miscalibrated.
+
+#### ❌ Option 2: Remove EPA features
+
+Excluded all `*epa*` and `*cpoe*` features from total predictions.
+
+**Result:** NO IMPROVEMENT - bias still +1.27. EPA features are not the root cause.
+
+### Recommended Fix: Post-Hoc Linear Calibration
+
+The root cause is **out-of-sample distribution shift**: the relationship between features and scoring changed between training (2022-2023, mean residual +0.24) and test (2024-2025, mean residual +1.27).
+
+The simplest fix that doesn't break the core model:
+
 ```python
-y_train = actual_total - market_total  # residual from market
+# After walk-forward prediction, apply linear correction
+# Tune alpha on validation folds to minimize bias while preserving MAE
+predicted_total_calibrated = market_total + alpha * (predicted_total - market_total)
 ```
 
-Then at inference:
-```python
-predicted_total = market_total + model.predict(X)  # residual + market
-```
-
-This forces perfect market anchoring - if all features are uninformative, the model predicts zero residual and outputs the market line.
+Where `alpha` is a shrinkage parameter (e.g. `alpha=0.5` would halve the deviation from market).
 
 **Implementation:**
-```python
-# In walk_forward_regress_predict, for 'over' target:
-if spec.kind == "total":
-    # Compute residual target
-    y_train = train_outcome - train_market_total
-    model = fit_regressor(X_train, y_train, learner)
-    
-    # Predict residual
-    residual = model.predict(X_test)
-    
-    # Add back market total
-    mu = test_market_total + residual
-```
+1. Add optional `calibrate_totals: bool = False` flag to `walk_forward_regress_predict`
+2. When enabled for total targets, compute validation-fold optimal alpha
+3. Apply correction to test predictions
 
-### Option 2: **Explicit post-hoc bias correction**
-
-After walk-forward prediction, fit a simple linear correction:
-```python
-recalibrated_mu = market_total + alpha * (raw_mu - market_total)
-```
-Tune alpha on validation folds to minimize bias. If alpha=0.5, the model only takes half of its predicted deviation from the market.
-
-### Option 3: **Remove EPA features**
-
-Test if removing `home_off_epa_roll_*`, `home_def_epa_roll_*`, `away_off_epa_roll_*`, `away_def_epa_roll_*` eliminates the bias. These features may be stale or multicollinear with the market spread/total.
+**Advantages:**
+- Minimal code change (post-processing only)
+- Preserves existing feature engineering and model structure
+- Can be A/B tested easily (flag-gated)
+- Doesn't require retraining
 
 ## Test Plan
 
