@@ -19,6 +19,7 @@ import httpx
 
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.telemetry import create_resilient_instrumented_client
 
 PROVIDER = "nflverse_pbp"
 PBP_RELEASE_URL = (
@@ -88,10 +89,11 @@ class NflversePlayByPlay:
         timeout_seconds: float = 120.0,
     ) -> None:
         self._raw_store = raw_store
-        self._client = client or httpx.Client(
+        self._client = client or create_resilient_instrumented_client(
             timeout=timeout_seconds,
-            headers={"User-Agent": "gbsv-nfl-pbp-ingestion/0.1"},
+            max_retries=3,
             follow_redirects=True,
+            headers={"User-Agent": "gbsv-nfl-pbp-ingestion/0.1"},
         )
 
     def fetch(self, season: int) -> tuple[PeriodBoxScore, ...]:

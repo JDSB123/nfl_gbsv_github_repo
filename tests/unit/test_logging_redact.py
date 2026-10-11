@@ -41,3 +41,26 @@ def test_install_raises_httpx_logger_level() -> None:
     install_log_redaction()
     assert logging.getLogger("httpx").level == logging.WARNING
     assert logging.getLogger("httpcore").level == logging.WARNING
+
+
+def test_filter_redacts_custom_dimensions() -> None:
+    """Test that custom_dimensions (App Insights) are redacted."""
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="dependency call",
+        args=(),
+        exc_info=None,
+    )
+    record.__dict__["custom_dimensions"] = {
+        "url": "https://api.example.com/v1/data?" + "apiKey=" + _ODDS_MARKER,
+        "method": "GET",
+    }
+    
+    assert RedactSecretsFilter().filter(record) is True
+    dimensions = record.__dict__["custom_dimensions"]
+    assert _ODDS_MARKER not in dimensions["url"]
+    assert "REDACTED" in dimensions["url"]
+    assert dimensions["method"] == "GET"

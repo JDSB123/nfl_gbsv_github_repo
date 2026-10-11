@@ -133,14 +133,18 @@ def _prediction_board_response() -> func.HttpResponse:
                 status_code=503,
             )
         board = load_latest_board(settings.gbsv_nfl_data_dir)
-    except Exception:
-        logger.exception("Hosted prediction board hydration failed")
+    except Exception as error:
+        logger.exception(
+            "Hosted prediction board hydration failed: %s: %s",
+            type(error).__name__,
+            str(error),
+        )
         return _json_response(
             {
                 "status": "UNAVAILABLE",
                 "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
-                "reason": "latest board hydration failed",
+                "reason": f"latest board hydration failed: {type(error).__name__}",
             },
             status_code=503,
         )
@@ -222,13 +226,17 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
         )
         persisted_blob_count = persist_data_dir(settings.gbsv_nfl_data_dir)
     except Exception as error:
-        logger.exception("Paid NFL fetch failed")
+        logger.exception(
+            "Paid NFL fetch failed: %s: %s",
+            type(error).__name__,
+            str(error),
+        )
         return _json_response(
             {
                 "ready": False,
                 "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
-                "blockers": [f"paid NFL fetch failed: {type(error).__name__}"],
+                "blockers": [f"paid NFL fetch failed: {type(error).__name__}: {str(error)[:200]}"],
             },
             status_code=503,
         )
@@ -251,7 +259,11 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
             ).payload,
         }
     except Exception as error:
-        logger.exception("Fetch succeeded but pick-card generation failed")
+        logger.exception(
+            "Fetch succeeded but pick-card generation failed: %s: %s",
+            type(error).__name__,
+            str(error),
+        )
         pick_card = {
             "ready": False,
             "serving_status": "UNAVAILABLE",
@@ -262,7 +274,9 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
             "tracking_leans": [],
             "pick_count": 0,
             "picks": [],
-            "blockers": [f"pick-card generation failed: {type(error).__name__}"],
+            "blockers": [
+                f"pick-card generation failed: {type(error).__name__}: {str(error)[:200]}"
+            ],
         }
 
     pick_card_ready = bool(pick_card.get("ready"))
@@ -550,7 +564,11 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
                     unlock_staking=False,
                 ).payload
             except Exception as error:
-                logger.exception("Degraded dashboard pick-card generation failed")
+                logger.exception(
+                    "Degraded dashboard pick-card generation failed: %s: %s",
+                    type(error).__name__,
+                    str(error),
+                )
                 return _json_response(
                     {
                         "ready": False,
@@ -561,7 +579,10 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
                         "picks": [],
                         "blockers": [
                             *readiness.blockers,
-                            f"pick-card generation failed: {type(error).__name__}",
+                            (
+                                f"pick-card generation failed: "
+                                f"{type(error).__name__}: {str(error)[:200]}"
+                            ),
                         ],
                     }
                 )
@@ -601,7 +622,11 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
             unlock_staking=settings.gbsv_nfl_unlock_staking,
         ).payload
     except Exception as error:
-        logger.exception("Pick-card generation failed")
+        logger.exception(
+            "Pick-card generation failed: %s: %s",
+            type(error).__name__,
+            str(error),
+        )
         status_code = 200 if dashboard_safe else 503
         return _json_response(
             {
@@ -610,7 +635,9 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
                 "official_bet_count": 0,
                 "pick_count": 0,
                 "picks": [],
-                "blockers": [f"pick-card generation failed: {type(error).__name__}"],
+                "blockers": [
+                    f"pick-card generation failed: {type(error).__name__}: {str(error)[:200]}"
+                ],
             },
             status_code=status_code,
         )
@@ -682,8 +709,12 @@ def _hydrate_cloud_data(settings: Settings) -> str | None:
     try:
         hydrated = hydrate_data_dir(settings.gbsv_nfl_data_dir)
     except Exception as error:
-        logger.exception("Cloud data hydration failed")
-        return f"cloud data hydration failed: {type(error).__name__}"
+        logger.exception(
+            "Cloud data hydration failed: %s: %s",
+            type(error).__name__,
+            str(error),
+        )
+        return f"cloud data hydration failed: {type(error).__name__}: {str(error)[:200]}"
     if blob_persistence_configured() and hydrated == 0:
         return "cloud data hydration returned no artifacts"
     if hydrated:
