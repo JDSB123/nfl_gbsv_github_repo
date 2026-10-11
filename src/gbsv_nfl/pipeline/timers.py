@@ -221,8 +221,8 @@ def run_model_pipeline_with_idempotency(
         result_summary = {
             "pipeline_dir": result["pipeline_dir"],
             "dataset_row_count": result["dataset_row_count"],
-            "model_count": result["model_count"],
-            "promoted_count": result["promoted_count"],
+            "prediction_count": result["prediction_count"],
+            "model_quality": result["model_quality"],
         }
         
         # Record successful idempotent completion
@@ -237,11 +237,11 @@ def run_model_pipeline_with_idempotency(
         tracker.record_completion(record)
         
         logger.info(
-            "Model pipeline complete: run_id=%s, window=%s, models=%d, promoted=%d",
+            "Model pipeline complete: run_id=%s, window=%s, predictions=%d, quality=%s",
             run_id,
             window_key,
-            result["model_count"],
-            result["promoted_count"],
+            result["prediction_count"],
+            result["model_quality"],
         )
         
         return {

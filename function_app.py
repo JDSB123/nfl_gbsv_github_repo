@@ -833,9 +833,9 @@ def odds_capture_timer(timer: func.TimerRequest) -> None:
 
         from gbsv_nfl.concurrency.locks import DistributedLock
 
-        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
-        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
 
         credential = (
             DefaultAzureCredential(managed_identity_client_id=client_id)
@@ -924,9 +924,9 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
         from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
 
-        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
-        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
 
         credential = (
             DefaultAzureCredential(managed_identity_client_id=client_id)
@@ -1005,9 +1005,9 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
 
-        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
-        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112 - Azure Functions official connection binding name
 
         credential = (
             DefaultAzureCredential(managed_identity_client_id=client_id)
