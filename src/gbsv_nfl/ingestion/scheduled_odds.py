@@ -10,6 +10,7 @@ from typing import Any
 from gbsv_nfl.ingestion.odds_snapshot import (
     OddsSnapshotMultiIngestion,
     capture_next_odds_snapshots,
+    capture_next_odds_snapshots_enhanced,
 )
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
@@ -161,14 +162,37 @@ def run_scheduled_ingestion(
         )
 
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-    captured = capture_next_odds_snapshots(
-        adapter,
-        schedule.records,
-        ObservationStore(settings.gbsv_nfl_data_dir),
-        region=config.regions,
-        max_events=config.max_events_per_run,
-        now_utc=now,
+    
+    # Use enhanced capture if any enhanced features are enabled
+    use_enhanced = (
+        settings.odds_capture_enable_alternates
+        or settings.odds_capture_enable_sharp_batch
+        or settings.odds_capture_enable_exchange_batch
+        or settings.odds_capture_enable_player_props
     )
+    
+    if use_enhanced:
+        captured = capture_next_odds_snapshots_enhanced(
+            adapter,
+            schedule.records,
+            ObservationStore(settings.gbsv_nfl_data_dir),
+            region=config.regions,
+            max_events=config.max_events_per_run,
+            now_utc=now,
+            enable_alternates=settings.odds_capture_enable_alternates,
+            enable_sharp_batch=settings.odds_capture_enable_sharp_batch,
+            enable_exchange_batch=settings.odds_capture_enable_exchange_batch,
+            enable_player_props=settings.odds_capture_enable_player_props,
+        )
+    else:
+        captured = capture_next_odds_snapshots(
+            adapter,
+            schedule.records,
+            ObservationStore(settings.gbsv_nfl_data_dir),
+            region=config.regions,
+            max_events=config.max_events_per_run,
+            now_utc=now,
+        )
 
     # Extract remaining quota if available from the last response
     quota_remaining: int | None = None
