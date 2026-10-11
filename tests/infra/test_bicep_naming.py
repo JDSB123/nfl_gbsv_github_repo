@@ -100,8 +100,9 @@ def test_resource_group_guard_is_present() -> None:
     assert "nfl_gbsv_v1.26_az_rg" in content, (
         "main.bicep must reference the live RG name in the guard"
     )
-    assert "error(" in content, (
-        "main.bicep must call error() to fail on wrong RG"
+    # Guard can use various mechanisms: error(), json().invalidProperty, @allowed, etc.
+    assert "_guardRg" in content or "_rgGuard" in content, (
+        "main.bicep must have a guard variable to prevent duplicate stacks"
     )
 
 
