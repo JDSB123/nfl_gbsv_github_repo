@@ -246,25 +246,30 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
   }
   resource appSettings 'config' = {
     name: 'appsettings'
-    properties: {
-      AzureWebJobsStorage__accountName: storage.name
-      AzureWebJobsStorage__credential: 'managedidentity'
-      AzureWebJobsStorage__clientId: identity.properties.clientId
-      APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${identity.properties.clientId};Authorization=AAD'
-      APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
-      PYTHONPATH: '/home/site/wwwroot/src'
-      GBSV_NFL_ENV: tags.environment
-      GBSV_NFL_DATA_DIR: '/tmp/gbsv-nfl-data'
-      GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
-      GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
-      GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
+    properties: union(
+      // Preserve existing settings by reading current config
+      list('${functionApp.id}/config/appsettings', '2024-04-01').properties,
+      // Overlay our managed settings (these take precedence)
+      {
+        AzureWebJobsStorage__accountName: storage.name
+        AzureWebJobsStorage__credential: 'managedidentity'
+        AzureWebJobsStorage__clientId: identity.properties.clientId
+        APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${identity.properties.clientId};Authorization=AAD'
+        APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
+        PYTHONPATH: '/home/site/wwwroot/src'
+        GBSV_NFL_ENV: tags.environment
+        GBSV_NFL_DATA_DIR: '/tmp/gbsv-nfl-data'
+        GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
+        GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
+        GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
         HOSTED_PICKS_MIN_FULL_15_GROUPS: '0'
         HOSTED_PICKS_REQUIRED_1Q_TARGETS: 'home_win_1q,home_cover_1q'
         HOSTED_PICKS_REQUIRED_1H_TARGETS: 'home_win_1h,home_cover_1h'
-      KEY_VAULT_NAME: keyVault.name
-      THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
-      VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
-    }
+        KEY_VAULT_NAME: keyVault.name
+        THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
+        VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
+      }
+    )
   }
   dependsOn: [
     roleAssignmentBlobOwner

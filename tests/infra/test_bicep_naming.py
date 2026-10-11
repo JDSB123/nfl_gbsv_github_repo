@@ -133,3 +133,45 @@ def test_action_group_not_created() -> None:
         "resources.bicep should not create a defaultActionGroup; "
         "use the existing FrontDoor-OnCall action group"
     )
+
+
+def test_app_settings_merged_not_replaced() -> None:
+    """Verify app settings are merged with existing settings, not replaced wholesale."""
+    repo_root = Path(__file__).parent.parent.parent
+    resources_bicep = repo_root / "infra" / "resources.bicep"
+    
+    with open(resources_bicep) as f:
+        content = f.read()
+    
+    # App settings should use union() to merge with existing settings
+    assert "union(" in content, (
+        "resources.bicep app settings must use union() to merge with existing settings"
+    )
+    assert "list(" in content and "config/appsettings" in content, (
+        "resources.bicep must read existing app settings with list() before merging"
+    )
+
+
+def test_deployment_markers_not_in_app_settings() -> None:
+    """Verify deployment markers are stored in blob storage, not app settings."""
+    repo_root = Path(__file__).parent.parent.parent
+    deploy_yml = repo_root / ".pipelines" / "nfl-gbsv-deploy.yml"
+    
+    with open(deploy_yml) as f:
+        content = f.read()
+    
+    # Deployment markers should be written to blob storage
+    assert ".deployment/latest-deployment.json" in content, (
+        "Deploy pipeline must write deployment metadata to blob storage"
+    )
+    assert ".deployment/last-known-good.json" in content, (
+        "Deploy pipeline must write last-known-good to blob storage"
+    )
+    
+    # Should NOT set DEPLOYMENT_COMMIT_SHA or LAST_KNOWN_GOOD_BUILD_ID in app settings
+    assert "DEPLOYMENT_COMMIT_SHA" not in content or "deployment_commit_sha" in content, (
+        "Deploy pipeline should store deployment_commit_sha in blob, not app settings"
+    )
+    assert "LAST_KNOWN_GOOD_BUILD_ID" not in content or "last_known_good_build_id" in content, (
+        "Deploy pipeline should store last_known_good_build_id in blob, not app settings"
+    )

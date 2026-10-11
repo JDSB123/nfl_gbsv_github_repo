@@ -245,7 +245,8 @@ stages:
                       set -euo pipefail
                       
                       function_app="$(azureFunctionName)"
-                      rg="$(azureResourceGroup)"
+                      storage_account="azstw4mvyt43ca5us"
+                      container="gbsv-nfl-data"
                       commit_sha="$(Build.SourceVersion)"
                       
                       if [ -z "$function_app" ]; then
@@ -254,10 +255,14 @@ stages:
                         exit 0
                       fi
                       
-                      # Get currently deployed commit tag
-                      deployed_commit=$(az functionapp config appsettings list \
-                        -g "$rg" -n "$function_app" \
-                        --query "[?name=='DEPLOYMENT_COMMIT_SHA'].value | [0]" -o tsv 2>/dev/null || echo "")
+                      # Get currently deployed commit from blob storage
+                      deployed_commit=$(az storage blob download \
+                        --account-name "$storage_account" \
+                        --container-name "$container" \
+                        --name ".deployment/latest-deployment.json" \
+                        --auth-mode login \
+                        --no-progress \
+                        -o tsv 2>/dev/null | python3 -c "import sys, json; print(json.load(sys.stdin).get('deployment_commit_sha', ''))" || echo "")
                       
                       if [ "$deployed_commit" == "$commit_sha" ]; then
                         echo "Commit $commit_sha already deployed to $function_app"
@@ -310,15 +315,30 @@ stages:
                       
                       scripts/ado/deploy_nonprod.sh
                       
-                      # Tag deployment with commit SHA (but NOT last-known-good until after smoke tests)
+                      # Write deployment markers to blob storage (not app settings)
                       if [ -n "$(azureFunctionName)" ]; then
-                        az functionapp config appsettings set \
-                          -g "$(azureResourceGroup)" \
-                          -n "$(azureFunctionName)" \
-                          --settings DEPLOYMENT_COMMIT_SHA="$commit_sha" \
-                          DEPLOYMENT_BUILD_ID="$(Build.BuildId)" \
-                          DEPLOYMENT_TIME_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                          >/dev/null 2>&1 || echo "Warning: failed to tag deployment"
+                        storage_account="azstw4mvyt43ca5us"
+                        container="gbsv-nfl-data"
+                        
+                        echo "Writing deployment metadata to blob storage..."
+                        cat > /tmp/deployment-metadata.json <<EOF
+                      {
+                        "deployment_commit_sha": "$commit_sha",
+                        "deployment_build_id": "$(Build.BuildId)",
+                        "deployment_time_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                        "function_app_name": "$(azureFunctionName)",
+                        "pipeline_run_id": "$(Build.BuildNumber)"
+                      }
+                      EOF
+                        
+                        az storage blob upload \
+                          --account-name "$storage_account" \
+                          --container-name "$container" \
+                          --name ".deployment/latest-deployment.json" \
+                          --file /tmp/deployment-metadata.json \
+                          --auth-mode login \
+                          --overwrite \
+                          >/dev/null 2>&1 || echo "Warning: failed to write deployment metadata to blob"
                       fi
                       
                       echo "##vso[task.setvariable variable=deployedFunctionName;isOutput=true]$(azureFunctionName)"
@@ -387,7 +407,8 @@ stages:
                 set -euo pipefail
                 
                 function_app="$(azureFunctionName)"
-                rg="$(azureResourceGroup)"
+                storage_account="azstw4mvyt43ca5us"
+                container="gbsv-nfl-data"
                 
                 if [ -z "$function_app" ]; then
                   echo "Function app name not set; skipping last-known-good recording"
@@ -395,11 +416,24 @@ stages:
                 fi
                 
                 echo "Recording Build $(Build.BuildId) as last-known-good after successful smoke tests"
-                az functionapp config appsettings set \
-                  -g "$rg" \
-                  -n "$function_app" \
-                  --settings LAST_KNOWN_GOOD_BUILD_ID="$(Build.BuildId)" \
-                  >/dev/null 2>&1 || echo "Warning: failed to record last-known-good"
+                
+                cat > /tmp/last-known-good.json <<EOF
+                {
+                  "last_known_good_build_id": "$(Build.BuildId)",
+                  "last_known_good_commit_sha": "$(Build.SourceVersion)",
+                  "verified_time_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                  "function_app_name": "$function_app"
+                }
+                EOF
+                
+                az storage blob upload \
+                  --account-name "$storage_account" \
+                  --container-name "$container" \
+                  --name ".deployment/last-known-good.json" \
+                  --file /tmp/last-known-good.json \
+                  --auth-mode login \
+                  --overwrite \
+                  >/dev/null 2>&1 || echo "Warning: failed to write last-known-good to blob"
 
   - stage: data_freshness_check
     displayName: Data Freshness Verification
@@ -506,19 +540,24 @@ stages:
                 set -euo pipefail
                 
                 function_app="$(azureFunctionName)"
-                rg="$(azureResourceGroup)"
+                storage_account="azstw4mvyt43ca5us"
+                container="gbsv-nfl-data"
                 current_commit="$(Build.SourceVersion)"
                 
                 echo "##[error]Smoke tests failed for commit $current_commit"
                 echo "##[error]Attempting automatic rollback to last known-good deployment"
                 
-                # Get last known-good build ID from Function App settings
-                last_good_build=$(az functionapp config appsettings list \
-                  -g "$rg" -n "$function_app" \
-                  --query "[?name=='LAST_KNOWN_GOOD_BUILD_ID'].value | [0]" -o tsv 2>/dev/null || echo "")
+                # Get last known-good build ID from blob storage
+                last_good_build=$(az storage blob download \
+                  --account-name "$storage_account" \
+                  --container-name "$container" \
+                  --name ".deployment/last-known-good.json" \
+                  --auth-mode login \
+                  --no-progress \
+                  -o tsv 2>/dev/null | python3 -c "import sys, json; print(json.load(sys.stdin).get('last_known_good_build_id', ''))" || echo "")
                 
                 if [ -z "$last_good_build" ] || [ "$last_good_build" == "null" ]; then
-                  echo "##[error]No previous successful deployment found (LAST_KNOWN_GOOD_BUILD_ID not set)"
+                  echo "##[error]No previous successful deployment found (.deployment/last-known-good.json not found)"
                   echo "##[error]Manual intervention required: re-run pipeline from a known-good commit"
                   exit 1
                 fi
