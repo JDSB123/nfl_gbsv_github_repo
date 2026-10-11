@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "azure-functions>=1.24,<2",
+    "azure-storage-blob>=12.24,<13",
     "httpx>=0.28.1,<0.29",
     "opencensus-ext-azure>=1.1,<2",
     "pandas>=2.2,<3",

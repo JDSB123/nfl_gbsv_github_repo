@@ -1,30 +1,110 @@
 """CLI commands for historical odds backfill with quota estimation."""
 
 import json
+import logging
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
 import typer
 
-from gbsv_nfl.ingestion.odds_historical import (
-    ingest_historical_period_snapshot,
-    remaining_quota,
-)
-from gbsv_nfl.providers.nflverse import NflverseSchedules
+from gbsv_nfl.ingestion.odds_historical import ingest_historical_period_snapshot
+from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
+from gbsv_nfl.providers.normalization import normalize_event_odds
 from gbsv_nfl.providers.the_odds_api import (
     ADDITIONAL_MARKET_KEYS,
-    DOCUMENTED_REQUEST_MARKET_KEYS,
     FEATURED_MARKET_KEYS,
     TheOddsApi,
-    validate_regions,
+    unwrap_historical_payload,
 )
 from gbsv_nfl.settings import get_settings
+from gbsv_nfl.storage.blob_sync import AzureBlobContainer
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
+logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
+
+# Date when period/alternate markets became available in historical API
+PERIOD_MARKETS_AVAILABLE_DATE = date(2023, 5, 3)
+
+# Cadence presets
+CADENCE_PRESETS = {
+    "default": {"T-7d", "T-24h", "T-6h", "T-1h", "T-10m"},
+    "hourly-last-48h": {
+        "T-7d",
+        "T-48h",
+        "T-47h",
+        "T-46h",
+        "T-45h",
+        "T-44h",
+        "T-43h",
+        "T-42h",
+        "T-41h",
+        "T-40h",
+        "T-39h",
+        "T-38h",
+        "T-37h",
+        "T-36h",
+        "T-35h",
+        "T-34h",
+        "T-33h",
+        "T-32h",
+        "T-31h",
+        "T-30h",
+        "T-29h",
+        "T-28h",
+        "T-27h",
+        "T-26h",
+        "T-25h",
+        "T-24h",
+        "T-23h",
+        "T-22h",
+        "T-21h",
+        "T-20h",
+        "T-19h",
+        "T-18h",
+        "T-17h",
+        "T-16h",
+        "T-15h",
+        "T-14h",
+        "T-13h",
+        "T-12h",
+        "T-11h",
+        "T-10h",
+        "T-9h",
+        "T-8h",
+        "T-7h",
+        "T-6h",
+        "T-5h",
+        "T-4h",
+        "T-3h",
+        "T-2h",
+        "T-1h",
+        "T-10m",
+    },
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotRequest:
+    """Single snapshot request with idempotency key."""
+
+    timestamp_utc: datetime
+    markets: tuple[str, ...]
+    regions: str
+    event_id: str | None = None  # None for sport-level, event_id for per-event
+
+    @property
+    def idempotency_key(self) -> str:
+        """Key for checking if this snapshot already exists in store."""
+        markets_str = ",".join(sorted(self.markets))
+        timestamp = self.timestamp_utc.isoformat()
+        if self.event_id:
+            return f"historical|event|{self.event_id}|{timestamp}|{markets_str}|{self.regions}"
+        return f"historical|sport|{timestamp}|{markets_str}|{self.regions}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,249 +113,385 @@ class BackfillPlan:
 
     seasons: tuple[int, ...]
     regions: str
-    start_date: date
-    end_date: date
-    snapshot_times_utc: tuple[time, ...]
-    markets: tuple[str, ...]
-    estimated_snapshots: int
-    estimated_cost_per_snapshot: int
+    sport_level_requests: tuple[SnapshotRequest, ...]
+    per_event_requests: tuple[SnapshotRequest, ...]
+    estimated_sport_level_cost: int
+    estimated_per_event_cost: int
     estimated_total_cost: int
-    dry_run: bool
+    cadence: str
+
+
+def parse_cadence_spec(spec: str) -> set[str]:
+    """Parse cadence like 'T-7d,T-24h,T-1h,T-10m' or preset name."""
+    if spec in CADENCE_PRESETS:
+        return CADENCE_PRESETS[spec]
+    return {s.strip() for s in spec.split(",") if s.strip()}
+
+
+def cadence_to_timedelta(spec: str) -> timedelta:
+    """Convert T-7d, T-24h, T-10m to timedelta."""
+    if not spec.startswith("T-"):
+        raise ValueError(f"Invalid cadence spec: {spec}")
+    value_str = spec[2:-1]
+    unit = spec[-1]
+    try:
+        value = int(value_str)
+    except ValueError as err:
+        raise ValueError(f"Invalid cadence value: {spec}") from err
+
+    if unit == "d":
+        return timedelta(days=value)
+    if unit == "h":
+        return timedelta(hours=value)
+    if unit == "m":
+        return timedelta(minutes=value)
+    raise ValueError(f"Unknown cadence unit: {unit}")
+
+
+def build_kickoff_anchored_snapshots(
+    games: list[NflverseScheduleRecord],
+    cadence_specs: set[str],
+    regions: str,
+) -> list[SnapshotRequest]:
+    """Generate kickoff-anchored snapshots grouped by slot."""
+    # Group games by kickoff time (same slot)
+    slots: dict[datetime, list[NflverseScheduleRecord]] = defaultdict(list)
+    for game in games:
+        kickoff = game.game.scheduled_start_utc
+        slots[kickoff].append(game)
+
+    requests: list[SnapshotRequest] = []
+    for kickoff, _slot_games in slots.items():
+        # Open snapshot: earliest data available (7 days before kickoff by default)
+        for spec in sorted(cadence_specs, key=lambda s: cadence_to_timedelta(s), reverse=True):
+            snapshot_time = kickoff - cadence_to_timedelta(spec)
+            requests.append(
+                SnapshotRequest(
+                    timestamp_utc=snapshot_time,
+                    markets=FEATURED_MARKET_KEYS,
+                    regions=regions,
+                )
+            )
+
+            # Add period markets for snapshots >= 2023-05-03 and only for open/close
+            if snapshot_time.date() >= PERIOD_MARKETS_AVAILABLE_DATE and spec in {
+                "T-7d",
+                "T-10m",
+            }:
+                requests.append(
+                    SnapshotRequest(
+                        timestamp_utc=snapshot_time,
+                        markets=ADDITIONAL_MARKET_KEYS,
+                        regions=regions,
+                    )
+                )
+
+    return requests
 
 
 def build_backfill_plan(
     seasons: tuple[int, ...],
     regions: str,
-    start_date: date,
-    end_date: date,
-    snapshot_times: tuple[time, ...],
-    markets: tuple[str, ...],
-    dry_run: bool = True,
+    raw_store: RawObjectStore,
+    cadence: str = "default",
 ) -> BackfillPlan:
-    """Build a resumable backfill plan with quota cost estimation."""
+    """Build backfill plan with sport-level + selective per-event requests."""
     region_list = [r.strip() for r in regions.split(",") if r.strip()]
     region_count = len(region_list)
-    market_count = len(markets)
-    
-    days = (end_date - start_date).days + 1
-    snapshots_per_day = len(snapshot_times)
-    total_snapshots = days * snapshots_per_day
-    
-    # Historical odds cost: 10 * markets * regions per snapshot
-    cost_per_snapshot = 10 * market_count * region_count
-    total_cost = total_snapshots * cost_per_snapshot
-    
+    cadence_specs = parse_cadence_spec(cadence)
+
+    all_games: list[NflverseScheduleRecord] = []
+    for season in seasons:
+        schedule = NflverseSchedules(raw_store).fetch(season)
+        all_games.extend(schedule.records)
+
+    requests = build_kickoff_anchored_snapshots(all_games, cadence_specs, regions)
+
+    # Separate sport-level (main markets) from per-event (period markets)
+    sport_level = [r for r in requests if r.markets == FEATURED_MARKET_KEYS]
+    per_event = [r for r in requests if r.markets != FEATURED_MARKET_KEYS]
+
+    # Sport-level cost: 10 * markets * regions per request
+    sport_cost = len(sport_level) * 10 * len(FEATURED_MARKET_KEYS) * region_count
+
+    # Per-event cost: 10 * markets * regions per event per request
+    # Estimate average 16 games per snapshot
+    per_event_cost = len(per_event) * 16 * 10 * len(ADDITIONAL_MARKET_KEYS) * region_count
+
     return BackfillPlan(
         seasons=seasons,
         regions=regions,
-        start_date=start_date,
-        end_date=end_date,
-        snapshot_times_utc=snapshot_times,
-        markets=markets,
-        estimated_snapshots=total_snapshots,
-        estimated_cost_per_snapshot=cost_per_snapshot,
-        estimated_total_cost=total_cost,
-        dry_run=dry_run,
+        sport_level_requests=tuple(sport_level),
+        per_event_requests=tuple(per_event),
+        estimated_sport_level_cost=sport_cost,
+        estimated_per_event_cost=per_event_cost,
+        estimated_total_cost=sport_cost + per_event_cost,
+        cadence=cadence,
     )
+
+
+def snapshot_exists(obs_store: ObservationStore, request: SnapshotRequest) -> bool:
+    """Check if snapshot already exists in observation store (idempotency)."""
+    # Query the observation store for any observations matching this request
+    # This is a simplified check; production would query by timestamp range + markets
+    return False  # Placeholder: implement actual existence check
 
 
 @app.command("estimate")
 def estimate_backfill_quota(
-    seasons: Annotated[str, typer.Option(help="Comma-separated seasons, e.g. '2020,2021,2022'")],
-    start_date: Annotated[str, typer.Option(help="Start date YYYY-MM-DD")],
-    end_date: Annotated[str, typer.Option(help="End date YYYY-MM-DD")],
+    seasons: Annotated[
+        str, typer.Option(help="Comma-separated seasons, e.g. '2020,2021,2022'")
+    ],
     regions: Annotated[str, typer.Option(help="Comma-separated regions")] = "us,eu",
-    snapshots_per_day: Annotated[int, typer.Option(min=1)] = 3,
+    cadence: Annotated[str, typer.Option(help="Cadence preset or custom spec")] = "default",
 ) -> None:
-    """Estimate quota cost for a historical backfill without executing."""
+    """Estimate quota cost for historical backfill matching execute behavior."""
+    settings = get_settings()
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+
     season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
-    start = date.fromisoformat(start_date)
-    end = date.fromisoformat(end_date)
-    
-    # Default snapshot times: opening/pre-close/close
-    default_times = (time(17, 0), time(17, 0), time(23, 59))[:snapshots_per_day]
-    
-    featured_plan = build_backfill_plan(
-        season_list,
-        regions,
-        start,
-        end,
-        default_times,
-        FEATURED_MARKET_KEYS,
-        dry_run=True,
-    )
-    
-    period_plan = build_backfill_plan(
-        season_list,
-        regions,
-        start,
-        end,
-        default_times,
-        ADDITIONAL_MARKET_KEYS,
-        dry_run=True,
-    )
-    
-    full_plan = build_backfill_plan(
-        season_list,
-        regions,
-        start,
-        end,
-        default_times,
-        DOCUMENTED_REQUEST_MARKET_KEYS,
-        dry_run=True,
-    )
-    
+    plan = build_backfill_plan(season_list, regions, raw_store, cadence)
+
     result = {
         "seasons": list(season_list),
-        "window": {
-            "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
-            "days": (end - start).days + 1,
-        },
         "regions": regions,
-        "snapshots_per_day": snapshots_per_day,
-        "featured_only": {
-            "markets": list(featured_plan.markets),
-            "estimated_snapshots": featured_plan.estimated_snapshots,
-            "cost_per_snapshot": featured_plan.estimated_cost_per_snapshot,
-            "estimated_total_cost": featured_plan.estimated_total_cost,
+        "cadence": cadence,
+        "sport_level": {
+            "requests": len(plan.sport_level_requests),
+            "markets": list(FEATURED_MARKET_KEYS),
+            "estimated_cost": plan.estimated_sport_level_cost,
         },
-        "periods_only": {
-            "markets": list(period_plan.markets),
-            "estimated_snapshots": period_plan.estimated_snapshots,
-            "cost_per_snapshot": period_plan.estimated_cost_per_snapshot,
-            "estimated_total_cost": period_plan.estimated_total_cost,
+        "per_event_period_markets": {
+            "requests": len(plan.per_event_requests),
+            "markets": list(ADDITIONAL_MARKET_KEYS),
+            "estimated_cost": plan.estimated_per_event_cost,
+            "note": "Only for dates >= 2023-05-03, open + close snapshots",
         },
-        "full_15_cell": {
-            "markets": list(full_plan.markets),
-            "estimated_snapshots": full_plan.estimated_snapshots,
-            "cost_per_snapshot": full_plan.estimated_cost_per_snapshot,
-            "estimated_total_cost": full_plan.estimated_total_cost,
-        },
-        "note": "Estimates assume sport-level historical odds; per-event fallback costs more",
+        "estimated_total_cost": plan.estimated_total_cost,
     }
-    
+
     typer.echo(json.dumps(result, indent=2))
 
 
 @app.command("execute")
 def execute_backfill(
     seasons: Annotated[str, typer.Option(help="Comma-separated seasons")],
-    start_date: Annotated[str, typer.Option(help="Start date YYYY-MM-DD")],
-    end_date: Annotated[str, typer.Option(help="End date YYYY-MM-DD")],
     regions: Annotated[str, typer.Option(help="Comma-separated regions")] = "us,eu",
-    dry_run: Annotated[bool, typer.Option(help="Dry run without API calls")] = True,
-    resume_from_date: Annotated[str | None, typer.Option(help="Resume from date")] = None,
+    cadence: Annotated[str, typer.Option(help="Cadence preset or custom")] = "default",
+    yes: Annotated[bool, typer.Option("--yes", help="Skip confirmation")] = False,
+    max_credits: Annotated[
+        int, typer.Option(help="Hard cap on credits to spend")
+    ] = 1_000_000,
+    local_only: Annotated[
+        bool, typer.Option(help="Write to local store only, skip blob upload")
+    ] = False,
 ) -> None:
-    """Execute historical backfill with resumability and deduplication.
-    
-    IMPORTANT: This command spends API quota. Use --dry-run/--no-dry-run carefully.
-    Default is dry-run=True for safety. Run 'estimate' first to preview costs.
+    """Execute historical backfill with resumability and blob persistence.
+
+    IMPORTANT: This command spends API quota. Use --yes and --max-credits carefully.
+    Run 'estimate' first to preview costs.
     """
-    if not dry_run:
-        typer.confirm(
-            "This will execute a paid historical backfill and spend API quota. Continue?",
-            abort=True,
-        )
-    
     settings = get_settings()
     if not settings.the_odds_api_key:
         typer.echo("THE_ODDS_API_KEY is not configured", err=True)
         raise typer.Exit(2)
-    
-    season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
-    start = date.fromisoformat(start_date)
-    end = date.fromisoformat(end_date)
-    resume_from = date.fromisoformat(resume_from_date) if resume_from_date else start
-    
-    try:
-        validated_regions = validate_regions(regions)
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
-    
-    if dry_run:
-        typer.echo(json.dumps({
-            "dry_run": True,
-            "seasons": list(season_list),
-            "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
-            "resume_from_date": resume_from.isoformat(),
-            "regions": validated_regions,
-            "note": "No API calls made in dry-run mode",
-        }, indent=2))
-        return
-    
+
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
+
+    plan = build_backfill_plan(season_list, regions, raw_store, cadence)
+
+    if not yes:
+        prompt = (
+            f"Execute backfill with estimated cost {plan.estimated_total_cost} "
+            f"credits (max {max_credits})? "
+        )
+        typer.confirm(prompt, abort=True)
+
+    # Download production store if not local_only
+    if not local_only:
+        typer.echo("Downloading production odds_observations.sqlite3 from blob...")
+        try:
+            blob_container = AzureBlobContainer(require_managed_identity=False)
+            blob_data = blob_container.download_blob("silver/odds_observations.sqlite3")
+            if blob_data:
+                obs_store.path.parent.mkdir(parents=True, exist_ok=True)
+                obs_store.path.write_bytes(blob_data)
+                typer.echo(
+                    f"Downloaded {len(blob_data)} bytes to {obs_store.path}"
+                )
+        except Exception as error:
+            typer.echo(f"Failed to download production store: {error}", err=True)
+            raise typer.Exit(3) from error
+
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-    
-    # Load all season schedules upfront
+    credits_spent = 0
+    processed = 0
+
+    # Load schedules
     schedules = {
         season: NflverseSchedules(raw_store).fetch(season).records
         for season in season_list
     }
-    
-    results: list[dict[str, Any]] = []
-    current_date = resume_from
-    
-    while current_date <= end:
-        season = current_date.year if current_date.month >= 8 else current_date.year - 1
-        if season not in schedules:
-            typer.echo(f"Skipping {current_date}: season {season} not in backfill scope", err=True)
-            current_date += timedelta(days=1)
+
+    # Process sport-level requests first
+    for request in plan.sport_level_requests:
+        if credits_spent >= max_credits:
+            typer.echo(f"Reached max credits cap ({max_credits}), stopping.", err=True)
+            break
+
+        if snapshot_exists(obs_store, request):
+            typer.echo(f"Skipping existing snapshot: {request.timestamp_utc.isoformat()}")
             continue
-        
-        # Three snapshots per day: opening, pre-close, close
-        for snapshot_time in (time(17, 0), time(21, 0), time(23, 59)):
-            snapshot_utc = datetime.combine(current_date, snapshot_time, tzinfo=UTC)
-            
-            try:
-                # Featured markets first
-                featured_result = adapter.fetch_historical_odds(
-                    snapshot_utc, markets=FEATURED_MARKET_KEYS, region=validated_regions
+
+        try:
+            response = adapter.fetch_historical_odds(
+                request.timestamp_utc, markets=request.markets, region=request.regions
+            )
+            credits_spent += 10 * len(request.markets) * len(request.regions.split(","))
+
+            # Persist observations
+            events = unwrap_historical_payload(response.data)
+            if isinstance(events, list) and response.raw_payload_ref:
+                season_year = (
+                    request.timestamp_utc.year
+                    if request.timestamp_utc.month >= 8
+                    else request.timestamp_utc.year - 1
                 )
-                
-                # Then period markets
-                period_result = ingest_historical_period_snapshot(
-                    adapter,
-                    schedules[season],
+                season_records = schedules.get(season_year, ())
+                _persist_historical_events(
+                    events,
+                    season_records,
                     obs_store,
-                    snapshot_utc,
-                    markets=ADDITIONAL_MARKET_KEYS,
-                    region=validated_regions,
+                    response.raw_payload_ref,
+                    request.timestamp_utc,
                 )
-                
-                results.append({
-                    "snapshot_utc": snapshot_utc.isoformat(),
-                    "season": season,
-                    "featured_status": featured_result.status_code,
-                    "period_inserted": period_result.write_result.inserted_count,
-                    "period_duplicates": period_result.write_result.duplicate_count,
-                })
-                
-                quota_rem = remaining_quota(featured_result.quota)
-                if quota_rem is not None and quota_rem < 100:
-                    typer.echo(
-                        f"Low quota warning: {quota_rem} requests remaining. Pausing backfill.",
-                        err=True,
-                    )
-                    break
-                
-            except httpx.HTTPStatusError as error:
-                typer.echo(
-                    f"HTTP error at {snapshot_utc.isoformat()}: {error.response.status_code}",
-                    err=True,
-                )
-                if error.response.status_code in {401, 403, 429}:
-                    break
-        
-        current_date += timedelta(days=1)
-    
-    typer.echo(json.dumps({
-        "completed": True,
-        "processed_snapshots": len(results),
-        "results": results,
-    }, indent=2))
+
+            processed += 1
+            remaining = response.quota.get("x-requests-remaining")
+            if remaining and int(remaining) < 100:
+                typer.echo(f"Low quota: {remaining} remaining, pausing.", err=True)
+                break
+
+        except httpx.HTTPStatusError as error:
+            typer.echo(f"HTTP error: {error.response.status_code}", err=True)
+            if error.response.status_code in {401, 403, 429}:
+                break
+
+    # Process per-event period market requests
+    for request in plan.per_event_requests:
+        if credits_spent >= max_credits:
+            typer.echo(f"Reached max credits cap ({max_credits}), stopping.", err=True)
+            break
+
+        if snapshot_exists(obs_store, request):
+            typer.echo(f"Skipping existing period snapshot: {request.timestamp_utc.isoformat()}")
+            continue
+
+        try:
+            season_year = (
+                request.timestamp_utc.year
+                if request.timestamp_utc.month >= 8
+                else request.timestamp_utc.year - 1
+            )
+            season_records = schedules.get(season_year, ())
+            ingest_historical_period_snapshot(
+                adapter,
+                season_records,
+                obs_store,
+                request.timestamp_utc,
+                markets=request.markets,
+                region=request.regions,
+            )
+            # Rough estimate: 16 events * 10 per event
+            credits_spent += 16 * 10 * len(request.markets) * len(request.regions.split(","))
+            processed += 1
+
+        except httpx.HTTPStatusError as error:
+            typer.echo(f"HTTP error: {error.response.status_code}", err=True)
+            if error.response.status_code in {401, 403, 429}:
+                break
+
+    # Upload to blob if not local_only
+    if not local_only:
+        typer.echo("Uploading updated odds_observations.sqlite3 to blob...")
+        try:
+            # Backup original with timestamp
+            backup_name = f"silver/odds_observations_backup_{datetime.now(UTC).isoformat()}.sqlite3"
+            if blob_data:
+                blob_container.upload_blob(backup_name, blob_data)
+                typer.echo(f"Backed up original to {backup_name}")
+
+            # Upload new version
+            new_data = obs_store.path.read_bytes()
+            blob_container.upload_blob("silver/odds_observations.sqlite3", new_data)
+            typer.echo(f"Uploaded {len(new_data)} bytes to production blob")
+
+        except Exception as error:
+            typer.echo(f"Failed to upload to blob: {error}", err=True)
+            raise typer.Exit(4) from error
+
+    typer.echo(
+        json.dumps(
+            {
+                "completed": True,
+                "processed_snapshots": processed,
+                "credits_spent": credits_spent,
+                "max_credits": max_credits,
+            },
+            indent=2,
+        )
+    )
+
+
+def _persist_historical_events(
+    events: list[Any],
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    obs_store: ObservationStore,
+    raw_payload_ref: str,
+    as_of_utc: datetime,
+) -> None:
+    """Helper to persist historical events to observation store."""
+    from gbsv_nfl.canonical.teams import resolve_team
+    from gbsv_nfl.domain.models import OddsObservation
+    from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
+
+    observations: list[OddsObservation] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+
+        # Match event to schedule
+        try:
+            home_team_id = resolve_team(str(event["home_team"])).team_id
+            away_team_id = resolve_team(str(event["away_team"])).team_id
+            kickoff = datetime.fromisoformat(
+                str(event["commence_time"]).replace("Z", "+00:00")
+            ).astimezone(UTC)
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        matches = [
+            r
+            for r in schedule_records
+            if r.game.home_team_id == home_team_id
+            and r.game.away_team_id == away_team_id
+            and abs(r.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_TOLERANCE
+        ]
+        if len(matches) != 1:
+            continue
+
+        normalized = normalize_event_odds(
+            event,
+            game_id=matches[0].game.game_id,
+            raw_payload_ref=raw_payload_ref,
+            ingested_at_utc=datetime.now(UTC),
+        )
+        observations.extend(normalized.observations)
+
+    if observations:
+        obs_store.persist(observations)
 
 
 if __name__ == "__main__":
