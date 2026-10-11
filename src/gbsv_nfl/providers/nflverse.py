@@ -262,6 +262,26 @@ def _normalize_row(
         away_team=away.team_id,
     )
     venue_source_id = _required(row, "stadium_id")
+    stadium_name = _required(row, "stadium")
+    
+    # For neutral-site games, nflverse often has the wrong stadium_id (home team's stadium)
+    # but the correct stadium name. Map known international venues by name.
+    if location == "Neutral":
+        name_lower = stadium_name.lower()
+        if "tottenham" in name_lower:
+            venue_source_id = "LON02"
+        elif "wembley" in name_lower:
+            venue_source_id = "LON00"
+        elif "twickenham" in name_lower:
+            venue_source_id = "LON01"
+        elif "azteca" in name_lower or ("estadio" in name_lower and "mexico" in name_lower):
+            venue_source_id = "MEX00"
+        elif "allianz" in name_lower and ("munich" in name_lower or "germany" in name_lower):
+            venue_source_id = "MUN00"  # Germany venue
+        elif "deutsche" in name_lower or "frankfurt" in name_lower:
+            venue_source_id = "FRA00"  # Germany venue
+        # Otherwise keep the provided stadium_id (may be US neutral site)
+    
     venue_id = canonical_venue_id(venue_source_id)
     status = _status_from_scores(row, source_game_id)
     game = CanonicalGame(

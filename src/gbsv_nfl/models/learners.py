@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor  # type: ignore[import-untyped]
-from sklearn.linear_model import LassoCV, RidgeCV  # type: ignore[import-untyped]
+from sklearn.linear_model import ElasticNetCV, LassoCV, RidgeCV  # type: ignore[import-untyped]
 from sklearn.model_selection import KFold, cross_val_predict  # type: ignore[import-untyped]
 
 CURATED_RIDGE = "curated_ridge"
@@ -29,6 +29,7 @@ CROSS_SEASON_RIDGE = "cross_season_ridge"
 FULL_RIDGE = "full_ridge"
 LASSO_SELECT_RIDGE = "lasso_select_ridge"
 GBM_FULL = "gbm_full"
+ELASTIC_NET = "elastic_net"
 
 REGRESSION_LEARNERS: tuple[str, ...] = (
     CURATED_RIDGE,
@@ -37,11 +38,14 @@ REGRESSION_LEARNERS: tuple[str, ...] = (
     FULL_RIDGE,
     LASSO_SELECT_RIDGE,
     GBM_FULL,
+    ELASTIC_NET,
 )
 
 RIDGE_ALPHA_GRID: tuple[float, ...] = tuple(10.0 ** (k / 5.0) for k in range(26))
 # Learners that consume the full rich feature set instead of the curated list.
-FULL_FEATURE_LEARNERS: frozenset[str] = frozenset({FULL_RIDGE, LASSO_SELECT_RIDGE, GBM_FULL})
+FULL_FEATURE_LEARNERS: frozenset[str] = frozenset(
+    {FULL_RIDGE, LASSO_SELECT_RIDGE, GBM_FULL, ELASTIC_NET}
+)
 # A narrow feature-route challenger: curated inputs plus completed-game PBP rates.
 # It remains distinct from broad full-feature candidates so bake-offs can evaluate the
 # named PBP signal family without confounding every research-only column.
@@ -157,3 +161,23 @@ def fit_regressor(
         details={"sigma_method": "inner_5fold_oof"},
         train_residuals=np.asarray(residuals, dtype=float),
     )
+
+    # ELASTIC_NET: L1/L2 blend for automatic feature selection with stability
+    if learner == ELASTIC_NET:
+        model = ElasticNetCV(cv=5, l1_ratio=[0.1, 0.5, 0.7, 0.9, 0.95, 0.99], 
+                             random_state=42, max_iter=20000)
+        model.fit(X_train, y, sample_weight=sample_weight)
+        residuals = y - model.predict(X_train)
+        return FittedRegressor(
+            learner=learner,
+            mu_test=np.asarray(model.predict(X_test), dtype=float),
+            sigma=_dof_sigma(residuals, X_train.shape[1]),
+            selected_columns=tuple(X_train.columns),
+            details={
+                "alpha": float(model.alpha_),
+                "l1_ratio": float(model.l1_ratio_),
+            },
+            train_residuals=np.asarray(residuals, dtype=float),
+        )
+
+    raise ValueError(f"unhandled learner {learner!r}")
