@@ -75,6 +75,7 @@ def run_model_pipeline(
     window_type: str,
     train_models: bool = False,
     train_min_season: int | None = None,
+    use_historical_store: bool = False,
 ) -> dict[str, Any]:
     """Execute model pipeline: features + predictions + board publish.
     
@@ -89,6 +90,7 @@ def run_model_pipeline(
         window_type: "daily" or "kickoff"
         train_models: If True, train models; if False, load from artifact
         train_min_season: Earliest season for training
+        use_historical_store: If True, read pre-kickoff lines from historical store
         
     Returns:
         Result dictionary with pipeline run summary
@@ -239,6 +241,7 @@ def run_model_pipeline(
             settings.gbsv_nfl_data_dir,
             season,
             min_season=effective_train_min_season,
+            use_historical_store=use_historical_store,
         )
         
         if df.empty:

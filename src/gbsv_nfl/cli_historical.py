@@ -21,7 +21,12 @@ from gbsv_nfl.providers.the_odds_api import (
 )
 from gbsv_nfl.settings import get_settings
 from gbsv_nfl.storage.blob_sync import AzureBlobContainer
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.historical_sync import (
+    HISTORICAL_STORE_BLOB,
+    HistoricalStoreBlobSync,
+    HistoricalStoreSyncError,
+)
+from gbsv_nfl.storage.observations import HistoricalObservationStore, ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
 logger = logging.getLogger(__name__)
@@ -32,7 +37,7 @@ PERIOD_MARKETS_AVAILABLE_DATE = date(2023, 5, 3)
 
 # Cadence presets
 CADENCE_PRESETS = {
-    "default": {"open", "T-7d", "T-24h", "T-6h", "T-1h", "T-10m"},
+    "default": {"T-14d", "T-7d", "T-24h", "T-6h", "T-1h", "T-10m"},
     "hourly-last-48h": {
         "T-7d",
         "T-48h",
@@ -96,6 +101,7 @@ class SnapshotRequest:
     markets: tuple[str, ...]
     regions: str
     event_id: str | None = None  # None for sport-level, event_id for per-event
+    kickoff_slot_utc: datetime | None = None  # For per-event: limit to this kickoff slot
 
     @property
     def idempotency_key(self) -> str:
@@ -104,6 +110,11 @@ class SnapshotRequest:
         timestamp = self.timestamp_utc.isoformat()
         if self.event_id:
             return f"historical|event|{self.event_id}|{timestamp}|{markets_str}|{self.regions}"
+        if self.kickoff_slot_utc is not None:
+            # Slot-filtered per-event requests: two slots can share a snapshot instant,
+            # and each must still be fetched (and resumed) independently.
+            slot = self.kickoff_slot_utc.isoformat()
+            return f"historical|slot|{slot}|{timestamp}|{markets_str}|{self.regions}"
         return f"historical|sport|{timestamp}|{markets_str}|{self.regions}"
 
 
@@ -173,26 +184,18 @@ def build_kickoff_anchored_snapshots(
         requests.append(request)
 
     for kickoff, _slot_games in slots.items():
-        # Sort specs: 'open' first (None), then by timedelta descending
+        # Sort specs by timedelta descending
         sorted_specs = sorted(
             cadence_specs,
-            key=lambda s: (
-                cadence_to_timedelta(s) is None,
-                cadence_to_timedelta(s) or timedelta(days=999),
-            ),
+            key=lambda s: cadence_to_timedelta(s) or timedelta(days=999),
             reverse=True,
         )
         
         for spec in sorted_specs:
-            if spec == "open":
-                # 'open' = earliest snapshot via binary search (T-7d to T-21d)
-                # Estimate as T-14d for cost calculation (actual execute will binary search)
-                snapshot_time = kickoff - timedelta(days=14)
-            else:
-                delta = cadence_to_timedelta(spec)
-                if delta is None:
-                    continue
-                snapshot_time = kickoff - delta
+            delta = cadence_to_timedelta(spec)
+            if delta is None:
+                continue
+            snapshot_time = kickoff - delta
             
             _add(
                 SnapshotRequest(
@@ -202,9 +205,9 @@ def build_kickoff_anchored_snapshots(
                 )
             )
 
-            # Add period + team_totals markets for snapshots >= 2023-05-03, open + close only
+            # Add period + team_totals markets for snapshots >= 2023-05-03, T-14d + T-10m only
             if snapshot_time.date() >= PERIOD_MARKETS_AVAILABLE_DATE and spec in {
-                "open",
+                "T-14d",
                 "T-10m",
             }:
                 _add(
@@ -212,6 +215,7 @@ def build_kickoff_anchored_snapshots(
                         timestamp_utc=snapshot_time,
                         markets=ADDITIONAL_MARKET_KEYS,
                         regions=regions,
+                        kickoff_slot_utc=kickoff,
                     )
                 )
 
@@ -277,7 +281,9 @@ def _validate_markets_scope(markets_scope: str) -> None:
         raise typer.BadParameter("markets_scope must be 'main' or 'all'")
 
 
-def snapshot_exists(obs_store: ObservationStore, request: SnapshotRequest) -> bool:
+def snapshot_exists(
+    obs_store: HistoricalObservationStore | ObservationStore, request: SnapshotRequest
+) -> bool:
     """Whether this exact request (timestamp, markets, regions) already completed.
 
     Backed by a completion ledger stored alongside the observations, so a resumed
@@ -345,6 +351,10 @@ def execute_backfill(
         str,
         typer.Option(help="Markets scope: 'main' (h2h/spreads/totals) or 'all' (+periods)"),
     ] = "all",
+    sync_interval: Annotated[
+        int,
+        typer.Option(help="Persist to blob every N requests (0 = only at end)"),
+    ] = 10,
 ) -> None:
     """Execute historical backfill with resumability and blob persistence.
 
@@ -358,7 +368,7 @@ def execute_backfill(
         raise typer.Exit(2)
 
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    hist_store = HistoricalObservationStore(settings.gbsv_nfl_data_dir)
     season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
 
     plan = build_backfill_plan(season_list, regions, raw_store, cadence, markets_scope)
@@ -370,23 +380,85 @@ def execute_backfill(
         )
         typer.confirm(prompt, abort=True)
 
-    # Download production store if not local_only
+    # Lock + download the *historical* store only. The live
+    # silver/odds_observations.sqlite3 is never downloaded or uploaded here.
+    blob_sync: HistoricalStoreBlobSync | None = None
     if not local_only:
-        typer.echo("Downloading production odds_observations.sqlite3 from blob...")
+        typer.echo(f"Locking and downloading {HISTORICAL_STORE_BLOB} from blob...")
         try:
-            blob_container = AzureBlobContainer(require_managed_identity=False)
-            blob_data = blob_container.download_blob("silver/odds_observations.sqlite3")
-            if blob_data:
-                obs_store.path.parent.mkdir(parents=True, exist_ok=True)
-                obs_store.path.write_bytes(blob_data)
-                typer.echo(
-                    f"Downloaded {len(blob_data)} bytes to {obs_store.path}"
-                )
+            blob_sync = HistoricalStoreBlobSync(
+                AzureBlobContainer(require_managed_identity=False), hist_store.path
+            )
+            existed = blob_sync.open()
         except Exception as error:
-            typer.echo(f"Failed to download production store: {error}", err=True)
-            raise typer.Exit(3) from error
+            if blob_sync is not None:
+                blob_sync.close()
+            typer.echo(f"Failed to lock/download historical store: {error}", err=True)
+            raise typer.Exit(5) from error
+        typer.echo(
+            f"Downloaded historical store to {hist_store.path}"
+            if existed
+            else "No historical store in blob yet; it will be created on first sync"
+        )
 
-    adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
+    try:
+        summary = _run_backfill_plan(
+            plan,
+            raw_store=raw_store,
+            hist_store=hist_store,
+            api_key=settings.the_odds_api_key.get_secret_value(),
+            season_list=season_list,
+            max_credits=max_credits,
+            sync_interval=sync_interval,
+            blob_sync=blob_sync,
+        )
+        if blob_sync is not None:
+            typer.echo("Final sync to blob...")
+            synced = blob_sync.sync()
+            typer.echo(f"Synced {synced} bytes to {HISTORICAL_STORE_BLOB}")
+    except HistoricalStoreSyncError as error:
+        typer.echo(f"Failed to sync historical store: {error}", err=True)
+        raise typer.Exit(6) from error
+    except Exception:
+        # Unexpected failure mid-run: keep paid-for progress (still ETag-guarded).
+        if blob_sync is not None:
+            try:
+                blob_sync.sync()
+                typer.echo("Synced partial progress before failing", err=True)
+            except Exception as sync_error:
+                typer.echo(f"Could not sync partial progress: {sync_error}", err=True)
+        raise
+    finally:
+        if blob_sync is not None:
+            blob_sync.close()
+
+    typer.echo(
+        json.dumps(
+            {**summary, "markets_scope": markets_scope, "max_credits": max_credits},
+            indent=2,
+        )
+    )
+
+
+def _run_backfill_plan(
+    plan: BackfillPlan,
+    *,
+    raw_store: RawObjectStore,
+    hist_store: HistoricalObservationStore,
+    api_key: str,
+    season_list: tuple[int, ...],
+    max_credits: int,
+    sync_interval: int,
+    blob_sync: HistoricalStoreBlobSync | None,
+) -> dict[str, Any]:
+    """Fetch and persist the plan into the historical store; returns a run summary."""
+
+    def _sync_to_blob() -> None:
+        if blob_sync is not None:
+            synced = blob_sync.sync()
+            typer.echo(f"Synced {synced} bytes to {HISTORICAL_STORE_BLOB}")
+
+    adapter = TheOddsApi(api_key, raw_store)
     credits_spent = 0
     processed = 0
     skipped_existing = 0
@@ -400,7 +472,7 @@ def execute_backfill(
 
     # Process sport-level requests first
     for request in plan.sport_level_requests:
-        if snapshot_exists(obs_store, request):
+        if snapshot_exists(hist_store, request):
             skipped_existing += 1
             typer.echo(f"Skipping existing snapshot: {request.timestamp_utc.isoformat()}")
             continue
@@ -437,13 +509,18 @@ def execute_backfill(
                 _persist_historical_events(
                     events,
                     season_records,
-                    obs_store,
+                    hist_store,
                     response.raw_payload_ref,
                     request.timestamp_utc,
                 )
-                obs_store.record_completed_snapshot(request.idempotency_key)
+                hist_store.record_completed_snapshot(request.idempotency_key)
 
             processed += 1
+            
+            # Incremental sync every N requests (lease renewal runs in the background)
+            if sync_interval > 0 and processed % sync_interval == 0:
+                _sync_to_blob()
+            
             remaining = response.quota.get("x-requests-remaining")
             if remaining and int(remaining) < 100:
                 stopped_reason = "low_quota"
@@ -458,7 +535,7 @@ def execute_backfill(
 
     # Process per-event period market requests (empty when markets_scope == "main")
     for request in plan.per_event_requests if stopped_reason is None else ():
-        if snapshot_exists(obs_store, request):
+        if snapshot_exists(hist_store, request):
             skipped_existing += 1
             typer.echo(f"Skipping existing period snapshot: {request.timestamp_utc.isoformat()}")
             continue
@@ -480,18 +557,32 @@ def execute_backfill(
                 else request.timestamp_utc.year - 1
             )
             season_records = schedules.get(season_year, ())
+            
+            # Filter to only games in this kickoff slot for per-event requests
+            if request.kickoff_slot_utc:
+                slot_records = tuple(
+                    r for r in season_records
+                    if r.game.scheduled_start_utc == request.kickoff_slot_utc
+                )
+            else:
+                slot_records = season_records
+            
             ingest_historical_period_snapshot(
                 adapter,
-                season_records,
-                obs_store,
+                slot_records,
+                hist_store,
                 request.timestamp_utc,
                 markets=request.markets,
                 region=request.regions,
             )
             # Per-event fan-out cost is not reported in aggregate; use the plan estimate.
             credits_spent += estimated_cost
-            obs_store.record_completed_snapshot(request.idempotency_key)
+            hist_store.record_completed_snapshot(request.idempotency_key)
             processed += 1
+            
+            # Incremental sync every N requests (lease renewal runs in the background)
+            if sync_interval > 0 and processed % sync_interval == 0:
+                _sync_to_blob()
 
         except httpx.HTTPStatusError as error:
             typer.echo(f"HTTP error: {error.response.status_code}", err=True)
@@ -499,39 +590,13 @@ def execute_backfill(
                 stopped_reason = f"http_{error.response.status_code}"
                 break
 
-    # Upload to blob if not local_only
-    if not local_only:
-        typer.echo("Uploading updated odds_observations.sqlite3 to blob...")
-        try:
-            # Backup original with timestamp
-            backup_name = f"silver/odds_observations_backup_{datetime.now(UTC).isoformat()}.sqlite3"
-            if blob_data:
-                blob_container.upload_blob(backup_name, blob_data)
-                typer.echo(f"Backed up original to {backup_name}")
-
-            # Upload new version
-            new_data = obs_store.path.read_bytes()
-            blob_container.upload_blob("silver/odds_observations.sqlite3", new_data)
-            typer.echo(f"Uploaded {len(new_data)} bytes to production blob")
-
-        except Exception as error:
-            typer.echo(f"Failed to upload to blob: {error}", err=True)
-            raise typer.Exit(4) from error
-
-    typer.echo(
-        json.dumps(
-            {
-                "completed": stopped_reason is None,
-                "stopped_reason": stopped_reason,
-                "markets_scope": markets_scope,
-                "processed_snapshots": processed,
-                "skipped_existing_snapshots": skipped_existing,
-                "credits_spent": credits_spent,
-                "max_credits": max_credits,
-            },
-            indent=2,
-        )
-    )
+    return {
+        "completed": stopped_reason is None,
+        "stopped_reason": stopped_reason,
+        "processed_snapshots": processed,
+        "skipped_existing_snapshots": skipped_existing,
+        "credits_spent": credits_spent,
+    }
 
 
 def _region_count(regions: str) -> int:
@@ -551,7 +616,7 @@ def _estimated_per_event_cost(request: SnapshotRequest) -> int:
 def _persist_historical_events(
     events: list[Any],
     schedule_records: tuple[NflverseScheduleRecord, ...],
-    obs_store: ObservationStore,
+    hist_store: HistoricalObservationStore,
     raw_payload_ref: str,
     as_of_utc: datetime,
 ) -> None:
@@ -595,12 +660,14 @@ def _persist_historical_events(
             game_id=matches[0].game.game_id,
             raw_payload_ref=raw_payload_ref,
             ingested_at_utc=datetime.now(UTC),
+            source="odds_api_historical",
+            available_at_utc=as_of_utc,
         )
         observations.extend(normalized.observations)
         dropped.extend(normalized.dropped)
 
     if observations or dropped:
-        obs_store.persist_normalized(observations, dropped)
+        hist_store.persist_normalized(observations, dropped)
 
 
 def _extract_credits_used(quota: dict[str, str]) -> int:

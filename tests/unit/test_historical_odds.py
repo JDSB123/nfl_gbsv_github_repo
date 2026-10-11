@@ -360,3 +360,63 @@ def test_credit_accounting_helpers() -> None:
     assert _extract_credits_used({"x-requests-used": "10", "x-requests-last": "5"}) == 5
     assert _extract_credits_used({}) == 0
     assert _extract_credits_used({"x-requests-used": "invalid"}) == 0
+
+
+@respx.mock
+def test_period_event_fallback_skips_events_outside_schedule(tmp_path: Path) -> None:
+    """Per-event credits are only spent on listed events in the requested slot records."""
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/odds").mock(
+        return_value=httpx.Response(422, json={"message": "event only"})
+    )
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2025-12-07T17:00:00Z",
+                "data": [
+                    {
+                        "id": "event-1",
+                        "home_team": "Seattle Seahawks",
+                        "away_team": "New England Patriots",
+                        "commence_time": "2026-09-10T00:20:00Z",
+                    },
+                    {
+                        "id": "event-other-slot",
+                        "home_team": "Dallas Cowboys",
+                        "away_team": "New York Giants",
+                        "commence_time": "2026-09-10T20:25:00Z",
+                    },
+                ],
+            },
+        )
+    )
+    in_slot = respx.get(
+        f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/event-1/odds"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2025-12-07T17:00:00Z",
+                "data": {
+                    "id": "event-1",
+                    "home_team": "Seattle Seahawks",
+                    "away_team": "New England Patriots",
+                    "commence_time": "2026-09-10T00:20:00Z",
+                    "bookmakers": [],
+                },
+            },
+        )
+    )
+    other = respx.get(
+        f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events/event-other-slot/odds"
+    ).mock(return_value=httpx.Response(200, json={"data": {}}))
+    result = ingest_historical_period_snapshot(
+        TheOddsApi("test-only-key", RawObjectStore(tmp_path)),
+        (_schedule_record(),),
+        ObservationStore(tmp_path),
+        datetime(2025, 12, 7, 17, tzinfo=UTC),
+    )
+    assert in_slot.call_count == 1
+    assert other.call_count == 0
+    assert result.matched_count == 1
+    assert result.unmatched_event_ids == ("event-other-slot",)

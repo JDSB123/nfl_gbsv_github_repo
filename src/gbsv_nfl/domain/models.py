@@ -99,6 +99,10 @@ class ProviderEventMapping(FrozenModel):
     _timestamps_are_utc = field_validator("first_seen_at_utc", "last_seen_at_utc")(_require_utc)
 
 
+LIVE_OBSERVATION_SOURCE = "odds_api_live"
+HISTORICAL_OBSERVATION_SOURCE = "odds_api_historical"
+
+
 class OddsObservation(FrozenModel):
     observation_id: str
     game_id: str
@@ -117,8 +121,19 @@ class OddsObservation(FrozenModel):
     is_live: bool
     raw_payload_ref: str
     source_quality_flags: tuple[str, ...] = ()
+    source: str = "odds_api_live"
+    available_at_utc: UtcDatetime | None = None
 
-    _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(_require_utc)
+    _timestamps_are_utc = field_validator("provider_timestamp_utc", "ingested_at_utc")(
+        _require_utc
+    )
+
+    @field_validator("available_at_utc")
+    @classmethod
+    def _available_at_is_utc(cls, value: UtcDatetime | None) -> UtcDatetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("available_at_utc must be timezone-aware (UTC)")
+        return value
 
 
 def is_pre_event_available(
@@ -133,17 +148,29 @@ def is_pre_event_available(
     when this system could have used it. Both must be available at the requested as-of and
     strictly before kickoff. This rejects late historical backfills that would otherwise
     make a replay appear to know a quote before it was locally observable.
+    
+    For historical backfill data (source=odds_api_historical), available_at_utc is the
+    Odds API snapshot timestamp, allowing pre-kickoff snapshots to be admitted while
+    still rejecting post-kickoff ones.
     """
     if as_of_utc.utcoffset() is None or kickoff_utc.utcoffset() is None:
         raise ValueError("pre-event availability requires timezone-aware timestamps")
     as_of = as_of_utc.astimezone(UTC)
     kickoff = kickoff_utc.astimezone(UTC)
+    
+    availability_time = (
+        observation.available_at_utc
+        if observation.source == HISTORICAL_OBSERVATION_SOURCE
+        and observation.available_at_utc is not None
+        else observation.ingested_at_utc
+    )
+    
     return (
         not observation.is_live
         and observation.provider_timestamp_utc <= as_of
-        and observation.ingested_at_utc <= as_of
+        and availability_time <= as_of
         and observation.provider_timestamp_utc < kickoff
-        and observation.ingested_at_utc < kickoff
+        and availability_time < kickoff
     )
 
 

@@ -412,3 +412,11 @@ def persist_with_blob_lock(
         
     finally:
         lock.release()
+
+
+class HistoricalObservationStore(ObservationStore):
+    """Separate store for historical backfill data with source tagging."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / "silver" / "historical_odds_observations.sqlite3"
+        self._root = root

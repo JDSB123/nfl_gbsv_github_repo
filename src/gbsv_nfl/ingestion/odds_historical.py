@@ -76,6 +76,8 @@ def ingest_historical_featured_snapshot(
             game_id=record.game.game_id,
             raw_payload_ref=response.raw_payload_ref,
             ingested_at_utc=now,
+            source="odds_api_historical",
+            available_at_utc=as_of_utc,
         )
         observations.extend(normalized.observations)
         dropped.extend(normalized.dropped)
@@ -260,6 +262,8 @@ def _ingest_event_list(
             game_id=record.game.game_id,
             raw_payload_ref=raw_payload_ref,
             ingested_at_utc=now,
+            source="odds_api_historical",
+            available_at_utc=as_of_utc,
         )
         observations.extend(normalized.observations)
         dropped.extend(normalized.dropped)
@@ -292,18 +296,32 @@ def _ingest_period_event_level(
 ) -> HistoricalOddsIngestion:
     listed = adapter.list_historical_events(as_of_utc)
     payload = unwrap_historical_payload(listed.data)
-    event_ids = [
-        str(event["id"])
+    listed_events = [
+        event
         for event in payload
         if isinstance(event, dict) and event.get("id")
     ] if isinstance(payload, list) else []
+    event_ids = [str(event["id"]) for event in listed_events]
     observations: list[OddsObservation] = []
     dropped: list[DroppedQuote] = []
     unmatched: list[str] = []
+    # Don't spend per-event credits on listed events that clearly fall outside the
+    # requested schedule records (e.g. other kickoff slots). Events listed without
+    # team/kickoff fields are still fetched and matched from the odds payload.
+    fetch_ids: list[str] = []
+    for listed_event in listed_events:
+        event_id = str(listed_event["id"])
+        identifiable = all(
+            listed_event.get(key) for key in ("home_team", "away_team", "commence_time")
+        )
+        if identifiable and _try_match_event(listed_event, schedule_records) is None:
+            unmatched.append(event_id)
+            continue
+        fetch_ids.append(event_id)
     matched = 0
     last_quota: dict[str, str] = listed.quota
     snapshot_timestamp = listed.data.get("timestamp") if isinstance(listed.data, dict) else None
-    for event_id in event_ids:
+    for event_id in fetch_ids:
         odds = adapter.fetch_historical_event_odds(event_id, as_of_utc, markets, region=region)
         last_quota = odds.quota
         if odds.status_code != 200 or odds.raw_payload_ref is None:
@@ -324,6 +342,8 @@ def _ingest_period_event_level(
             game_id=record.game.game_id,
             raw_payload_ref=odds.raw_payload_ref,
             ingested_at_utc=now,
+            source="odds_api_historical",
+            available_at_utc=as_of_utc,
         )
         observations.extend(normalized.observations)
         dropped.extend(normalized.dropped)

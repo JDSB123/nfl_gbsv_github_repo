@@ -63,7 +63,7 @@ def test_kickoff_snapshots_dedupe_identical_timestamps() -> None:
 
 def test_open_cadence_is_kept_with_period_markets() -> None:
     kickoff = datetime(2026, 9, 13, 17, 0, tzinfo=UTC)
-    requests = build_kickoff_anchored_snapshots([_record(kickoff, "g1")], {"open"}, "us")
+    requests = build_kickoff_anchored_snapshots([_record(kickoff, "g1")], {"T-14d"}, "us")
     assert {r.markets for r in requests} == {FEATURED_MARKET_KEYS, ADDITIONAL_MARKET_KEYS}
     assert all(r.timestamp_utc == kickoff - timedelta(days=14) for r in requests)
 
@@ -95,3 +95,12 @@ def test_snapshot_exists_uses_exact_request_ledger(tmp_path: Path) -> None:
     assert snapshot_exists(store, t_1h)
     # Same day, different snapshot: must still be fetched on resume.
     assert not snapshot_exists(store, t_10m)
+
+
+def test_per_event_slot_requests_have_distinct_keys() -> None:
+    stamp = datetime(2026, 9, 13, 16, 50, tzinfo=UTC)
+    a = SnapshotRequest(stamp, ADDITIONAL_MARKET_KEYS, "us", kickoff_slot_utc=stamp)
+    b = SnapshotRequest(
+        stamp, ADDITIONAL_MARKET_KEYS, "us", kickoff_slot_utc=stamp + timedelta(hours=3)
+    )
+    assert a.idempotency_key != b.idempotency_key

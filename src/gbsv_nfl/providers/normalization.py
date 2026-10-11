@@ -77,6 +77,8 @@ def normalize_event_odds(
     game_id: str,
     raw_payload_ref: str,
     ingested_at_utc: datetime,
+    source: str = "odds_api_live",
+    available_at_utc: datetime | None = None,
 ) -> NormalizedEventOdds:
     """Normalize supported direct quotes; unknown keys are preserved only in raw storage.
 
@@ -221,6 +223,8 @@ def normalize_event_odds(
                         is_live=False,
                         raw_payload_ref=raw_payload_ref,
                         source_quality_flags=tuple(flags),
+                        source=source,
+                        available_at_utc=available_at_utc,
                     )
                 )
     if invalid_price_counts:

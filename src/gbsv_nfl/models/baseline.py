@@ -344,6 +344,7 @@ def build_dataset(
     min_season: int = DEFAULT_TRAIN_MIN_SEASON,
     as_of_utc: datetime | None = None,
     fetchers: DatasetFetchers | None = None,
+    use_historical_store: bool = False,
 ) -> pd.DataFrame:
     if as_of_utc is not None and as_of_utc.utcoffset() is None:
         raise ValueError("dataset as_of_utc must be timezone-aware")
@@ -352,6 +353,18 @@ def build_dataset(
     observation_store = ObservationStore(data_dir)
 
     observations = observation_store.all()
+    
+    # Optionally merge historical observations for training to avoid train/serve skew
+    if use_historical_store:
+        from gbsv_nfl.storage.observations import HistoricalObservationStore
+        historical_store = HistoricalObservationStore(data_dir)
+        historical_observations = historical_store.all()
+        # Merge: prefer historical observations, fallback to live observations
+        historical_ids = {h.observation_id for h in historical_observations}
+        observations = (*historical_observations, *(
+            obs for obs in observations if obs.observation_id not in historical_ids
+        ))
+    
     weather_observations = WeatherStore(data_dir).all()
 
     rows = []

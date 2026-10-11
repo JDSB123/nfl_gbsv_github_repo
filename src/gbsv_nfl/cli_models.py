@@ -117,6 +117,10 @@ def offline_backtest(
         str,
         typer.Option(help="UTC replay cutoff, for example 2026-10-05T23:59:59+00:00"),
     ],
+    use_historical_store: Annotated[
+        bool,
+        typer.Option(help="Read pre-kickoff lines from historical_odds_observations.sqlite3"),
+    ] = False,
 ) -> None:
     """Run a network-free, walk-forward backtest from explicitly pinned raw inputs.
 
@@ -178,6 +182,7 @@ def offline_backtest(
         min_season=min_season,
         as_of_utc=cutoff,
         fetchers=fetchers,
+        use_historical_store=use_historical_store,
     )
     features_path = replay_output / "features.json"
     features_path.write_text(frame.to_json(orient="records", date_format="iso"), encoding="utf-8")
