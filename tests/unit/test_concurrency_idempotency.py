@@ -1,13 +1,12 @@
 """Tests for idempotency tracking for odds capture and pipeline runs."""
 
 import json
-import tempfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
 from azure.core.exceptions import ResourceNotFoundError
+
 from gbsv_nfl.concurrency.idempotency import (
     IdempotencyKey,
     IdempotencyRecord,

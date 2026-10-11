@@ -3,13 +3,17 @@
 import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from typing import TYPE_CHECKING
+
 from azure.core.exceptions import ResourceNotFoundError
-from azure.storage.blob import BlobClient, ContainerClient
+
+if TYPE_CHECKING:
+    from azure.storage.blob import ContainerClient
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +78,7 @@ class IdempotencyRecord:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "IdempotencyRecord":
+    def from_dict(cls, data: dict[str, Any]) -> IdempotencyRecord:
         """Load from dictionary."""
         key_data = data["key"]
         key = IdempotencyKey(
@@ -98,7 +102,7 @@ class IdempotencyRecord:
 class IdempotencyTracker:
     """Track and enforce idempotent operations using Azure Blob Storage."""
 
-    def __init__(self, container_client: ContainerClient | None):
+    def __init__(self, container_client: "ContainerClient | None"):
         """Initialize idempotency tracker.
         
         Args:
@@ -171,7 +175,7 @@ class IdempotencyTracker:
         local_path = self._local_fallback_path(key)
         if local_path.exists():
             try:
-                with open(local_path, "r", encoding="utf-8") as f:
+                with open(local_path, encoding="utf-8") as f:
                     record = IdempotencyRecord.from_dict(json.load(f))
                 self._local_cache[cache_key] = record
                 logger.info(

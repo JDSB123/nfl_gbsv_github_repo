@@ -1,13 +1,12 @@
-"""Timer-triggered pipeline orchestration with distributed locks and idempotency.
-
-Separated from function_app.py to keep HTTP and timer concerns isolated.
-"""
+"""Timer-triggered pipeline orchestration with distributed locks and idempotency."""
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from azure.storage.blob import BlobServiceClient
+if TYPE_CHECKING:
+    from azure.storage.blob import BlobServiceClient
+
 from gbsv_nfl.concurrency.idempotency import (
     IdempotencyRecord,
     IdempotencyTracker,
@@ -17,7 +16,6 @@ from gbsv_nfl.concurrency.locks import (
     DistributedLock,
     LockAcquisitionError,
     lock_blob_name,
-    lock_scope_key,
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseSchedules
@@ -33,7 +31,7 @@ def run_odds_capture_with_idempotency(
     settings: Settings,
     season: int,
     now: datetime,
-    container,  # ContainerClient
+    container: Any,  # ContainerClient
     force: bool,
 ) -> dict[str, Any]:
     """Execute odds capture with idempotency tracking.
@@ -107,9 +105,9 @@ def run_odds_capture_with_idempotency(
         )
         
         result_summary = {
-            "captured_event_count": result.captured_event_count,
+            "captured_event_count": result.candidate_event_count,
             "game_ids": result.game_ids,
-            "observation_count": result.observation_count,
+            "observation_count": result.observed_count,
         }
         
         # Record successful idempotent completion
@@ -126,8 +124,8 @@ def run_odds_capture_with_idempotency(
         logger.info(
             "Odds capture complete: run_id=%s, events=%d, observations=%d",
             run_id,
-            result.captured_event_count,
-            result.observation_count,
+            result.candidate_event_count,
+            result.observed_count,
         )
         
         return {"status": "captured", "run_id": run_id, "result": result_summary}
@@ -151,7 +149,7 @@ def run_odds_capture_with_idempotency(
 
 
 def try_acquire_distributed_lock(
-    container,  # ContainerClient
+    container: Any,  # ContainerClient
     lock_scope: str,
     duration_seconds: int = 300,
 ) -> DistributedLock | None:
@@ -166,8 +164,10 @@ def try_acquire_distributed_lock(
         Acquired DistributedLock if successful, None otherwise
     """
     lock_blob = lock_blob_name(lock_scope)
-    
+
     try:
+        from azure.storage.blob import BlobServiceClient
+
         blob_service = BlobServiceClient.from_connection_string(
             f"DefaultEndpointsProtocol=https;AccountName={container.account_name};"
         )

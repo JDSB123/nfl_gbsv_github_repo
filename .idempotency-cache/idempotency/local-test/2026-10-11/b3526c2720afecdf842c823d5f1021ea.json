@@ -1,0 +1,17 @@
+{
+  "key": {
+    "operation": "local-test",
+    "scope": "2026",
+    "window_start_utc": "2026-10-11T00:00:00+00:00",
+    "window_end_utc": "2026-10-11T01:00:00+00:00",
+    "parameters_hash": "local-hash"
+  },
+  "run_id": "local-run",
+  "started_utc": "2026-10-11T00:00:00+00:00",
+  "completed_utc": "2026-10-11T00:10:00+00:00",
+  "success": true,
+  "result_summary": {
+    "local": true
+  },
+  "error": null
+}

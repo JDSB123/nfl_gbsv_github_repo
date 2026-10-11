@@ -8,12 +8,19 @@ Tests the complete concurrency control flow:
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from gbsv_nfl.concurrency.idempotency import IdempotencyRecord, IdempotencyTracker, odds_capture_key
+from pydantic import SecretStr
+
+from gbsv_nfl.concurrency.idempotency import (
+    IdempotencyRecord,
+    IdempotencyTracker,
+    odds_capture_key,
+)
 from gbsv_nfl.concurrency.locks import DistributedLock, LockAcquisitionError
-from gbsv_nfl.pipeline.timers import run_odds_capture_with_idempotency, try_acquire_distributed_lock
+from gbsv_nfl.pipeline.timers import run_odds_capture_with_idempotency
 from gbsv_nfl.settings import Settings
 
 
@@ -123,19 +130,21 @@ def test_run_odds_capture_with_idempotency_fresh_capture(
     mock_blob_client = MagicMock()
     mock_container.get_blob_client.return_value = mock_blob_client
     mock_blob_client.download_blob.side_effect = Exception("Not found")  # No existing
-    
-    settings = Settings(the_odds_api_key="test-key", gbsv_nfl_data_dir="/tmp/test-data")
+
+    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
     now = datetime(2026, 10, 11, 18, 0, tzinfo=UTC)
     
     mock_schedules.return_value.fetch.return_value = MagicMock(records=[])
-    
+
     capture_result = MagicMock(
-        captured_event_count=5,
+        candidate_event_count=5,
         game_ids=["game-1", "game-2"],
-        observation_count=75,
+        observed_count=75,
     )
     mock_capture.return_value = capture_result
-    
+
+    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
+
     result = run_odds_capture_with_idempotency(
         settings=settings,
         season=2026,
@@ -143,7 +152,7 @@ def test_run_odds_capture_with_idempotency_fresh_capture(
         container=mock_container,
         force=False,
     )
-    
+
     assert result["status"] == "captured"
     assert result["result"]["captured_event_count"] == 5
     
@@ -181,9 +190,9 @@ def test_run_odds_capture_with_idempotency_reuses_existing(
     mock_blob_client.download_blob.return_value.readall.return_value = json.dumps(
         existing_record.to_dict()
     ).encode()
-    
-    settings = Settings(the_odds_api_key="test-key", gbsv_nfl_data_dir="/tmp/test-data")
-    
+
+    settings = Settings(the_odds_api_key=SecretStr("test-key"), gbsv_nfl_data_dir=Path("/tmp/test-data"))
+
     result = run_odds_capture_with_idempotency(
         settings=settings,
         season=2026,
@@ -252,7 +261,7 @@ def test_repeated_manual_triggers_within_window_return_idempotent_result() -> No
     tracker.record_completion(first_result)
     
     # Second manual trigger 3 minutes later
-    second_check_time = now.replace(minute=3)
+    now.replace(minute=3)
     existing = tracker.check_existing(key, force=False)
     
     assert existing is not None
@@ -266,16 +275,17 @@ def test_lock_released_on_exception_during_capture() -> None:
     mock_lease = MagicMock(id="exception-lease")
     mock_client.get_blob_properties.return_value = None
     mock_client.acquire_lease.return_value = mock_lease
-    
+
     lock = DistributedLock(mock_client, "exception-test")
     lock.acquire()
-    
+
     try:
         # Simulate capture failure
-        raise ValueError("Provider API error")
+        msg = "Provider API error"
+        raise ValueError(msg)
     except ValueError:
         pass
     finally:
         lock.release()
-    
+
     mock_lease.release.assert_called_once()

@@ -2,12 +2,16 @@
 
 import hashlib
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Iterator
+
+from typing import TYPE_CHECKING
 
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
-from azure.storage.blob import BlobClient, BlobLeaseClient
+
+if TYPE_CHECKING:
+    from azure.storage.blob import BlobClient, BlobLeaseClient
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +36,7 @@ class DistributedLock:
 
     def __init__(
         self,
-        blob_client: BlobClient,
+        blob_client: "BlobClient",
         lock_scope: str,
         duration_seconds: int = 60,
         create_if_missing: bool = True,
@@ -49,7 +53,7 @@ class DistributedLock:
         self.lock_scope = lock_scope
         self.duration = max(15, min(60, duration_seconds))
         self.create_if_missing = create_if_missing
-        self.lease_client: BlobLeaseClient | None = None
+        self.lease_client: "BlobLeaseClient | None" = None
         self._acquired = False
 
     def _ensure_blob_exists(self) -> None:
@@ -114,25 +118,25 @@ class DistributedLock:
                     attempt,
                 )
                 return True
-            except ResourceNotFoundError:
+            except ResourceNotFoundError as err:
                 # Blob deleted between existence check and lease; recreate
                 self._ensure_blob_exists()
                 if not wait or datetime.now(UTC) >= deadline:
                     raise LockAcquisitionError(
                         f"Lock blob deleted: scope={self.lock_scope}, "
                         f"blob={self.blob_client.blob_name}"
-                    )
+                    ) from err
             except Exception as error:
                 # Lease already held by another process
-                elapsed = (datetime.now(UTC) - start).total_seconds()
                 if not wait or datetime.now(UTC) >= deadline:
                     raise LockAcquisitionError(
                         f"Lock already held: scope={self.lock_scope}, "
                         f"blob={self.blob_client.blob_name}, "
                         f"error={type(error).__name__}: {error}"
-                    )
+                    ) from error
                 # Wait and retry
                 import time
+
                 time.sleep(min(1.0, (deadline - datetime.now(UTC)).total_seconds()))
 
     def release(self) -> None:
@@ -158,7 +162,7 @@ class DistributedLock:
             self._acquired = False
             self.lease_client = None
 
-    def __enter__(self) -> "DistributedLock":
+    def __enter__(self) -> DistributedLock:
         """Context manager entry: acquire lock."""
         self.acquire(wait=False)
         return self
@@ -170,7 +174,7 @@ class DistributedLock:
 
 @contextmanager
 def distributed_lock(
-    blob_client: BlobClient,
+    blob_client: "BlobClient",
     lock_scope: str,
     duration_seconds: int = 60,
     wait: bool = False,
@@ -217,7 +221,7 @@ def lock_scope_key(scope: str, *components: str) -> str:
         >>> lock_scope_key("odds", "2026", "2026-10-11")
         'odds:2026:2026-10-11'
     """
-    parts = [scope] + list(components)
+    parts = [scope, *list(components)]
     return ":".join(str(p) for p in parts)
 
 

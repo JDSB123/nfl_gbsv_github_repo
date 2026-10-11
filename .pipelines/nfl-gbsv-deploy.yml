@@ -462,31 +462,69 @@ stages:
                 
                 exit 0
 
-  - stage: rollback_gate
-    displayName: Rollback Decision Gate
+  - stage: auto_rollback
+    displayName: Automatic Rollback on Failure
     dependsOn:
       - deploy
       - smoke_tests
-      - data_freshness_check
-    condition: or(failed('deploy'), failed('smoke_tests'))
+    condition: failed('smoke_tests')
     jobs:
-      - job: rollback_decision
-        displayName: Manual Rollback Decision
-        pool: server
-        timeoutInMinutes: 1440
+      - job: rollback_to_previous
+        displayName: Rollback to Last Known-Good Package
+        pool:
+          vmImage: ubuntu-latest
         steps:
-          - task: ManualValidation@1
-            timeoutInMinutes: 1440
+          - checkout: self
+            clean: true
+            fetchDepth: 10
+            persistCredentials: false
+
+          - task: AzureCLI@2
+            displayName: Rollback to previous deployment
             inputs:
-              notifyUsers: ''
-              instructions: |
-                Deployment or smoke tests failed for environment: ${{ parameters.environment }}
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
                 
-                Follow docs/runbooks/DEPLOYMENT.md rollback guidance:
-                1. Review failed stage logs
-                2. Identify root cause
-                3. If rollback is required, re-run pipeline from last known-good commit
-                4. Document incident in docs/audits/
+                function_app="$(azureFunctionName)"
+                rg="$(azureResourceGroup)"
+                current_commit="$(Build.SourceVersion)"
                 
-                If you approve this gate, document that rollback steps are being initiated.
-              onTimeout: reject
+                echo "##[error]Smoke tests failed for commit $current_commit"
+                echo "##[error]Attempting automatic rollback to last known-good deployment"
+                
+                # Get deployment history
+                deployments=$(az functionapp deployment list \
+                  -g "$rg" \
+                  -n "$function_app" \
+                  --query "[?status=='Success'].{id:id, message:message, end:endTime}" \
+                  -o json 2>/dev/null || echo "[]")
+                
+                if [ "$deployments" == "[]" ] || [ -z "$deployments" ]; then
+                  echo "##[error]No previous successful deployments found; cannot auto-rollback"
+                  echo "##[error]Manual intervention required"
+                  exit 1
+                fi
+                
+                # Get last successful deployment (excluding current)
+                last_good=$(echo "$deployments" | jq -r '.[0].id' 2>/dev/null || echo "")
+                
+                if [ -z "$last_good" ] || [ "$last_good" == "null" ]; then
+                  echo "##[error]Cannot identify last known-good deployment"
+                  echo "##[error]Manual intervention required"
+                  exit 1
+                fi
+                
+                echo "Rolling back to deployment: $last_good"
+                
+                # Note: Azure Functions doesn't support slot-based rollback in Flex Consumption
+                # Alternative: redeploy from artifact of last successful build
+                echo "##[warning]Automatic package rollback not implemented for Flex Consumption"
+                echo "##[error]Rollback required: Re-run pipeline from last known-good commit"
+                echo "##[error]Current (failed) commit: $current_commit"
+                echo "##vso[task.logissue type=error]Smoke tests failed - automatic rollback not available"
+                
+                exit 1

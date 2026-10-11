@@ -1,11 +1,10 @@
 """Tests for distributed locks using Azure Blob Storage leases."""
 
-import time
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.core.exceptions import ResourceNotFoundError
+
 from gbsv_nfl.concurrency.locks import (
     DistributedLock,
     LockAcquisitionError,
@@ -118,11 +117,11 @@ def test_distributed_lock_context_manager_releases_on_exception() -> None:
     mock_lease = MagicMock(id="lease-id-exc")
     mock_client.acquire_lease.return_value = mock_lease
     mock_client.get_blob_properties.return_value = None
-    
-    with pytest.raises(ValueError):
-        with DistributedLock(mock_client, "exc-scope"):
-            raise ValueError("Test error")
-    
+
+    with pytest.raises(ValueError), DistributedLock(mock_client, "exc-scope"):
+        msg = "Test error"
+        raise ValueError(msg)
+
     mock_lease.release.assert_called_once()
 
 
