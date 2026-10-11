@@ -6,14 +6,27 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from azure.core.exceptions import ResourceNotFoundError
 
-if TYPE_CHECKING:
-    from azure.storage.blob import ContainerClient
-
 logger = logging.getLogger(__name__)
+
+
+class BlobClientProtocol(Protocol):
+    """Protocol for blob client returned by get_blob_client."""
+
+    def download_blob(self) -> Any: ...
+
+    def upload_blob(
+        self, data: bytes, *, overwrite: bool = True, metadata: dict[str, str] | None = None
+    ) -> None: ...
+
+
+class BlobContainerProtocol(Protocol):
+    """Protocol for blob container with get_blob_client support."""
+
+    def get_blob_client(self, blob_name: str) -> BlobClientProtocol: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,11 +113,14 @@ class IdempotencyRecord:
 class IdempotencyTracker:
     """Track and enforce idempotent operations using Azure Blob Storage."""
 
-    def __init__(self, container_client: ContainerClient | None, data_dir: Path | None = None):
+    def __init__(
+        self, container_client: BlobContainerProtocol | None, data_dir: Path | None = None
+    ):
         """Initialize idempotency tracker.
         
         Args:
-            container_client: Azure Container client for tracking storage.
+            container_client: Blob container with get_blob_client support.
+                             Can be AzureBlobContainer wrapper or raw ContainerClient.
                              If None, tracking is disabled (local dev).
             data_dir: Base directory for local fallback cache. Defaults to current directory.
         """

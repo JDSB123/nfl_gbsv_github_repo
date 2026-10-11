@@ -305,11 +305,19 @@ def run_model_pipeline(
         result = load_latest_prediction_artifact(settings.gbsv_nfl_data_dir, season)
         
         if result is None:
-            # FAIL CLOSED: No valid artifact exists
-            raise RuntimeError(
-                f"Predict-only mode requested but no valid prediction artifact found "
-                f"for season {season}. A daily training window must complete successfully "
-                f"before kickoff predictions can run. Status: no_trained_model_available"
+            # BOOTSTRAP: No artifact, train models now (first run or model version change)
+            logger.warning(
+                "No prediction artifact found for season %d. "
+                "Bootstrapping with full training run (first run or version upgrade)",
+                season,
+            )
+            return run_model_pipeline(
+                settings=settings,
+                season=season,
+                now_utc=now_utc,
+                window_type=f"{window_type}-bootstrap",
+                train_models=True,
+                train_min_season=train_min_season,
             )
         
         artifact, artifact_predictions = result

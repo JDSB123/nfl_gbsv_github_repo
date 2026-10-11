@@ -284,8 +284,8 @@ def check_and_run_model_pipeline_windows(
     """Check for upcoming kickoff windows or daily window and run model pipeline.
     
     Called by 15-30 min timer. Checks:
-    1. Daily pipeline window (Tue/Sat 3 AM UTC)
-    2. Kickoff windows (90 min before game kickoffs)
+    1. Daily pipeline window (Mon/Thu/Sat/Sun 3 AM UTC) - trains models
+    2. Kickoff windows (90 min before game kickoffs) - predict-only
     
     Uses idempotency per window to ensure each window runs exactly once.
     
@@ -306,7 +306,12 @@ def check_and_run_model_pipeline_windows(
     # Check daily window
     daily_window = get_daily_pipeline_window(now, season)
     if daily_window:
-        logger.info("Daily pipeline window detected: %s", daily_window.window_key)
+        logger.info(
+            "PIPELINE_WINDOW_DETECTED: type=daily, window=%s, season=%d, now=%s",
+            daily_window.window_key,
+            season,
+            now.isoformat(),
+        )
         try:
             result = run_model_pipeline_with_idempotency(
                 settings=settings,
@@ -316,26 +321,47 @@ def check_and_run_model_pipeline_windows(
                 window_key=daily_window.window_key,
                 force=force,
             )
+            logger.info(
+                "PIPELINE_WINDOW_COMPLETED: type=daily, window=%s, status=%s, predictions=%s",
+                daily_window.window_key,
+                result.get("status"),
+                result.get("result", {}).get("prediction_count"),
+            )
             executed_windows.append({
                 "window_type": "daily",
                 "window_key": daily_window.window_key,
                 "result": result,
             })
         except Exception as error:
-            logger.exception("Daily pipeline window failed: %s", error)
+            logger.exception(
+                "PIPELINE_WINDOW_FAILED: type=daily, window=%s, error=%s",
+                daily_window.window_key,
+                error,
+            )
             executed_windows.append({
                 "window_type": "daily",
                 "window_key": daily_window.window_key,
                 "error": str(error)[:500],
             })
+    else:
+        logger.debug(
+            "PIPELINE_WINDOW_CHECK: type=daily, detected=false, weekday=%d, hour=%d, season=%d",
+            now.weekday(),
+            now.hour,
+            season,
+        )
     
     # Check kickoff windows
     kickoff_windows = detect_upcoming_kickoff_windows(now, season, raw_store)
     if kickoff_windows:
-        logger.info("Detected %d upcoming kickoff windows", len(kickoff_windows))
+        logger.info(
+            "PIPELINE_WINDOW_DETECTED: type=kickoff, count=%d, season=%d",
+            len(kickoff_windows),
+            season,
+        )
         for window in kickoff_windows:
             logger.info(
-                "Kickoff window: %s, games=%s, kickoff=%s",
+                "PIPELINE_WINDOW_KICKOFF: window=%s, games=%s, kickoff=%s",
                 window.window_key,
                 window.game_ids,
                 window.kickoff_utc.isoformat(),
@@ -349,6 +375,12 @@ def check_and_run_model_pipeline_windows(
                     window_key=window.window_key,
                     force=force,
                 )
+                logger.info(
+                    "PIPELINE_WINDOW_COMPLETED: type=kickoff, window=%s, status=%s, predictions=%s",
+                    window.window_key,
+                    result.get("status"),
+                    result.get("result", {}).get("prediction_count"),
+                )
                 executed_windows.append({
                     "window_type": "kickoff",
                     "window_key": window.window_key,
@@ -356,13 +388,23 @@ def check_and_run_model_pipeline_windows(
                     "result": result,
                 })
             except Exception as error:
-                logger.exception("Kickoff window failed: %s, error=%s", window.window_key, error)
+                logger.exception(
+                    "PIPELINE_WINDOW_FAILED: type=kickoff, window=%s, error=%s",
+                    window.window_key,
+                    error,
+                )
                 executed_windows.append({
                     "window_type": "kickoff",
                     "window_key": window.window_key,
                     "game_ids": window.game_ids,
                     "error": str(error)[:500],
                 })
+    else:
+        logger.debug(
+            "PIPELINE_WINDOW_CHECK: type=kickoff, detected=false, season=%d, now=%s",
+            season,
+            now.isoformat(),
+        )
     
     return {
         "checked_at_utc": now.isoformat(),

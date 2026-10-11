@@ -9,6 +9,7 @@ CONCURRENCY & IDEMPOTENCY:
 
 import json
 import logging
+import os
 import re
 import sys
 from dataclasses import asdict
@@ -47,6 +48,40 @@ from gbsv_nfl.storage.blob_sync import (
     persist_data_dir,
 )
 from gbsv_nfl.storage.observations import ObservationStore
+
+# Configure OpenCensus telemetry for dependency tracking
+# Azure Functions auto-configures APPLICATIONINSIGHTS_CONNECTION_STRING
+if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
+    try:
+        from opencensus.ext.azure.log_exporter import AzureLogHandler
+        from opencensus.ext.azure.trace_exporter import AzureExporter
+        from opencensus.trace import config_integration
+        from opencensus.trace.samplers import ProbabilitySampler
+        from opencensus.trace.tracer import Tracer
+
+        # Enable dependency tracking for Azure SDK calls
+        config_integration.trace_integrations(["requests", "azure_sdk"])
+
+        # Configure tracer with Azure exporter
+        tracer = Tracer(
+            exporter=AzureExporter(
+                connection_string=os.environ["APPLICATIONINSIGHTS_CONNECTION_STRING"]
+            ),
+            sampler=ProbabilitySampler(1.0),  # Sample 100% in production
+        )
+
+        # Configure logging handler for App Insights
+        logging.basicConfig(
+            handlers=[
+                AzureLogHandler(
+                    connection_string=os.environ["APPLICATIONINSIGHTS_CONNECTION_STRING"]
+                )
+            ],
+            level=logging.INFO,
+        )
+    except Exception as telemetry_error:
+        # Don't fail startup if telemetry config fails
+        print(f"Warning: Failed to configure OpenCensus telemetry: {telemetry_error}")
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
@@ -119,6 +154,56 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
             "providers": providers,
         }
     )
+
+
+@app.route(route="api/pipeline/status", methods=["GET"])
+def pipeline_status(req: func.HttpRequest) -> func.HttpResponse:
+    """Return last successful pipeline run status per mode (daily/kickoff)."""
+    del req
+    settings = Settings()
+    
+    pipeline_base = settings.gbsv_nfl_data_dir / "pipeline"
+    
+    if not pipeline_base.exists():
+        return _json_response({
+            "status": "no_pipeline_runs",
+            "last_daily_run": None,
+            "last_kickoff_run": None,
+            "last_any_run": None,
+        })
+    
+    # Find most recent pipeline_run.json files
+    pipeline_runs: list[dict[str, Any]] = []
+    
+    for date_dir in sorted(pipeline_base.iterdir(), reverse=True):
+        if not date_dir.is_dir():
+            continue
+        
+        run_file = date_dir / "pipeline_run.json"
+        if run_file.exists():
+            try:
+                with open(run_file, encoding="utf-8") as f:
+                    run_data = json.load(f)
+                    run_data["date_dir"] = date_dir.name
+                    pipeline_runs.append(run_data)
+            except Exception as error:
+                logger.warning("Failed to read pipeline run %s: %s", run_file, error)
+    
+    # Separate by window type
+    daily_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("daily")]
+    kickoff_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("kickoff")]
+    
+    last_daily = daily_runs[0] if daily_runs else None
+    last_kickoff = kickoff_runs[0] if kickoff_runs else None
+    last_any = pipeline_runs[0] if pipeline_runs else None
+    
+    return _json_response({
+        "status": "ok",
+        "last_daily_run": last_daily,
+        "last_kickoff_run": last_kickoff,
+        "last_any_run": last_any,
+        "total_run_dates": len(pipeline_runs),
+    })
 
 
 @app.route(route="api/scope", methods=["GET"])
@@ -196,7 +281,15 @@ def _prediction_board_response() -> func.HttpResponse:
 
 @app.route(route="fetch/nfl", methods=["GET", "POST"])
 def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
-    """Operator-authorized paid capture path for NFL board refreshes."""
+    """DEPRECATED: Legacy manual trigger. Use /api/pipeline/trigger instead.
+    
+    This route triggers the old board path (run_prediction_board) which writes
+    to predictions/latest.json, NOT the pipeline/<date>/ path the timer uses.
+    Kept for backwards compatibility but should be migrated.
+    """
+    logger.warning(
+        "DEPRECATED_ROUTE_CALLED: route=/fetch/nfl, use /api/pipeline/trigger instead"
+    )
     return _fetch_nfl_response(req)
 
 
@@ -784,6 +877,119 @@ def _parse_market_state_timestamp(state: MarketState) -> datetime:
 # ============================================================================
 
 
+@app.route(route="api/pipeline/trigger", methods=["POST"])
+def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
+    """Manual model pipeline trigger with idempotency and lock.
+    
+    Query parameters:
+        season: NFL season (default current)
+        mode: 'train' or 'predict' (default 'predict')
+        force: Set to 'true' to bypass idempotency (explicit override, logged)
+    
+    Returns:
+        200: Pipeline completed or idempotent result reused
+        409: Another pipeline already running (lock held)
+        503: Prerequisites not met (blob storage)
+    """
+    from gbsv_nfl.concurrency.locks import (
+        DistributedLock,
+        LockAcquisitionError,
+        lock_blob_name,
+        lock_scope_key,
+    )
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.pipeline.timers import run_model_pipeline_with_idempotency
+
+    settings = Settings()
+    now = datetime.now(UTC)
+
+    # Parse parameters
+    season_param = req.params.get("season", "").strip()
+    season = int(season_param) if season_param else get_current_nfl_season()
+    mode = req.params.get("mode", "predict").strip().lower()
+    force = req.params.get("force", "false").lower() == "true"
+
+    if mode not in {"train", "predict"}:
+        return _json_response(
+            {"error": "mode must be 'train' or 'predict'"},
+            status_code=400,
+        )
+
+
+    if force:
+        logger.warning(
+            "Manual pipeline trigger with force=true: season=%d, mode=%s, initiated_utc=%s",
+            season,
+            mode,
+            now.isoformat(),
+        )
+
+    # Check prerequisites
+    container = open_container()
+    if container is None:
+        return _json_response(
+            {"error": "Blob persistence not configured"},
+            status_code=503,
+        )
+
+    # Distributed lock: prevent concurrent manual + timer triggers
+    window_key = f"manual-{mode}:{season}:{now.strftime('%Y-%m-%d-%H')}"
+    lock_scope = lock_scope_key("model-pipeline-manual", str(season), now.strftime("%Y-%m-%d-%H"))
+    lock_blob = lock_blob_name(lock_scope)
+
+    try:
+        import os
+
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobServiceClient
+
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+        container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
+        blob_service = BlobServiceClient(
+            account_url=f"https://{account}.blob.core.windows.net",
+            credential=credential,
+        )
+        blob_client = blob_service.get_blob_client(container_name, lock_blob)
+
+        lock = DistributedLock(blob_client, lock_scope, duration_seconds=900)
+        lock.acquire(wait=False)
+    except LockAcquisitionError as error:
+        logger.warning("Pipeline trigger lock held: %s", error)
+        return _json_response(
+            {
+                "error": "Pipeline already running",
+                "message": "Another model pipeline is in progress",
+                "lock_scope": lock_scope,
+            },
+            status_code=409,
+        )
+    except Exception as error:
+        return _json_response(
+            {"error": "Lock unavailable", "detail": str(error)},
+            status_code=503,
+        )
+
+    try:
+        result = run_model_pipeline_with_idempotency(
+            settings=settings,
+            season=season,
+            now=now,
+            container=container,
+            window_key=window_key,
+            force=force,
+        )
+        return _json_response(result)
+    finally:
+        lock.release()
+
+
 @app.route(route="api/odds/capture", methods=["POST"])
 def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
     """Manual odds capture endpoint with idempotency and lock.
@@ -956,6 +1162,18 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
             result["windows_detected"],
         )
     except Exception as error:
-        logger.exception("Model pipeline timer failed: %s", error)
+        logger.error(
+            "PIPELINE_TIMER_FAILED: Critical failure in model pipeline timer execution. "
+            "Board serving stale predictions. error=%s",
+            error,
+            exc_info=True,
+            extra={
+                "custom_dimensions": {
+                    "alert": "pipeline_timer_failure",
+                    "severity": "critical",
+                }
+            },
+        )
+        raise  # Re-raise to trigger App Insights alert
     finally:
         lock.release()

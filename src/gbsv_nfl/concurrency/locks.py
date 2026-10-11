@@ -35,7 +35,7 @@ class DistributedLock:
 
     def __init__(
         self,
-        blob_client: BlobClient,
+        blob_client: "BlobClient",
         lock_scope: str,
         duration_seconds: int = 60,
         create_if_missing: bool = True,
@@ -173,7 +173,7 @@ class DistributedLock:
 
 @contextmanager
 def distributed_lock(
-    blob_client: BlobClient,
+    blob_client: "BlobClient",
     lock_scope: str,
     duration_seconds: int = 60,
     wait: bool = False,

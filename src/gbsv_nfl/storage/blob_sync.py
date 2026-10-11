@@ -30,6 +30,11 @@ class BlobContainer(Protocol):
 
     def list_blobs(self) -> Iterator[str]: ...
 
+    def get_blob_client(self, blob_name: str) -> object: ...
+
+    @property
+    def container_client(self) -> object: ...
+
 
 def _first_env(*names: str) -> str:
     for name in names:
@@ -128,6 +133,15 @@ class AzureBlobContainer:
             name = blob.name
             if name:
                 yield name
+
+    def get_blob_client(self, blob_name: str) -> object:
+        """Get a BlobClient for a specific blob (for lock operations)."""
+        return self._container.get_blob_client(blob_name)
+
+    @property
+    def container_client(self) -> object:
+        """Access the underlying Azure SDK ContainerClient."""
+        return self._container
 
 
 def hydrate_latest_board(data_dir: Path, container: BlobContainer | None = None) -> bool:

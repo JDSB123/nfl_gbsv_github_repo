@@ -1,8 +1,10 @@
 """Tests for idempotency tracking for odds capture and pipeline runs."""
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 from azure.core.exceptions import ResourceNotFoundError
@@ -16,6 +18,61 @@ from gbsv_nfl.concurrency.idempotency import (
     model_pipeline_key,
     odds_capture_key,
 )
+
+
+class FakeBlobContainer:
+    """Faithful fake of AzureBlobContainer for testing."""
+
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def download_blob(self, name: str) -> bytes | None:
+        return self._blobs.get(name)
+
+    def upload_blob(self, name: str, data: bytes) -> None:
+        self._blobs[name] = data
+
+    def list_blobs(self) -> Iterator[str]:
+        yield from self._blobs.keys()
+
+    def get_blob_client(self, blob_name: str) -> Any:
+        """Return a fake blob client that supports download_blob().readall()."""
+
+        class FakeBlobClient:
+            def __init__(self, container: FakeBlobContainer, name: str):
+                self.container = container
+                self.name = name
+
+            def download_blob(self) -> object:
+                data = self.container._blobs.get(self.name)
+                if data is None:
+                    raise ResourceNotFoundError()
+
+                class FakeDownloadResult:
+                    def __init__(self, data: bytes):
+                        self.data = data
+
+                    def readall(self) -> bytes:
+                        return self.data
+
+                return FakeDownloadResult(data)
+
+            def upload_blob(
+                self,
+                data: bytes,
+                *,
+                overwrite: bool = True,
+                metadata: dict[str, str] | None = None,
+            ) -> None:
+                if not overwrite and self.name in self.container._blobs:
+                    raise RuntimeError("Blob exists")
+                self.container._blobs[self.name] = data
+
+        return FakeBlobClient(self, blob_name)
+
+    @property
+    def container_client(self) -> object:
+        return self
 
 
 def test_idempotency_key_to_string_is_deterministic() -> None:
@@ -329,3 +386,44 @@ def test_idempotency_tracker_fallback_to_local_filesystem(tmp_path: Path) -> Non
     assert retrieved is not None
     assert retrieved.run_id == "local-run"
     assert retrieved.success is True
+
+
+def test_idempotency_tracker_with_faithful_blob_container_fake(tmp_path: Path) -> None:
+    """Test with faithful fake that mimics AzureBlobContainer wrapper."""
+    fake_container = FakeBlobContainer()
+    tracker = IdempotencyTracker(fake_container, data_dir=tmp_path)
+
+    key = IdempotencyKey(
+        operation="wrapper-test",
+        scope="2026",
+        window_start_utc=datetime(2026, 10, 11, 0, 0, tzinfo=UTC),
+        window_end_utc=datetime(2026, 10, 11, 1, 0, tzinfo=UTC),
+        parameters_hash="wrapper-hash",
+    )
+
+    # First check: miss
+    result = tracker.check_existing(key, force=False)
+    assert result is None
+
+    # Record completion
+    record = IdempotencyRecord(
+        key=key,
+        run_id="wrapper-run",
+        started_utc=datetime(2026, 10, 11, 0, 0, tzinfo=UTC),
+        completed_utc=datetime(2026, 10, 11, 0, 10, tzinfo=UTC),
+        success=True,
+        result_summary={"wrapper": True},
+    )
+    tracker.record_completion(record)
+
+    # Second check: hit
+    result = tracker.check_existing(key, force=False)
+    assert result is not None
+    assert result.run_id == "wrapper-run"
+    assert result.success is True
+
+    # Verify blob was written with correct API
+    blob_name = key.blob_name()
+    blob_data = fake_container.download_blob(blob_name)
+    assert blob_data is not None
+    assert b"wrapper-run" in blob_data

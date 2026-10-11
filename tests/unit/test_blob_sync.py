@@ -24,6 +24,13 @@ class MemoryContainer:
     def list_blobs(self) -> Iterator[str]:
         return iter(self.blobs)
 
+    def get_blob_client(self, blob_name: str) -> object:
+        raise NotImplementedError("MemoryContainer.get_blob_client not needed for these tests")
+
+    @property
+    def container_client(self) -> object:
+        return self
+
 
 def test_hydrate_latest_board_noops_without_container(tmp_path: Path) -> None:
     assert hydrate_latest_board(tmp_path, container=None) is False

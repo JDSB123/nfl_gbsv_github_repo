@@ -12,9 +12,10 @@ logger = logging.getLogger(__name__)
 # Window before kickoff to trigger pipeline (90 minutes)
 KICKOFF_LEAD_TIME_MINUTES = 90
 
-# Daily pipeline window (Tue/Sat 3 AM UTC)
+# Daily pipeline window: run before each NFL game day
+# Thu=3, Sat=5, Sun=6, Mon=0 at 3 AM UTC (covers Thu/Sat/Sun/Mon games)
 DAILY_PIPELINE_HOUR_UTC = 3
-DAILY_PIPELINE_WEEKDAYS = {1, 5}  # Tuesday=1, Saturday=5
+DAILY_PIPELINE_WEEKDAYS = {0, 3, 5, 6}  # Monday=0, Thursday=3, Saturday=5, Sunday=6
 
 
 @dataclass(frozen=True)
@@ -111,7 +112,8 @@ def detect_upcoming_kickoff_windows(
 def is_daily_pipeline_window(now_utc: datetime) -> bool:
     """Check if current time is within the daily pipeline window.
     
-    Daily pipeline runs on Tuesday and Saturday at 3 AM UTC (±30 min window).
+    Daily pipeline runs on Monday, Thursday, Saturday, Sunday at 3 AM UTC (±30 min window).
+    This ensures fresh models before Thu/Sat/Sun/Mon games.
     
     Args:
         now_utc: Current UTC time
