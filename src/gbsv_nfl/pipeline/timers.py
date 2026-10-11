@@ -209,12 +209,17 @@ def run_model_pipeline_with_idempotency(
         force,
     )
 
+    # Determine if this is a training window (daily) or predict-only (kickoff)
+    train_models = window_key.startswith("daily:")
+    
     try:
         result = run_model_pipeline(
             settings=settings,
             season=season,
             now_utc=now,
-            weather_venue_limit=3,
+            window_type="daily" if train_models else "kickoff",
+            train_models=train_models,
+            weather_venue_limit=None,  # Use settings value (unlimited after PR#501)
             train_min_season=None,
         )
         

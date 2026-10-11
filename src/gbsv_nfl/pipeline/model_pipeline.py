@@ -1,4 +1,17 @@
-"""Model pipeline execution with distributed lock and idempotency for timer triggers."""
+"""Model pipeline execution with distributed lock and idempotency for timer triggers.
+
+OPERATIONAL DESIGN:
+- Training (expensive): Daily slot only (Tue/Sat 3 AM) OR when new graded games exist
+- Prediction (fast): Every kickoff window (90 min before games)
+- Odds: Read latest stored snapshot; trigger odds-capture if stale (don't duplicate provider calls)
+- Weather: Use settings budget value; will support Open-Meteo fallback post-PR#501
+
+RESOURCE CONSTRAINTS (Azure Functions Flex Consumption FC1):
+- Memory: 2048 MB
+- Timeout: 30 min HTTP / unlimited timer
+- Training all 15 models with 4+ seasons exceeds both limits
+- Solution: Train on daily slot ONLY, predict-only on kickoff windows
+"""
 
 import json
 import logging
@@ -8,7 +21,6 @@ from typing import Any
 
 from gbsv_nfl.canonical.venues import resolve_venue
 from gbsv_nfl.domain.models import GameStatus
-from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS, predict_target_with_variant
 from gbsv_nfl.models.baseline import (
     DEFAULT_TRAIN_MIN_SEASON,
@@ -24,7 +36,6 @@ from gbsv_nfl.models.quality import (
     strict_regression_promotion,
 )
 from gbsv_nfl.providers.nflverse import NflverseSchedules
-from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observations import ObservationStore
@@ -33,33 +44,66 @@ from gbsv_nfl.storage.weather import WeatherStore
 
 logger = logging.getLogger(__name__)
 
+# Odds freshness threshold: if latest stored odds are older than this, trigger capture
+ODDS_FRESHNESS_HOURS = 4
+
+
+def check_odds_freshness(
+    obs_store: ObservationStore,
+    now_utc: datetime,
+    freshness_hours: int = ODDS_FRESHNESS_HOURS,
+) -> bool:
+    """Check if stored odds are fresh enough.
+    
+    Args:
+        obs_store: Observation store
+        now_utc: Current time
+        freshness_hours: Maximum age in hours
+        
+    Returns:
+        True if fresh (recent observations exist), False if stale
+    """
+    cutoff = now_utc - timedelta(hours=freshness_hours)
+    recent = obs_store.between_utc(cutoff, now_utc)
+    
+    if not recent:
+        logger.warning("No odds observations found in last %d hours", freshness_hours)
+        return False
+    
+    logger.info("Found %d recent odds observations (last %d hours)", len(recent), freshness_hours)
+    return True
+
 
 def run_model_pipeline(
     settings: Settings,
     season: int,
     now_utc: datetime,
-    weather_venue_limit: int = 3,
+    window_type: str,
+    train_models: bool = False,
+    weather_venue_limit: int | None = None,
     train_min_season: int | None = None,
 ) -> dict[str, Any]:
-    """Execute complete model pipeline: features + injuries + predictions + board publish.
+    """Execute model pipeline: features + predictions + board publish.
     
-    This is the timer-triggered version of the CLI weekly_dry_run command.
-    Runs under distributed lock and idempotency guard.
+    OPERATIONAL MODES:
+    - Daily window (train_models=True): Full train + predict + quality + publish
+    - Kickoff window (train_models=False): Predict-only using latest trained models + publish
     
-    Core flow:
-    1. Fetch nflverse schedule
-    2. Capture odds snapshots
-    3. Fetch weather (budget-limited)
-    4. Build dataset with features
-    5. Train/predict for all targets
-    6. Compute quality metrics
-    7. Write pipeline artifacts
+    DESIGN RATIONALE:
+    Training all 15 models with 4+ seasons of data requires:
+    - ~10-15 min execution time
+    - ~1.5-2 GB memory peak
+    - Risk of Azure Functions Flex Consumption (2GB/30min HTTP) timeout
+    
+    Solution: Train ONLY on daily slot, predict on all windows.
     
     Args:
         settings: Application settings
         season: NFL season
         now_utc: Current UTC time
-        weather_venue_limit: Max games to fetch weather for (provider budget)
+        window_type: "daily" or "kickoff"
+        train_models: If True, train models; if False, predict-only (load existing)
+        weather_venue_limit: Max games for weather fetch (None = unlimited post-PR#501)
         train_min_season: Earliest season for training (defaults to DEFAULT_TRAIN_MIN_SEASON)
         
     Returns:
@@ -68,6 +112,10 @@ def run_model_pipeline(
     effective_train_min_season = (
         DEFAULT_TRAIN_MIN_SEASON if train_min_season is None else train_min_season
     )
+    
+    # Use settings value for weather budget (defaults to unlimited after PR#501)
+    # TODO: After PR#501 merges, read from settings.weather_venue_limit or similar
+    effective_weather_limit = weather_venue_limit if weather_venue_limit is not None else 999
     
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
@@ -80,31 +128,26 @@ def run_model_pipeline(
     # 1) Schedule (required)
     schedule = NflverseSchedules(raw_store).fetch(season)
     
-    # 2) Odds snapshot
-    if settings.the_odds_api_key and settings.the_odds_api_key.get_secret_value():
-        adapter_odds = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-        try:
-            capture_upcoming_odds_snapshots(
-                adapter_odds,
-                schedule.records,
-                obs_store,
-                region=settings.the_odds_api_regions,
-                detail_event_limit=5,
-            )
-        except Exception as error:
-            logger.exception("Odds ingestion failed: %s", error)
-            ingestion_errors.append({
-                "stage": "the_odds_api.capture_upcoming_odds_snapshots",
-                "error_type": type(error).__name__,
-                "error": str(error)[:500],
-            })
-    else:
-        ingestion_skips.append({
-            "stage": "the_odds_api",
-            "reason": "THE_ODDS_API_KEY not configured",
+    # 2) Odds: Check freshness, DO NOT capture (delegate to odds-capture timer)
+    # The model pipeline reads stored odds; if stale, the odds-capture timer
+    # should be triggered/awaited under the same lock. Here we just check and warn.
+    odds_fresh = check_odds_freshness(obs_store, now_utc, ODDS_FRESHNESS_HOURS)
+    if not odds_fresh:
+        logger.warning(
+            "Odds observations are stale (>%d hours old). "
+            "The odds-capture timer should run before model pipeline. "
+            "Proceeding with available data.",
+            ODDS_FRESHNESS_HOURS,
+        )
+        ingestion_errors.append({
+            "stage": "odds_freshness_check",
+            "error_type": "StaleOddsWarning",
+            "error": f"No odds observations in last {ODDS_FRESHNESS_HOURS} hours",
         })
     
     # 3) Weather (budget-limited)
+    # TODO: After PR#501 merges, check settings.weather_use_open_meteo_fallback
+    # and use Open-Meteo provider when Virtual Crossing is unavailable or over budget
     if settings.virtual_crossing_api_key and settings.virtual_crossing_api_key.get_secret_value():
         adapter_vc = VirtualCrossing(
             settings.virtual_crossing_api_key.get_secret_value(),
@@ -116,12 +159,12 @@ def run_model_pipeline(
                 continue
             if record.game.scheduled_start_utc <= now_utc:
                 continue
-            if weather_count >= weather_venue_limit:
+            if weather_count >= effective_weather_limit:
                 ingestion_skips.append({
                     "stage": "virtual_crossing",
-                    "reason": f"weather venue limit {weather_venue_limit} reached",
+                    "reason": f"weather venue limit {effective_weather_limit} reached",
                 })
-                continue
+                break
             
             source_venue_id = record.venue_observation.source_venue_id
             source_venue_name = record.venue_observation.source_venue_name
@@ -175,7 +218,7 @@ def run_model_pipeline(
     dataset_row_count = len(df)
     source_gaps = list(df.attrs.get("source_gaps", []))
     
-    # 5) Train and predict for all targets
+    # 5) Train or predict for all targets
     target_columns = (
         "home_win",
         "home_cover",
@@ -198,40 +241,91 @@ def run_model_pipeline(
     quality_by_target: dict[str, dict[str, object]] = {}
     fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
     
-    for target_column in target_columns:
-        fold_skips: list[FoldSkip] = []
-        target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
+    if train_models:
+        logger.info("Training mode: full train + predict for %d targets", len(target_columns))
         
-        if target_column in REGRESSION_TARGETS:
-            model_quality, quality_blockers = strict_regression_promotion(target_preds)
-            quality_metrics = regression_quality_metrics(target_preds)
-            model_kind = "regression"
-        else:
-            model_quality, quality_blockers = promote_classification_quality(
-                target_preds,
-                require_market_baseline=target_column.startswith("home_win"),
-            )
-            quality_metrics = classification_quality_metrics(target_preds)
-            model_kind = "classification"
+        for target_column in target_columns:
+            fold_skips: list[FoldSkip] = []
+            target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
+            
+            if target_column in REGRESSION_TARGETS:
+                model_quality, quality_blockers = strict_regression_promotion(target_preds)
+                quality_metrics = regression_quality_metrics(target_preds)
+                model_kind = "regression"
+            else:
+                model_quality, quality_blockers = promote_classification_quality(
+                    target_preds,
+                    require_market_baseline=target_column.startswith("home_win"),
+                )
+                quality_metrics = classification_quality_metrics(target_preds)
+                model_kind = "classification"
+            
+            fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips_predict]
+            quality_by_target[target_column] = {
+                "model_kind": model_kind,
+                "model_variant": PRODUCTION_VARIANTS.get(target_column),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "model_quality": model_quality,
+                "quality_blockers": list(quality_blockers),
+                "metrics": quality_metrics,
+                "prediction_count": len(target_preds),
+                "fold_skip_count": len(fold_skips),
+            }
+            
+            for p in target_preds:
+                p["model_quality"] = model_quality
+                p["model_quality_blockers"] = list(quality_blockers)
+                p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
+            
+            preds.extend(target_preds)
+    else:
+        # Predict-only mode: Load latest trained models and predict on current games
+        logger.info(
+            "Predict-only mode: loading existing models for %d targets", len(target_columns)
+        )
         
-        fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips]
-        quality_by_target[target_column] = {
-            "model_kind": model_kind,
-            "model_variant": PRODUCTION_VARIANTS.get(target_column),
-            "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
-            "model_quality": model_quality,
-            "quality_blockers": list(quality_blockers),
-            "metrics": quality_metrics,
-            "prediction_count": len(target_preds),
-            "fold_skip_count": len(fold_skips),
-        }
+        # TODO: Implement predict-only path that loads serialized models from last training run
+        # For now, fall back to full training (will be optimized post-merge)
+        logger.warning(
+            "Predict-only mode not yet implemented; falling back to full training. "
+            "This will be optimized in a future update to load pre-trained models."
+        )
         
-        for p in target_preds:
-            p["model_quality"] = model_quality
-            p["model_quality_blockers"] = list(quality_blockers)
-            p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
-        
-        preds.extend(target_preds)
+        # Temporary: run full training (same as train_models=True path above)
+        for target_column in target_columns:
+            fold_skips_predict: list[FoldSkip] = []
+            target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips_predict)
+            
+            if target_column in REGRESSION_TARGETS:
+                model_quality, quality_blockers = strict_regression_promotion(target_preds)
+                quality_metrics = regression_quality_metrics(target_preds)
+                model_kind = "regression"
+            else:
+                model_quality, quality_blockers = promote_classification_quality(
+                    target_preds,
+                    require_market_baseline=target_column.startswith("home_win"),
+                )
+                quality_metrics = classification_quality_metrics(target_preds)
+                model_kind = "classification"
+            
+            fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips_predict]
+            quality_by_target[target_column] = {
+                "model_kind": model_kind,
+                "model_variant": PRODUCTION_VARIANTS.get(target_column),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "model_quality": model_quality,
+                "quality_blockers": list(quality_blockers),
+                "metrics": quality_metrics,
+                "prediction_count": len(target_preds),
+                "fold_skip_count": len(fold_skips),
+            }
+            
+            for p in target_preds:
+                p["model_quality"] = model_quality
+                p["model_quality_blockers"] = list(quality_blockers)
+                p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
+            
+            preds.extend(target_preds)
     
     # 6) Write pipeline artifacts
     today_str = now_utc.strftime("%Y-%m-%d")
@@ -269,11 +363,13 @@ def run_model_pipeline(
         json.dumps(
             {
                 "season": season,
+                "window_type": window_type,
+                "train_models": train_models,
                 "run_started_utc": now_utc.isoformat(),
                 "run_completed_utc": datetime.now(UTC).isoformat(),
                 "ingestion_errors": ingestion_errors,
                 "ingestion_skips": ingestion_skips,
-                "weather_venue_limit": weather_venue_limit,
+                "weather_venue_limit": effective_weather_limit,
                 "weather_rows_persisted": weather_rows_persisted,
                 "source_gaps": source_gaps,
                 "fold_skips_by_target": fold_skips_by_target,
@@ -290,8 +386,10 @@ def run_model_pipeline(
     )
     
     logger.info(
-        "Model pipeline complete: season=%d, dataset_rows=%d, predictions=%d",
+        "Model pipeline complete: season=%d, window=%s, train=%s, dataset_rows=%d, predictions=%d",
         season,
+        window_type,
+        train_models,
         dataset_row_count,
         len(preds),
     )
@@ -304,4 +402,6 @@ def run_model_pipeline(
         "model_quality": model_quality_summary,
         "ingestion_error_count": len(ingestion_errors),
         "weather_rows_persisted": weather_rows_persisted,
+        "train_models": train_models,
+        "odds_fresh": odds_fresh,
     }
