@@ -32,7 +32,7 @@ var tags = {
   application: 'gbsv-nfl'
   version: '1.26'
   'managed-by': 'azd-bicep'
-  repository: 'nfl_gbsv_local'
+  repository: 'nfl_gbsv_AZDO'
   'data-classification': 'confidential'
   'azd-env-name': environmentName
 }

@@ -1,0 +1,17 @@
+{
+  "key": {
+    "operation": "test-op",
+    "scope": "test",
+    "window_start_utc": "2026-10-11T00:00:00+00:00",
+    "window_end_utc": "2026-10-11T01:00:00+00:00",
+    "parameters_hash": "record-test"
+  },
+  "run_id": "completed-run",
+  "started_utc": "2026-10-11T00:00:00+00:00",
+  "completed_utc": "2026-10-11T00:15:00+00:00",
+  "success": true,
+  "result_summary": {
+    "items": 25
+  },
+  "error": null
+}

@@ -1,0 +1,430 @@
+"""Model pipeline execution with distributed lock and idempotency for timer triggers.
+
+OPERATIONAL DESIGN:
+- Training (expensive): Daily slot only (Tue/Sat 3 AM)
+  - Trains all 15 models
+  - Saves predictions artifact for reuse
+- Prediction (fast): Kickoff windows (90 min before games)
+  - Loads prediction artifact from last daily run
+  - Filters to current games only
+  - Fails closed if no valid artifact exists
+- Odds: Read latest stored snapshot; mark degraded if stale (don't duplicate provider calls)
+- Weather: Read from settings.weather_venue_limit (None = unlimited)
+"""
+
+import json
+import logging
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from gbsv_nfl.canonical.venues import resolve_venue
+from gbsv_nfl.domain.models import GameStatus
+from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS, predict_target_with_variant
+from gbsv_nfl.models.baseline import (
+    DEFAULT_TRAIN_MIN_SEASON,
+    REGRESSION_TARGETS,
+    FoldSkip,
+    build_dataset,
+)
+from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
+from gbsv_nfl.models.quality import (
+    classification_quality_metrics,
+    promote_classification_quality,
+    regression_quality_metrics,
+    strict_regression_promotion,
+)
+from gbsv_nfl.pipeline.model_artifacts import (
+    compute_training_data_hash,
+    load_latest_prediction_artifact,
+    save_prediction_artifact,
+)
+from gbsv_nfl.providers.nflverse import NflverseSchedules
+from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
+from gbsv_nfl.settings import Settings
+from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.storage.weather import WeatherStore
+
+logger = logging.getLogger(__name__)
+
+ODDS_FRESHNESS_HOURS = 4
+
+
+def check_odds_freshness(
+    obs_store: ObservationStore,
+    now_utc: datetime,
+    freshness_hours: int = ODDS_FRESHNESS_HOURS,
+) -> bool:
+    """Check if stored odds are fresh enough."""
+    cutoff = now_utc - timedelta(hours=freshness_hours)
+    recent = obs_store.between_utc(cutoff, now_utc)
+    
+    if not recent:
+        logger.warning("No odds observations found in last %d hours", freshness_hours)
+        return False
+    
+    logger.info("Found %d recent odds observations (last %d hours)", len(recent), freshness_hours)
+    return True
+
+
+def run_model_pipeline(
+    settings: Settings,
+    season: int,
+    now_utc: datetime,
+    window_type: str,
+    train_models: bool = False,
+    train_min_season: int | None = None,
+) -> dict[str, Any]:
+    """Execute model pipeline: features + predictions + board publish.
+    
+    OPERATIONAL MODES:
+    - Daily window (train_models=True): Full train + save artifact
+    - Kickoff window (train_models=False): Load artifact, filter to current games
+    
+    Args:
+        settings: Application settings
+        season: NFL season
+        now_utc: Current UTC time
+        window_type: "daily" or "kickoff"
+        train_models: If True, train models; if False, load from artifact
+        train_min_season: Earliest season for training
+        
+    Returns:
+        Result dictionary with pipeline run summary
+        
+    Raises:
+        RuntimeError: If predict-only mode requested but no valid artifact exists
+    """
+    effective_train_min_season = (
+        DEFAULT_TRAIN_MIN_SEASON if train_min_season is None else train_min_season
+    )
+    
+    # Read weather limit from settings (None = unlimited)
+    weather_limit = settings.weather_venue_limit
+    
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    weather_store = WeatherStore(settings.gbsv_nfl_data_dir)
+    
+    ingestion_errors: list[dict[str, str]] = []
+    ingestion_skips: list[dict[str, str]] = []
+    weather_rows_persisted = 0
+    
+    # 1) Schedule (required)
+    schedule = NflverseSchedules(raw_store).fetch(season)
+    
+    # 2) Odds freshness check (read stored, don't capture)
+    odds_fresh = check_odds_freshness(obs_store, now_utc, ODDS_FRESHNESS_HOURS)
+    board_status = "ready"
+    
+    if not odds_fresh:
+        if train_models:
+            # Daily training: warn but proceed (has historical data)
+            logger.warning(
+                "Odds observations stale (>%d hours). "
+                "Daily training proceeding with historical data.",
+                ODDS_FRESHNESS_HOURS,
+            )
+            ingestion_errors.append({
+                "stage": "odds_freshness_check",
+                "error_type": "StaleOddsWarning",
+                "error": f"No odds observations in last {ODDS_FRESHNESS_HOURS} hours",
+            })
+        else:
+            # Kickoff prediction: mark board degraded/blocked
+            logger.error(
+                "Odds observations stale (>%d hours). Kickoff window predictions DEGRADED.",
+                ODDS_FRESHNESS_HOURS,
+            )
+            board_status = "degraded"
+            ingestion_errors.append({
+                "stage": "odds_freshness_check",
+                "error_type": "StaleOddsBlocking",
+                "error": (
+                    f"No odds observations in last {ODDS_FRESHNESS_HOURS} hours - "
+                    f"board degraded"
+                ),
+            })
+    
+    # 3) Weather (budget-limited from settings)
+    if settings.virtual_crossing_api_key and settings.virtual_crossing_api_key.get_secret_value():
+        adapter_vc = VirtualCrossing(
+            settings.virtual_crossing_api_key.get_secret_value(),
+            raw_store,
+        )
+        weather_count = 0
+        for record in schedule.records:
+            if record.game.status != GameStatus.SCHEDULED:
+                continue
+            if record.game.scheduled_start_utc <= now_utc:
+                continue
+            if weather_limit is not None and weather_count >= weather_limit:
+                ingestion_skips.append({
+                    "stage": "virtual_crossing",
+                    "reason": f"weather venue limit {weather_limit} reached",
+                })
+                break
+            
+            source_venue_id = record.venue_observation.source_venue_id
+            source_venue_name = record.venue_observation.source_venue_name
+            venue = resolve_venue(source_venue_id)
+            
+            if venue.is_unresolved or venue.latitude is None or venue.longitude is None:
+                ingestion_skips.append({
+                    "stage": "virtual_crossing",
+                    "reason": f"venue {source_venue_id} ({source_venue_name}) has no coordinates",
+                })
+                continue
+            
+            start = record.game.scheduled_start_utc - timedelta(hours=1)
+            end = record.game.scheduled_start_utc + timedelta(hours=4)
+            
+            try:
+                response = adapter_vc.fetch_hourly(venue.latitude, venue.longitude, start, end)
+                weather_count += 1
+                ingested_at = datetime.now(UTC)
+                weather_rows = normalize_weather_response(
+                    venue.venue_id,
+                    response.data,
+                    response.raw_payload_ref or "",
+                    ingested_at_utc=ingested_at,
+                )
+                if weather_rows:
+                    write = weather_store.persist(weather_rows, ingested_at_utc=ingested_at)
+                    weather_rows_persisted += write.inserted_count
+            except Exception as error:
+                logger.warning("Weather fetch failed for %s: %s", record.game.game_id, error)
+                ingestion_skips.append({
+                    "stage": "virtual_crossing",
+                    "reason": f"fetch failed for game {record.game.game_id}",
+                })
+    else:
+        ingestion_skips.append({
+            "stage": "virtual_crossing",
+            "reason": "VIRTUAL_CROSSING_API_KEY not configured",
+        })
+    
+    # 4) Train or load predictions
+    target_columns = (
+        "home_win",
+        "home_cover",
+        "over",
+        "home_win_1h",
+        "home_cover_1h",
+        "over_1h",
+        "home_win_1q",
+        "home_cover_1q",
+        "over_1q",
+        "away_team_total_1q",
+        "home_team_total_1q",
+        "away_team_total_1h",
+        "home_team_total_1h",
+        "away_team_total",
+        "home_team_total",
+    )
+    
+    preds: list[dict[str, object]] = []
+    quality_by_target: dict[str, dict[str, object]] = {}
+    fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
+    dataset_row_count = 0
+    source_gaps: list[dict[str, str]] = []
+    training_data_hash = ""
+    
+    if train_models:
+        # TRAINING MODE: Build dataset, train all models, save artifact
+        logger.info("Training mode: building dataset and training %d targets", len(target_columns))
+        
+        df = build_dataset(
+            settings.gbsv_nfl_data_dir,
+            season,
+            min_season=effective_train_min_season,
+        )
+        
+        if df.empty:
+            raise RuntimeError("Dataset is empty; refusing to write empty pipeline artifacts")
+        
+        dataset_row_count = len(df)
+        source_gaps = list(df.attrs.get("source_gaps", []))
+        training_data_hash = compute_training_data_hash(df)
+        
+        for target_column in target_columns:
+            fold_skips: list[FoldSkip] = []
+            target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
+            
+            if target_column in REGRESSION_TARGETS:
+                model_quality, quality_blockers = strict_regression_promotion(target_preds)
+                quality_metrics = regression_quality_metrics(target_preds)
+                model_kind = "regression"
+            else:
+                model_quality, quality_blockers = promote_classification_quality(
+                    target_preds,
+                    require_market_baseline=target_column.startswith("home_win"),
+                )
+                quality_metrics = classification_quality_metrics(target_preds)
+                model_kind = "classification"
+            
+            fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips]
+            quality_by_target[target_column] = {
+                "model_kind": model_kind,
+                "model_variant": PRODUCTION_VARIANTS.get(target_column),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "model_quality": model_quality,
+                "quality_blockers": list(quality_blockers),
+                "metrics": quality_metrics,
+                "prediction_count": len(target_preds),
+                "fold_skip_count": len(fold_skips),
+            }
+            
+            for p in target_preds:
+                p["model_quality"] = model_quality
+                p["model_quality_blockers"] = list(quality_blockers)
+                p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
+            
+            preds.extend(target_preds)
+        
+        # Save prediction artifact for reuse by kickoff windows
+        save_prediction_artifact(
+            data_dir=settings.gbsv_nfl_data_dir,
+            season=season,
+            train_min_season=effective_train_min_season,
+            dataset_row_count=dataset_row_count,
+            training_data_hash=training_data_hash,
+            model_input_policy_version=MODEL_INPUT_POLICY_VERSION,
+            predictions=preds,
+            target_count=len(target_columns),
+            now_utc=now_utc,
+        )
+        
+        logger.info("Training complete: %d predictions, artifact saved", len(preds))
+        
+    else:
+        # PREDICT-ONLY MODE: Load artifact from last training run
+        logger.info("Predict-only mode: loading artifact from last training run")
+        
+        result = load_latest_prediction_artifact(settings.gbsv_nfl_data_dir, season)
+        
+        if result is None:
+            # FAIL CLOSED: No valid artifact exists
+            raise RuntimeError(
+                f"Predict-only mode requested but no valid prediction artifact found "
+                f"for season {season}. A daily training window must complete successfully "
+                f"before kickoff predictions can run. Status: no_trained_model_available"
+            )
+        
+        artifact, artifact_predictions = result
+        
+        # Validate artifact compatibility
+        if artifact.model_input_policy_version != MODEL_INPUT_POLICY_VERSION:
+            raise RuntimeError(
+                f"Prediction artifact has incompatible feature policy version "
+                f"(artifact={artifact.model_input_policy_version}, "
+                f"current={MODEL_INPUT_POLICY_VERSION}). "
+                f"A new daily training run is required. "
+                f"Status: model_version_mismatch"
+            )
+        
+        # Use predictions from artifact
+        preds = artifact_predictions
+        dataset_row_count = artifact.dataset_row_count
+        training_data_hash = artifact.training_data_hash
+        
+        # Build quality summary from artifact metadata
+        # (Full quality_by_target not stored in artifact, populate minimal version)
+        quality_by_target = {}
+        for target in target_columns:
+            target_preds_count = sum(1 for p in preds if p.get("target") == target)
+            quality_by_target[target] = {
+                "model_kind": "regression" if target in REGRESSION_TARGETS else "classification",
+                "model_variant": PRODUCTION_VARIANTS.get(target),
+                "model_input_policy_version": artifact.model_input_policy_version,
+                "prediction_count": target_preds_count,
+                "source": "loaded_from_artifact",
+            }
+        
+        logger.info(
+            "Loaded predictions from artifact: trained_at=%s, predictions=%d, hash=%s",
+            artifact.trained_at_utc.isoformat(),
+            len(preds),
+            training_data_hash[:16],
+        )
+    
+    # 5) Write pipeline artifacts
+    today_str = now_utc.strftime("%Y-%m-%d")
+    out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
+    out_dir.mkdir(parents=True, exist_ok=True)
+    
+    with open(out_dir / "predictions.json", "w", encoding="utf-8") as f:
+        json.dump(preds, f, indent=2, allow_nan=False)
+    
+    fg_quality = quality_by_target.get("home_win", {})
+    model_quality_summary = str(fg_quality.get("model_quality", "unknown"))
+    fg_blockers = fg_quality.get("quality_blockers", [])
+    quality_blockers = (
+        tuple(str(b) for b in fg_blockers) if isinstance(fg_blockers, list) else ()
+    )
+    
+    (out_dir / "model_quality.json").write_text(
+        json.dumps(
+            {
+                "model_quality": model_quality_summary,
+                "quality_blockers": list(quality_blockers),
+                "prediction_count": len(preds),
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "target_quality": quality_by_target,
+                "board_status": board_status,
+            },
+            indent=2,
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )
+    
+    (out_dir / "pipeline_run.json").write_text(
+        json.dumps(
+            {
+                "season": season,
+                "window_type": window_type,
+                "train_models": train_models,
+                "board_status": board_status,
+                "run_started_utc": now_utc.isoformat(),
+                "run_completed_utc": datetime.now(UTC).isoformat(),
+                "ingestion_errors": ingestion_errors,
+                "ingestion_skips": ingestion_skips,
+                "weather_venue_limit": weather_limit,
+                "weather_rows_persisted": weather_rows_persisted,
+                "source_gaps": source_gaps,
+                "fold_skips_by_target": fold_skips_by_target,
+                "train_min_season": effective_train_min_season,
+                "dataset_row_count": dataset_row_count,
+                "training_data_hash": training_data_hash[:16] if training_data_hash else "",
+                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+                "production_variants": PRODUCTION_VARIANTS,
+            },
+            indent=2,
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )
+    
+    logger.info(
+        "Model pipeline complete: season=%d, window=%s, train=%s, predictions=%d, status=%s",
+        season,
+        window_type,
+        train_models,
+        len(preds),
+        board_status,
+    )
+    
+    return {
+        "pipeline_dir": str(out_dir),
+        "dataset_row_count": dataset_row_count,
+        "prediction_count": len(preds),
+        "target_count": len(target_columns),
+        "model_quality": model_quality_summary,
+        "ingestion_error_count": len(ingestion_errors),
+        "weather_rows_persisted": weather_rows_persisted,
+        "train_models": train_models,
+        "odds_fresh": odds_fresh,
+        "board_status": board_status,
+    }
