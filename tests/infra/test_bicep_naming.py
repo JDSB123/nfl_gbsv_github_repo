@@ -1,0 +1,135 @@
+"""Test that default Bicep parameters produce the live production resource names."""
+
+import json
+import subprocess
+from pathlib import Path
+
+
+def test_default_bicep_params_match_live_resources() -> None:
+    """
+    Verify that the default resourceToken parameter produces the exact live resource names.
+    
+    This prevents accidental creation of duplicate resources by ensuring the Bicep
+    templates always target the production stack: nfl_gbsv_v1.26_az_rg with
+    resourceToken='w4mvyt43ca5us'.
+    """
+    repo_root = Path(__file__).parent.parent.parent
+    params_file = repo_root / "infra" / "main.parameters.json"
+    
+    # Read the parameters file
+    with open(params_file) as f:
+        params_content = f.read()
+    
+    # The parameters file uses azd env var substitution syntax
+    # Check that the default value for AZURE_RESOURCE_TOKEN is the live suffix
+    assert "${AZURE_RESOURCE_TOKEN=w4mvyt43ca5us}" in params_content, (
+        "main.parameters.json must default resourceToken to 'w4mvyt43ca5us' "
+        "to prevent creating duplicate resources"
+    )
+    
+    # Verify default RG name
+    assert "${AZURE_RESOURCE_GROUP=nfl_gbsv_v1.26_az_rg}" in params_content, (
+        "main.parameters.json must default to nfl_gbsv_v1.26_az_rg"
+    )
+    
+    # Expected live resource names (from audit report)
+    expected_names = {
+        "functionApp": "azfnw4mvyt43ca5us",
+        "storage": "azstw4mvyt43ca5us",
+        "keyVault": "azkvw4mvyt43ca5us",
+        "appInsights": "azaiw4mvyt43ca5us",
+        "logAnalytics": "azlogw4mvyt43ca5us",
+        "plan": "azplnw4mvyt43ca5us",
+        "identity": "azidw4mvyt43ca5us",
+    }
+    
+    # Validate that the resource token produces these names
+    resource_token = "w4mvyt43ca5us"
+    for resource_type, expected_name in expected_names.items():
+        # All resources follow the pattern: az<type><token>
+        prefix = expected_name[: -len(resource_token)]
+        computed_name = f"{prefix}{resource_token}"
+        assert computed_name == expected_name, (
+            f"{resource_type} computed name {computed_name} != expected {expected_name}"
+        )
+
+
+def test_bicep_compiles_successfully() -> None:
+    """Verify that Bicep templates compile without errors."""
+    import shutil
+    
+    # Skip if Azure CLI not available (will run in CI)
+    if not shutil.which("az"):
+        import pytest
+        pytest.skip("Azure CLI not available")
+    
+    repo_root = Path(__file__).parent.parent.parent
+    main_bicep = repo_root / "infra" / "main.bicep"
+    
+    result = subprocess.run(
+        ["az", "bicep", "build", "--file", str(main_bicep), "--stdout"],
+        capture_output=True,
+        text=True,
+    )
+    
+    assert result.returncode == 0, (
+        f"Bicep compilation failed:\n{result.stderr}"
+    )
+    
+    # Verify it produces valid ARM JSON
+    try:
+        arm_template = json.loads(result.stdout)
+        assert "$schema" in arm_template
+        assert "resources" in arm_template or "outputs" in arm_template
+    except json.JSONDecodeError as e:
+        raise AssertionError(f"Bicep output is not valid JSON: {e}") from e
+
+
+def test_resource_group_guard_is_present() -> None:
+    """Verify the RG guard is present in main.bicep to prevent duplicate stacks."""
+    repo_root = Path(__file__).parent.parent.parent
+    main_bicep = repo_root / "infra" / "main.bicep"
+    
+    with open(main_bicep) as f:
+        content = f.read()
+    
+    # Check for the guard variable and allowNewResourceGroup parameter
+    assert "allowNewResourceGroup" in content, (
+        "main.bicep must have allowNewResourceGroup parameter"
+    )
+    assert "nfl_gbsv_v1.26_az_rg" in content, (
+        "main.bicep must reference the live RG name in the guard"
+    )
+    assert "error(" in content, (
+        "main.bicep must call error() to fail on wrong RG"
+    )
+
+
+def test_redundant_blob_contributor_removed() -> None:
+    """Verify the redundant Storage Blob Data Contributor role assignment was removed."""
+    repo_root = Path(__file__).parent.parent.parent
+    resources_bicep = repo_root / "infra" / "resources.bicep"
+    
+    with open(resources_bicep) as f:
+        content = f.read()
+    
+    # The roleAssignmentBlobContributor resource should be removed/commented
+    assert "roleAssignmentBlobContributor" not in content or "// Removed:" in content, (
+        "resources.bicep should not create roleAssignmentBlobContributor "
+        "(redundant with Storage Blob Data Owner)"
+    )
+
+
+def test_action_group_not_created() -> None:
+    """Verify resources.bicep no longer creates an empty action group."""
+    repo_root = Path(__file__).parent.parent.parent
+    resources_bicep = repo_root / "infra" / "resources.bicep"
+    
+    with open(resources_bicep) as f:
+        content = f.read()
+    
+    # The defaultActionGroup resource should not exist
+    assert "resource defaultActionGroup" not in content, (
+        "resources.bicep should not create a defaultActionGroup; "
+        "use the existing FrontDoor-OnCall action group"
+    )

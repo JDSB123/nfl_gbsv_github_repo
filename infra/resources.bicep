@@ -8,12 +8,11 @@ param location string = resourceGroup().location
 @description('Governance and workload tags inherited from the resource group deployment.')
 param tags object
 
-@description('Optional action group resource ID for alert notifications. If empty, alerts are created but not connected.')
-param alertActionGroupId string = ''
+@description('Pinned resource token to prevent creating duplicate resources.')
+param resourceToken string
 
-var resourceToken = toLower(
-  uniqueString(subscription().id, resourceGroup().id, location, environmentName)
-)
+@description('Existing action group resource ID for alert notifications.')
+param alertActionGroupId string
 var functionAppName = 'azfn${resourceToken}'
 var deploymentContainerName = 'app-package-${resourceToken}'
 var storageBlobDataOwnerRoleId = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
@@ -134,18 +133,8 @@ resource roleAssignmentBlobOwner 'Microsoft.Authorization/roleAssignments@2022-0
   }
 }
 
-resource roleAssignmentBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(storage.id, identity.id, storageBlobDataContributorRoleId)
-  scope: storage
-  properties: {
-    roleDefinitionId: subscriptionResourceId(
-      'Microsoft.Authorization/roleDefinitions',
-      storageBlobDataContributorRoleId
-    )
-    principalId: identity.properties.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
+// Removed: roleAssignmentBlobContributor is redundant with roleAssignmentBlobOwner
+// Storage Blob Data Owner already includes all Contributor permissions
 
 resource roleAssignmentQueueContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(storage.id, identity.id, storageQueueDataContributorRoleId)
@@ -279,7 +268,6 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
   }
   dependsOn: [
     roleAssignmentBlobOwner
-    roleAssignmentBlobContributor
     roleAssignmentQueueContributor
     roleAssignmentTableContributor
     roleAssignmentMonitoring
@@ -307,27 +295,13 @@ resource functionDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-p
   }
 }
 
-// Create a default action group if none provided
-resource defaultActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(alertActionGroupId)) {
-  name: 'azag${resourceToken}'
-  location: 'global'
-  tags: tags
-  properties: {
-    groupShortName: 'nflgbsv'
-    enabled: true
-    emailReceivers: []
-    smsReceivers: []
-    webhookReceivers: []
-  }
-}
-
-// Deploy alert rules
+// Deploy alert rules using the existing shared action group
 module alerts 'alerts.bicep' = {
   name: 'nfl-gbsv-alerts-${resourceToken}'
   params: {
     applicationInsightsId: applicationInsights.id
     functionAppId: functionApp.id
-    actionGroupId: empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
+    actionGroupId: alertActionGroupId
     location: location
     tags: tags
   }
@@ -338,4 +312,4 @@ output keyVaultName string = keyVault.name
 output applicationInsightsName string = applicationInsights.name
 output managedIdentityName string = identity.name
 output storageAccountName string = storage.name
-output actionGroupId string = empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
+output actionGroupId string = alertActionGroupId

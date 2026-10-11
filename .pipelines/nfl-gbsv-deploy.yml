@@ -18,12 +18,11 @@ parameters:
     default: dev
     values:
       - dev
-      - prod
   
   - name: skipProvision
     displayName: Skip Infrastructure Provisioning
     type: boolean
-    default: false
+    default: true
 
   - name: skipDeploy
     displayName: Skip Function App Deployment
@@ -44,33 +43,18 @@ variables:
     value: "gbsv-dashboard-wif"
   
   # Environment-specific variables
-  - ${{ if eq(parameters.environment, 'dev') }}:
-    - name: azdEnvironmentName
-      value: "nfl-gbsv-v126-dev"
-    - name: azureLocation
-      value: "centralus"
-    - name: azureResourceGroup
-      value: "nfl_gbsv_v1.26_az_rg"
-    - name: azureFunctionName
-      value: "azfnw4mvyt43ca5us"
-    - name: bicepParameterFile
-      value: "infra/main.parameters.json"
-    - name: azdEnvironmentApproval
-      value: "nfl-gbsv-dev"
-  
-  - ${{ if eq(parameters.environment, 'prod') }}:
-    - name: azdEnvironmentName
-      value: "nfl-gbsv-v126-prod"
-    - name: azureLocation
-      value: "centralus"
-    - name: azureResourceGroup
-      value: "nfl_gbsv_v1.26_prod_rg"
-    - name: azureFunctionName
-      value: "" # Must be discovered after provision
-    - name: bicepParameterFile
-      value: "infra/main.parameters.prod.json"
-    - name: azdEnvironmentApproval
-      value: "nfl-gbsv-prod"
+  - name: azdEnvironmentName
+    value: "nfl-gbsv-v126-dev"
+  - name: azureLocation
+    value: "centralus"
+  - name: azureResourceGroup
+    value: "nfl_gbsv_v1.26_az_rg"
+  - name: azureFunctionName
+    value: "azfnw4mvyt43ca5us"
+  - name: bicepParameterFile
+    value: "infra/main.parameters.json"
+  - name: azdEnvironmentApproval
+    value: "nfl-gbsv-dev"
 
 stages:
   - stage: build
@@ -284,8 +268,6 @@ stages:
                         echo "Deployed commit: ${deployed_commit:-none}"
                         echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]false"
                       fi
-              
-              steps:
                 - checkout: self
                   clean: true
                   fetchDepth: 1
@@ -328,7 +310,7 @@ stages:
                       
                       scripts/ado/deploy_nonprod.sh
                       
-                      # Tag deployment with commit SHA and record last-known-good
+                      # Tag deployment with commit SHA (but NOT last-known-good until after smoke tests)
                       if [ -n "$(azureFunctionName)" ]; then
                         az functionapp config appsettings set \
                           -g "$(azureResourceGroup)" \
@@ -336,7 +318,6 @@ stages:
                           --settings DEPLOYMENT_COMMIT_SHA="$commit_sha" \
                           DEPLOYMENT_BUILD_ID="$(Build.BuildId)" \
                           DEPLOYMENT_TIME_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                          LAST_KNOWN_GOOD_BUILD_ID="$(Build.BuildId)" \
                           >/dev/null 2>&1 || echo "Warning: failed to tag deployment"
                       fi
                       
@@ -395,6 +376,31 @@ stages:
               echo "Dashboard API: verified"
             displayName: Report smoke test results
 
+          - task: AzureCLI@2
+            displayName: Record last-known-good build after smoke tests
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                rg="$(azureResourceGroup)"
+                
+                if [ -z "$function_app" ]; then
+                  echo "Function app name not set; skipping last-known-good recording"
+                  exit 0
+                fi
+                
+                echo "Recording Build $(Build.BuildId) as last-known-good after successful smoke tests"
+                az functionapp config appsettings set \
+                  -g "$rg" \
+                  -n "$function_app" \
+                  --settings LAST_KNOWN_GOOD_BUILD_ID="$(Build.BuildId)" \
+                  >/dev/null 2>&1 || echo "Warning: failed to record last-known-good"
+
   - stage: data_freshness_check
     displayName: Data Freshness Verification
     dependsOn: smoke_tests
@@ -412,12 +418,12 @@ stages:
 
           - task: AzureCLI@2
             displayName: Check data freshness
+            continueOnError: true
             inputs:
               azureSubscription: $(azureServiceConnection)
               scriptType: bash
               scriptLocation: inlineScript
               addSpnToEnvironment: true
-              continueOnError: true # Warn on stale data but don't block
               inlineScript: |
                 set -euo pipefail
                 
