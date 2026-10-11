@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+# type: ignore
 Test: Does training on 2018+ reduce totals over-bias vs 2015+?
 """
 

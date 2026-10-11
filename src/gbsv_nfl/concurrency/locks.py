@@ -35,7 +35,7 @@ class DistributedLock:
 
     def __init__(
         self,
-        blob_client: BlobClient,
+        blob_client: "BlobClient",
         lock_scope: str,
         duration_seconds: int = 60,
         create_if_missing: bool = True,
@@ -52,7 +52,7 @@ class DistributedLock:
         self.lock_scope = lock_scope
         self.duration = max(15, min(60, duration_seconds))
         self.create_if_missing = create_if_missing
-        self.lease_client: BlobLeaseClient | None = None
+        self.lease_client: "BlobLeaseClient | None" = None
         self._acquired = False
 
     def _ensure_blob_exists(self) -> None:
@@ -173,7 +173,7 @@ class DistributedLock:
 
 @contextmanager
 def distributed_lock(
-    blob_client: BlobClient,
+    blob_client: "BlobClient",
     lock_scope: str,
     duration_seconds: int = 60,
     wait: bool = False,

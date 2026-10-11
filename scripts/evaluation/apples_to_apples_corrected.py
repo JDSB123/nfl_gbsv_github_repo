@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+# type: ignore
 Apples-to-apples evaluation: 2015+ vs 2022+ training on IDENTICAL test games.
 
 Fixes:

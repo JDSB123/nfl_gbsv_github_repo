@@ -100,7 +100,7 @@ class IdempotencyRecord:
 class IdempotencyTracker:
     """Track and enforce idempotent operations using Azure Blob Storage."""
 
-    def __init__(self, container_client: ContainerClient | None, data_dir: Path | None = None):
+    def __init__(self, container_client: "ContainerClient | None", data_dir: Path | None = None):
         """Initialize idempotency tracker.
         
         Args:

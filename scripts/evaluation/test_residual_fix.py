@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+# type: ignore
 Test: Does residual-based prediction fix totals over-bias?
 
 Compares bias before (absolute prediction) vs after (residual prediction) fix.
