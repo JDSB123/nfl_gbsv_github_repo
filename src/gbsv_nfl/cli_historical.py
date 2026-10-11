@@ -163,6 +163,15 @@ def build_kickoff_anchored_snapshots(
         slots[kickoff].append(game)
 
     requests: list[SnapshotRequest] = []
+    seen_keys: set[str] = set()
+
+    def _add(request: SnapshotRequest) -> None:
+        # Dedupe identical snapshot timestamps (same markets/regions) across slots.
+        if request.idempotency_key in seen_keys:
+            return
+        seen_keys.add(request.idempotency_key)
+        requests.append(request)
+
     for kickoff, _slot_games in slots.items():
         # Sort specs: 'open' first (None), then by timedelta descending
         sorted_specs = sorted(
@@ -185,7 +194,7 @@ def build_kickoff_anchored_snapshots(
                     continue
                 snapshot_time = kickoff - delta
             
-            requests.append(
+            _add(
                 SnapshotRequest(
                     timestamp_utc=snapshot_time,
                     markets=FEATURED_MARKET_KEYS,
@@ -198,7 +207,7 @@ def build_kickoff_anchored_snapshots(
                 "open",
                 "T-10m",
             }:
-                requests.append(
+                _add(
                     SnapshotRequest(
                         timestamp_utc=snapshot_time,
                         markets=ADDITIONAL_MARKET_KEYS,
@@ -214,8 +223,14 @@ def build_backfill_plan(
     regions: str,
     raw_store: RawObjectStore,
     cadence: str = "default",
+    markets_scope: str = "all",
 ) -> BackfillPlan:
-    """Build backfill plan with sport-level + selective per-event requests."""
+    """Build backfill plan with sport-level + selective per-event requests.
+
+    ``markets_scope='main'`` limits the plan to sport-level h2h/spreads/totals;
+    ``'all'`` adds per-event period + team-total markets.
+    """
+    _validate_markets_scope(markets_scope)
     region_list = [r.strip() for r in regions.split(",") if r.strip()]
     region_count = len(region_list)
     cadence_specs = parse_cadence_spec(cadence)
@@ -229,7 +244,11 @@ def build_backfill_plan(
 
     # Separate sport-level (main markets) from per-event (period markets)
     sport_level = [r for r in requests if r.markets == FEATURED_MARKET_KEYS]
-    per_event = [r for r in requests if r.markets != FEATURED_MARKET_KEYS]
+    per_event = (
+        [r for r in requests if r.markets != FEATURED_MARKET_KEYS]
+        if markets_scope == "all"
+        else []
+    )
 
     # Sport-level cost: 10 * markets * regions per request
     sport_cost = len(sport_level) * 10 * len(FEATURED_MARKET_KEYS) * region_count
@@ -250,11 +269,22 @@ def build_backfill_plan(
     )
 
 
+MARKETS_SCOPES = ("main", "all")
+
+
+def _validate_markets_scope(markets_scope: str) -> None:
+    if markets_scope not in MARKETS_SCOPES:
+        raise typer.BadParameter("markets_scope must be 'main' or 'all'")
+
+
 def snapshot_exists(obs_store: ObservationStore, request: SnapshotRequest) -> bool:
-    """Check if snapshot already exists in observation store (idempotency)."""
-    # Query the observation store for any observations matching this request
-    # This is a simplified check; production would query by timestamp range + markets
-    return False  # Placeholder: implement actual existence check
+    """Whether this exact request (timestamp, markets, regions) already completed.
+
+    Backed by a completion ledger stored alongside the observations, so a resumed
+    run skips finished snapshots without re-spending credits, while other
+    snapshots on the same day (e.g. T-1h vs T-10m) are still fetched.
+    """
+    return obs_store.has_completed_snapshot(request.idempotency_key)
 
 
 @app.command("estimate")
@@ -264,18 +294,24 @@ def estimate_backfill_quota(
     ],
     regions: Annotated[str, typer.Option(help="Comma-separated regions")] = "us,eu",
     cadence: Annotated[str, typer.Option(help="Cadence preset or custom spec")] = "default",
+    markets_scope: Annotated[
+        str,
+        typer.Option(help="Markets scope: 'main' (h2h/spreads/totals) or 'all' (+periods)"),
+    ] = "all",
 ) -> None:
     """Estimate quota cost for historical backfill matching execute behavior."""
+    _validate_markets_scope(markets_scope)
     settings = get_settings()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
 
     season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
-    plan = build_backfill_plan(season_list, regions, raw_store, cadence)
+    plan = build_backfill_plan(season_list, regions, raw_store, cadence, markets_scope)
 
     result = {
         "seasons": list(season_list),
         "regions": regions,
         "cadence": cadence,
+        "markets_scope": markets_scope,
         "sport_level": {
             "requests": len(plan.sport_level_requests),
             "markets": list(FEATURED_MARKET_KEYS),
@@ -305,12 +341,17 @@ def execute_backfill(
     local_only: Annotated[
         bool, typer.Option(help="Write to local store only, skip blob upload")
     ] = False,
+    markets_scope: Annotated[
+        str,
+        typer.Option(help="Markets scope: 'main' (h2h/spreads/totals) or 'all' (+periods)"),
+    ] = "all",
 ) -> None:
     """Execute historical backfill with resumability and blob persistence.
 
     IMPORTANT: This command spends API quota. Use --yes and --max-credits carefully.
     Run 'estimate' first to preview costs.
     """
+    _validate_markets_scope(markets_scope)
     settings = get_settings()
     if not settings.the_odds_api_key:
         typer.echo("THE_ODDS_API_KEY is not configured", err=True)
@@ -320,7 +361,7 @@ def execute_backfill(
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
     season_list = tuple(int(s.strip()) for s in seasons.split(",") if s.strip())
 
-    plan = build_backfill_plan(season_list, regions, raw_store, cadence)
+    plan = build_backfill_plan(season_list, regions, raw_store, cadence, markets_scope)
 
     if not yes:
         prompt = (
@@ -348,6 +389,8 @@ def execute_backfill(
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
     credits_spent = 0
     processed = 0
+    skipped_existing = 0
+    stopped_reason: str | None = None
 
     # Load schedules
     schedules = {
@@ -357,23 +400,34 @@ def execute_backfill(
 
     # Process sport-level requests first
     for request in plan.sport_level_requests:
-        if credits_spent >= max_credits:
-            typer.echo(f"Reached max credits cap ({max_credits}), stopping.", err=True)
-            break
-
         if snapshot_exists(obs_store, request):
+            skipped_existing += 1
             typer.echo(f"Skipping existing snapshot: {request.timestamp_utc.isoformat()}")
             continue
+
+        estimated_cost = _estimated_sport_level_cost(request)
+        if credits_spent + estimated_cost > max_credits:
+            stopped_reason = "max_credits"
+            typer.echo(
+                f"Stopping: next request would exceed max_credits={max_credits} "
+                f"(spent={credits_spent}, next~{estimated_cost})",
+                err=True,
+            )
+            break
 
         try:
             response = adapter.fetch_historical_odds(
                 request.timestamp_utc, markets=request.markets, region=request.regions
             )
-            credits_spent += 10 * len(request.markets) * len(request.regions.split(","))
+            credits_spent += _extract_credits_used(response.quota) or estimated_cost
 
             # Persist observations
             events = unwrap_historical_payload(response.data)
-            if isinstance(events, list) and response.raw_payload_ref:
+            if (
+                response.status_code == 200
+                and isinstance(events, list)
+                and response.raw_payload_ref
+            ):
                 season_year = (
                     request.timestamp_utc.year
                     if request.timestamp_utc.month >= 8
@@ -387,27 +441,37 @@ def execute_backfill(
                     response.raw_payload_ref,
                     request.timestamp_utc,
                 )
+                obs_store.record_completed_snapshot(request.idempotency_key)
 
             processed += 1
             remaining = response.quota.get("x-requests-remaining")
             if remaining and int(remaining) < 100:
+                stopped_reason = "low_quota"
                 typer.echo(f"Low quota: {remaining} remaining, pausing.", err=True)
                 break
 
         except httpx.HTTPStatusError as error:
             typer.echo(f"HTTP error: {error.response.status_code}", err=True)
             if error.response.status_code in {401, 403, 429}:
+                stopped_reason = f"http_{error.response.status_code}"
                 break
 
-    # Process per-event period market requests
-    for request in plan.per_event_requests:
-        if credits_spent >= max_credits:
-            typer.echo(f"Reached max credits cap ({max_credits}), stopping.", err=True)
-            break
-
+    # Process per-event period market requests (empty when markets_scope == "main")
+    for request in plan.per_event_requests if stopped_reason is None else ():
         if snapshot_exists(obs_store, request):
+            skipped_existing += 1
             typer.echo(f"Skipping existing period snapshot: {request.timestamp_utc.isoformat()}")
             continue
+
+        estimated_cost = _estimated_per_event_cost(request)
+        if credits_spent + estimated_cost > max_credits:
+            stopped_reason = "max_credits"
+            typer.echo(
+                f"Stopping: next request would exceed max_credits={max_credits} "
+                f"(spent={credits_spent}, next~{estimated_cost})",
+                err=True,
+            )
+            break
 
         try:
             season_year = (
@@ -424,13 +488,15 @@ def execute_backfill(
                 markets=request.markets,
                 region=request.regions,
             )
-            # Rough estimate: 16 events * 10 per event
-            credits_spent += 16 * 10 * len(request.markets) * len(request.regions.split(","))
+            # Per-event fan-out cost is not reported in aggregate; use the plan estimate.
+            credits_spent += estimated_cost
+            obs_store.record_completed_snapshot(request.idempotency_key)
             processed += 1
 
         except httpx.HTTPStatusError as error:
             typer.echo(f"HTTP error: {error.response.status_code}", err=True)
             if error.response.status_code in {401, 403, 429}:
+                stopped_reason = f"http_{error.response.status_code}"
                 break
 
     # Upload to blob if not local_only
@@ -455,14 +521,31 @@ def execute_backfill(
     typer.echo(
         json.dumps(
             {
-                "completed": True,
+                "completed": stopped_reason is None,
+                "stopped_reason": stopped_reason,
+                "markets_scope": markets_scope,
                 "processed_snapshots": processed,
+                "skipped_existing_snapshots": skipped_existing,
                 "credits_spent": credits_spent,
                 "max_credits": max_credits,
             },
             indent=2,
         )
     )
+
+
+def _region_count(regions: str) -> int:
+    return len([r for r in regions.split(",") if r.strip()])
+
+
+def _estimated_sport_level_cost(request: SnapshotRequest) -> int:
+    """Sport-level historical cost: 10 credits per market per region."""
+    return 10 * len(request.markets) * _region_count(request.regions)
+
+
+def _estimated_per_event_cost(request: SnapshotRequest) -> int:
+    """Per-event historical cost estimate: ~16 events per snapshot."""
+    return 16 * 10 * len(request.markets) * _region_count(request.regions)
 
 
 def _persist_historical_events(
@@ -472,12 +555,17 @@ def _persist_historical_events(
     raw_payload_ref: str,
     as_of_utc: datetime,
 ) -> None:
-    """Helper to persist historical events to observation store."""
+    """Helper to persist historical events to observation store.
+
+    Quotes rejected by normalization (e.g. decimal price <= 1.0) are stored as
+    dropped quotes rather than observations.
+    """
     from gbsv_nfl.canonical.teams import resolve_team
-    from gbsv_nfl.domain.models import OddsObservation
+    from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
     from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
 
     observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -509,9 +597,25 @@ def _persist_historical_events(
             ingested_at_utc=datetime.now(UTC),
         )
         observations.extend(normalized.observations)
+        dropped.extend(normalized.dropped)
 
-    if observations:
-        obs_store.persist(observations)
+    if observations or dropped:
+        obs_store.persist_normalized(observations, dropped)
+
+
+def _extract_credits_used(quota: dict[str, str]) -> int:
+    """Credits charged for a single response.
+
+    ``x-requests-last`` is the cost of the last call; ``x-requests-used`` is the
+    cumulative account total since the quota reset, so it is only a fallback.
+    """
+    used = quota.get("x-requests-last") or quota.get("x-requests-used")
+    if used:
+        try:
+            return int(used)
+        except ValueError:
+            pass
+    return 0
 
 
 if __name__ == "__main__":

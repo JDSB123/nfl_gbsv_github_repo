@@ -219,6 +219,70 @@ def test_quota_and_default_snapshot_helpers() -> None:
 
 
 @respx.mock
+def test_historical_featured_snapshot_skips_invalid_decimal_prices(tmp_path: Path) -> None:
+    """Test that historical ingestion drops quotes with price <= 1.0 (like PointsBet 2020-09-04)."""
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2020-09-04T00:15:00Z",
+                "data": [
+                    {
+                        "id": "event-1",
+                        "home_team": "Seattle Seahawks",
+                        "away_team": "New England Patriots",
+                        "commence_time": "2026-09-10T00:20:00Z",
+                        "bookmakers": [
+                            {
+                                "key": "pointsbet",
+                                "last_update": "2020-09-04T00:15:00Z",
+                                "markets": [
+                                    {
+                                        "key": "h2h",
+                                        "last_update": "2020-09-04T00:15:00Z",
+                                        "outcomes": [
+                                            {"name": "Seattle Seahawks", "price": 1.0},
+                                            {"name": "New England Patriots", "price": 1.0},
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "key": "draftkings",
+                                "last_update": "2020-09-04T00:15:00Z",
+                                "markets": [
+                                    {
+                                        "key": "h2h",
+                                        "last_update": "2020-09-04T00:15:00Z",
+                                        "outcomes": [
+                                            {"name": "Seattle Seahawks", "price": 1.8},
+                                            {"name": "New England Patriots", "price": 2.1},
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+    adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
+    result = ingest_historical_featured_snapshot(
+        adapter,
+        (_schedule_record(),),
+        ObservationStore(tmp_path),
+        datetime(2020, 9, 4, 0, 15, tzinfo=UTC),
+        region="us",
+    )
+    assert result.event_count == 1
+    assert result.matched_count == 1
+    assert result.observed_count == 2
+    assert result.write_result.inserted_count == 2
+    assert result.dropped_quote_count == 2
+
+
+@respx.mock
 def test_historical_probe_unknown_status(tmp_path: Path) -> None:
     respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/events").mock(
         return_value=httpx.Response(500, text="upstream")
@@ -227,3 +291,72 @@ def test_historical_probe_unknown_status(tmp_path: Path) -> None:
     result = adapter.probe_historical_entitlement(datetime(2025, 12, 7, 17, tzinfo=UTC))
     assert result["entitlement"] == "UNKNOWN"
     assert result["status_code"] == 500
+
+
+@respx.mock
+def test_snapshot_exists_prevents_duplicate_http_calls(tmp_path: Path) -> None:
+    """Test that snapshot_exists prevents redundant API calls on resume."""
+    snapshot_time = datetime(2025, 12, 7, 17, 0, tzinfo=UTC)
+    
+    respx.get(f"{BASE_URL}/historical/sports/{NFL_SPORT_KEY}/odds").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "timestamp": "2025-12-07T17:00:00Z",
+                "data": [
+                    {
+                        "id": "event-1",
+                        "home_team": "Seattle Seahawks",
+                        "away_team": "New England Patriots",
+                        "commence_time": "2026-09-10T00:20:00Z",
+                        "bookmakers": [
+                            {
+                                "key": "draftkings",
+                                "last_update": "2025-12-07T16:55:00Z",
+                                "markets": [
+                                    {
+                                        "key": "h2h",
+                                        "last_update": "2025-12-07T16:55:00Z",
+                                        "outcomes": [
+                                            {"name": "Seattle Seahawks", "price": 1.8},
+                                            {"name": "New England Patriots", "price": 2.1},
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+    
+    adapter = TheOddsApi("test-only-key", RawObjectStore(tmp_path))
+    obs_store = ObservationStore(tmp_path)
+    
+    assert not obs_store.snapshot_exists(snapshot_time)
+    
+    result1 = ingest_historical_featured_snapshot(
+        adapter,
+        (_schedule_record(),),
+        obs_store,
+        snapshot_time,
+        region="us",
+    )
+    assert result1.write_result.inserted_count == 2
+    
+    assert obs_store.snapshot_exists(snapshot_time)
+    
+    assert len(respx.calls) == 1
+
+
+def test_credit_accounting_helpers() -> None:
+    """Test credit extraction from quota headers."""
+    from gbsv_nfl.cli_historical import _extract_credits_used
+    
+    assert _extract_credits_used({"x-requests-used": "10"}) == 10
+    assert _extract_credits_used({"x-requests-last": "5"}) == 5
+    # x-requests-last is the per-call cost; x-requests-used is cumulative.
+    assert _extract_credits_used({"x-requests-used": "10", "x-requests-last": "5"}) == 5
+    assert _extract_credits_used({}) == 0
+    assert _extract_credits_used({"x-requests-used": "invalid"}) == 0

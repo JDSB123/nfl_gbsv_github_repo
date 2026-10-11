@@ -175,6 +175,78 @@ class ObservationStore:
             connection.close()
         return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)
 
+    def snapshot_exists(
+        self,
+        snapshot_timestamp_utc: datetime,
+        *,
+        provider: str = "the_odds_api",
+        event_id: str | None = None,
+    ) -> bool:
+        """Check if observations exist for a given snapshot timestamp.
+        
+        For sport-level queries (event_id=None), checks if any observations exist
+        with the exact provider timestamp.
+        
+        For per-event queries, checks if observations exist for that specific event
+        at the given timestamp.
+        """
+        if snapshot_timestamp_utc.tzinfo is None:
+            raise ValueError("snapshot_timestamp_utc must be timezone-aware")
+        
+        snapshot_utc = snapshot_timestamp_utc.astimezone(UTC)
+        snapshot_date = snapshot_utc.date().isoformat()
+        
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            if event_id is None:
+                cursor = connection.execute(
+                    "SELECT 1 FROM odds_observations WHERE provider_timestamp_date = ? LIMIT 1",
+                    (snapshot_date,),
+                )
+            else:
+                cursor = connection.execute(
+                    "SELECT 1 FROM odds_observations WHERE provider_timestamp_date = ? "
+                    "AND json_extract(observation_json, '$.provider_event_id') = ? LIMIT 1",
+                    (snapshot_date, event_id),
+                )
+            return cursor.fetchone() is not None
+        finally:
+            connection.close()
+
+    def has_completed_snapshot(self, snapshot_key: str) -> bool:
+        """Whether a historical snapshot request key was recorded as completed."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            cursor = connection.execute(
+                "SELECT 1 FROM historical_snapshot_ledger WHERE snapshot_key = ? LIMIT 1",
+                (snapshot_key,),
+            )
+            return cursor.fetchone() is not None
+        finally:
+            connection.close()
+
+    def record_completed_snapshot(
+        self, snapshot_key: str, *, completed_at_utc: datetime | None = None
+    ) -> None:
+        """Idempotently record a historical snapshot request key as completed."""
+        completed = (completed_at_utc or datetime.now(UTC)).astimezone(UTC)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            self._initialize(connection)
+            connection.execute(
+                "INSERT OR IGNORE INTO historical_snapshot_ledger "
+                "(snapshot_key, completed_at_utc) VALUES (?, ?)",
+                (snapshot_key, completed.isoformat()),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
     @staticmethod
     def _initialize(connection: sqlite3.Connection) -> None:
         connection.execute(
@@ -197,4 +269,9 @@ class ObservationStore:
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS dropped_quotes_by_game ON dropped_quotes(game_id)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS historical_snapshot_ledger ("
+            "snapshot_key TEXT PRIMARY KEY, "
+            "completed_at_utc TEXT NOT NULL)"
         )

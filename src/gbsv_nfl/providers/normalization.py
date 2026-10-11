@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import math
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,6 +19,7 @@ from gbsv_nfl.pricing.odds import decimal_to_american, implied_probability
 logger = logging.getLogger(__name__)
 
 DROP_REASON_UNRESOLVED_TEAM_TOTAL = "UNRESOLVED_TEAM_TOTAL_DESCRIPTION"
+DROP_REASON_INVALID_DECIMAL_PRICE = "INVALID_DECIMAL_PRICE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,11 @@ _utc_adapter = TypeAdapter(UtcDatetime)
 
 def _observation_id(parts: tuple[str, ...]) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+def _is_valid_decimal_price(price: float) -> bool:
+    """Check if a decimal price is valid for odds (> 1.0 and finite)."""
+    return math.isfinite(price) and price > 1.0
 
 
 def _team_total_market(description: str, home_team: str, away_team: str) -> Market | None:
@@ -82,6 +89,7 @@ def normalize_event_odds(
     away_team = str(payload["away_team"])
     observations: list[OddsObservation] = []
     dropped: list[DroppedQuote] = []
+    invalid_price_counts: dict[str, int] = {}
     for bookmaker in payload.get("bookmakers", []):
         book_key = str(bookmaker["key"])
         canonical_book = resolve_bookmaker(book_key)
@@ -144,6 +152,40 @@ def normalize_event_odds(
                         continue
                     canonical_market = mapped
                 decimal_price = float(outcome["price"])
+                if not _is_valid_decimal_price(decimal_price):
+                    invalid_price_counts[book_key] = invalid_price_counts.get(book_key, 0) + 1
+                    dropped_id = _observation_id(
+                        (
+                            "dropped",
+                            provider_event_id,
+                            book_key,
+                            market_key,
+                            description,
+                            str(outcome["name"]),
+                            str(outcome.get("point")),
+                            str(decimal_price),
+                            provider_timestamp.isoformat(),
+                        )
+                    )
+                    dropped.append(
+                        DroppedQuote(
+                            dropped_quote_id=dropped_id,
+                            game_id=game_id,
+                            provider="the_odds_api",
+                            provider_event_id=provider_event_id,
+                            bookmaker=canonical_book.key,
+                            provider_market_key=market_key,
+                            outcome_name=str(outcome["name"]),
+                            description=description,
+                            line=outcome.get("point"),
+                            decimal_price=decimal_price,
+                            provider_timestamp_utc=provider_timestamp,
+                            ingested_at_utc=ingested_at_utc,
+                            reason=DROP_REASON_INVALID_DECIMAL_PRICE,
+                            raw_payload_ref=raw_payload_ref,
+                        )
+                    )
+                    continue
                 group = description or "market"
                 flags = [] if groups[group] >= 2 else ["MALFORMED_ONE_SIDED_MARKET"]
                 if canonical_book.book_class.value == "unknown":
@@ -181,4 +223,9 @@ def normalize_event_odds(
                         source_quality_flags=tuple(flags),
                     )
                 )
+    if invalid_price_counts:
+        logger.warning(
+            "dropped quotes with invalid decimal prices by book: %s",
+            ", ".join(f"{book}={count}" for book, count in sorted(invalid_price_counts.items())),
+        )
     return NormalizedEventOdds(observations=tuple(observations), dropped=tuple(dropped))
