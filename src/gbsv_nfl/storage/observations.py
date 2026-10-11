@@ -1,5 +1,6 @@
 """Silver-layer storage for normalized odds observations."""
 
+import logging
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,3 +278,137 @@ class ObservationStore:
             "snapshot_key TEXT PRIMARY KEY, "
             "completed_at_utc TEXT NOT NULL)"
         )
+
+
+def persist_with_blob_lock(
+    data_dir: Path,
+    observations: Iterable[OddsObservation],
+    dropped: Iterable[DroppedQuote],
+) -> SilverWriteResult:
+    """Persist observations with store-level blob lock and conditional upload.
+    
+    Uses an infinite lease on the observation store blob to ensure exclusive access
+    during the entire operation (download, modify, upload). Lease is guaranteed to
+    be released in the finally block.
+    
+    Args:
+        data_dir: Data directory root
+        observations: Observations to persist
+        dropped: Dropped quotes to persist
+        
+    Returns:
+        Write result with inserted and duplicate counts
+        
+    Raises:
+        RuntimeError: If blob persistence is not configured
+        azure.core.exceptions.ResourceModifiedError: If concurrent write detected
+    """
+    import os
+
+    from azure.core.exceptions import ResourceModifiedError
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+
+    from gbsv_nfl.concurrency.locks import DistributedLock, LockAcquisitionError
+    
+    # Check blob configuration
+    account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+    container_name = os.environ.get("GBSV_NFL_BLOB_CONTAINER", "").strip()
+    client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+    
+    if not account or not container_name:
+        # Fall back to local-only write (for local dev/testing)
+        logger.warning("Blob persistence not configured; writing locally only")
+        return ObservationStore(data_dir).persist_normalized(observations, dropped)
+    
+    # Set up blob clients
+    credential = (
+        DefaultAzureCredential(managed_identity_client_id=client_id)
+        if client_id
+        else DefaultAzureCredential()
+    )
+    blob_service = BlobServiceClient(
+        account_url=f"https://{account}.blob.core.windows.net",
+        credential=credential,
+    )
+    
+    # Blob names
+    store_blob_name = "silver/odds_observations.sqlite3"
+    lock_blob_name = "locks/observation-store.lock"
+    
+    lock_blob = blob_service.get_blob_client(container_name, lock_blob_name)
+    store_blob = blob_service.get_blob_client(container_name, store_blob_name)
+    
+    # Acquire infinite lease on lock blob
+    lock = DistributedLock(lock_blob, "observation-store", duration_seconds=-1)
+    try:
+        lock.acquire(wait=False)
+    except LockAcquisitionError as error:
+        raise RuntimeError(
+            "Another process is modifying the observation store"
+        ) from error
+    
+    try:
+        # Download current store with ETag
+        from azure.core.exceptions import ResourceNotFoundError
+        
+        try:
+            download_stream = store_blob.download_blob()
+            current_data = bytes(download_stream.readall())
+            current_etag = download_stream.properties.etag
+            logger.info(
+                "Downloaded observation store: %d bytes, etag=%s",
+                len(current_data),
+                current_etag[:16] if current_etag else "none",
+            )
+        except ResourceNotFoundError:
+            current_data = None
+            current_etag = None
+            logger.info("Observation store does not exist; will create new")
+        
+        # Write to local temp file
+        local_path = data_dir / store_blob_name
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        if current_data:
+            local_path.write_bytes(current_data)
+        
+        # Persist observations locally
+        result = ObservationStore(data_dir).persist_normalized(observations, dropped)
+        
+        # Read back modified store
+        new_data = local_path.read_bytes()
+        
+        # Conditional upload with ETag check
+        try:
+            if current_etag is None:
+                # Require blob does not exist
+                store_blob.upload_blob(new_data, overwrite=False)
+                logger.info("Created observation store blob: %d bytes", len(new_data))
+            else:
+                # Require ETag match
+                from azure.core import MatchConditions
+                
+                store_blob.upload_blob(
+                    new_data,
+                    overwrite=True,
+                    etag=current_etag,
+                    match_condition=MatchConditions.IfNotModified,
+                )
+                logger.info(
+                    "Updated observation store blob: %d bytes, previous_etag=%s",
+                    len(new_data),
+                    current_etag[:16] if current_etag else "none",
+                )
+        except ResourceModifiedError as error:
+            logger.error(
+                "Observation store was modified concurrently; upload failed"
+            )
+            raise RuntimeError(
+                "Concurrent modification detected; another process wrote to the store"
+            ) from error
+        
+        return result
+        
+    finally:
+        lock.release()

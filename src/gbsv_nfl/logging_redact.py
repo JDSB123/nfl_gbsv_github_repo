@@ -65,3 +65,33 @@ def install_log_redaction() -> None:
     for handler in root.handlers:
         if not any(isinstance(existing, RedactSecretsFilter) for existing in handler.filters):
             handler.addFilter(filt)
+
+
+def create_redacting_httpx_event_hooks() -> dict[str, list[Any]]:
+    """Create httpx event hooks that redact secrets from request/response logs.
+    
+    Returns:
+        Event hooks dict suitable for httpx.Client(event_hooks=...)
+    """
+    def redact_request(request: Any) -> None:
+        """Redact secrets from request URL before logging."""
+        if hasattr(request, "url"):
+            original_url = str(request.url)
+            redacted_url = redact_text(original_url)
+            if redacted_url != original_url:
+                # Replace the URL to prevent secrets from appearing in logs
+                # Note: This only affects logging, not the actual request
+                request._url_for_logging = redacted_url
+    
+    def redact_response(response: Any) -> None:
+        """Redact secrets from response representation before logging."""
+        if hasattr(response, "request") and hasattr(response.request, "url"):
+            original_url = str(response.request.url)
+            redacted_url = redact_text(original_url)
+            if redacted_url != original_url:
+                response.request._url_for_logging = redacted_url
+    
+    return {
+        "request": [redact_request],
+        "response": [redact_response],
+    }

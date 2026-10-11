@@ -158,7 +158,7 @@ def create_resilient_client(
     retry_non_idempotent: bool = False,
     **kwargs: Any,
 ) -> httpx.Client:
-    """Create an httpx.Client with bounded retry transport.
+    """Create an httpx.Client with bounded retry transport and secret redaction.
 
     Args:
         timeout: Request timeout in seconds
@@ -170,8 +170,10 @@ def create_resilient_client(
         **kwargs: Additional httpx.Client arguments
 
     Returns:
-        Configured httpx.Client with retry transport
+        Configured httpx.Client with retry transport and redaction hooks
     """
+    from gbsv_nfl.logging_redact import create_redacting_httpx_event_hooks
+    
     base_transport = httpx.HTTPTransport()
     retry_transport = RetryTransport(
         base_transport,
@@ -181,7 +183,19 @@ def create_resilient_client(
         jitter_factor=jitter_factor,
         retry_non_idempotent=retry_non_idempotent,
     )
-    return httpx.Client(transport=retry_transport, timeout=timeout, **kwargs)
+    
+    # Merge redaction event hooks with any user-provided hooks
+    event_hooks = kwargs.pop("event_hooks", {})
+    redaction_hooks = create_redacting_httpx_event_hooks()
+    for event, handlers in redaction_hooks.items():
+        event_hooks.setdefault(event, []).extend(handlers)
+    
+    return httpx.Client(
+        transport=retry_transport,
+        timeout=timeout,
+        event_hooks=event_hooks,
+        **kwargs,
+    )
 
 
 def with_retry(

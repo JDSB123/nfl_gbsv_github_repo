@@ -1,5 +1,7 @@
 """Idempotency tracking for odds capture and pipeline runs."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import logging
@@ -89,7 +91,7 @@ class IdempotencyRecord:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "IdempotencyRecord":
+    def from_dict(cls, data: dict[str, Any]) -> IdempotencyRecord:
         """Load from dictionary."""
         key_data = data["key"]
         key = IdempotencyKey(

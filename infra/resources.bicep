@@ -72,6 +72,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
         enabled: true
         days: 7
       }
+      isVersioningEnabled: true
     }
     resource deploymentContainer 'containers' = {
       name: deploymentContainerName

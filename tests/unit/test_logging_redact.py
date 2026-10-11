@@ -64,3 +64,50 @@ def test_filter_redacts_custom_dimensions() -> None:
     assert _ODDS_MARKER not in dimensions["url"]
     assert "REDACTED" in dimensions["url"]
     assert dimensions["method"] == "GET"
+
+
+def test_httpx_event_hooks_redact_request_url() -> None:
+    """Test that httpx event hooks redact secrets from request URLs."""
+    from unittest.mock import Mock
+    
+    from gbsv_nfl.logging_redact import create_redacting_httpx_event_hooks
+    
+    hooks = create_redacting_httpx_event_hooks()
+    assert "request" in hooks
+    assert len(hooks["request"]) > 0
+    
+    # Create mock request with secret in URL
+    request = Mock()
+    request.url = "https://api.the-odds-api.com/v4/sports?" + "apiKey=" + _ODDS_MARKER
+    
+    # Run the hook
+    hooks["request"][0](request)
+    
+    # Verify URL was redacted
+    assert hasattr(request, "_url_for_logging")
+    assert _ODDS_MARKER not in str(request._url_for_logging)
+    assert "REDACTED" in str(request._url_for_logging)
+
+
+def test_httpx_event_hooks_redact_response_url() -> None:
+    """Test that httpx event hooks redact secrets from response request URLs."""
+    from unittest.mock import Mock
+    
+    from gbsv_nfl.logging_redact import create_redacting_httpx_event_hooks
+    
+    hooks = create_redacting_httpx_event_hooks()
+    assert "response" in hooks
+    assert len(hooks["response"]) > 0
+    
+    # Create mock response with secret in request URL
+    response = Mock()
+    response.request = Mock()
+    response.request.url = "https://api.the-odds-api.com/v4/sports?" + "apiKey=" + _ODDS_MARKER
+    
+    # Run the hook
+    hooks["response"][0](response)
+    
+    # Verify URL was redacted
+    assert hasattr(response.request, "_url_for_logging")
+    assert _ODDS_MARKER not in str(response.request._url_for_logging)
+    assert "REDACTED" in str(response.request._url_for_logging)

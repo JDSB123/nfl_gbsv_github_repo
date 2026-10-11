@@ -98,14 +98,117 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
     
     Runs every 15 minutes but only captures when configured windows match.
     All skips are logged explicitly; quota is budgeted and monitored.
+    
+    Uses a store-level lock with renewable lease to prevent concurrent writes.
+    The lease is renewed automatically by a background thread and is guaranteed
+    to be released in the finally block. Stale locks (heartbeat > 5 min old)
+    are detected and broken automatically.
     """
+    from gbsv_nfl.concurrency.locks import (
+        DistributedLock,
+        LockAcquisitionError,
+        lock_blob_name,
+    )
     from gbsv_nfl.ingestion.timer_functions import odds_timer_handler
+    from gbsv_nfl.storage.blob_sync import (
+        blob_persistence_configured,
+        open_container,
+        persist_data_dir,
+    )
     
-    result = odds_timer_handler()
-    logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
+    settings = Settings()
     
-    if timer.past_due:
-        logger.warning("Timer is running past due")
+    # Acquire store-level lock for the entire operation
+    container = open_container()
+    if container is not None:
+        import os
+
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobServiceClient
+        
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+        container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+        
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
+        blob_service = BlobServiceClient(
+            account_url=f"https://{account}.blob.core.windows.net",
+            credential=credential,
+        )
+        lock_blob = blob_service.get_blob_client(
+            container_name,
+            lock_blob_name("observation-store-timer"),
+        )
+        
+        lock = DistributedLock(lock_blob, "observation-store-timer", duration_seconds=60)
+        try:
+            lock.acquire(wait=False)
+        except LockAcquisitionError as error:
+            logger.warning("Scheduled odds ingestion skipped: lock held: %s", error)
+            if timer.past_due:
+                logger.warning("Timer is running past due")
+            return
+    else:
+        lock = None
+    
+    try:
+        # Download current observation store with ETag before capture
+        store_etag = None
+        if container is not None:
+            store_blob_name = "silver/odds_observations.sqlite3"
+            try:
+                result_tuple = container.download_blob_with_etag(store_blob_name)
+                if result_tuple:
+                    store_data, store_etag = result_tuple
+                    store_path = settings.gbsv_nfl_data_dir / store_blob_name
+                    store_path.parent.mkdir(parents=True, exist_ok=True)
+                    store_path.write_bytes(store_data)
+                    logger.info(
+                        "Downloaded observation store before capture: %d bytes, etag=%s",
+                        len(store_data),
+                        store_etag[:16] if store_etag else "none",
+                    )
+            except Exception as error:
+                logger.warning(
+                    "Failed to download observation store: %s; will create new",
+                    error,
+                )
+        
+        result = odds_timer_handler()
+        logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
+        
+        # Write captured observations back to blob storage with ETag check
+        if blob_persistence_configured() and result.get("captured") is not None:
+            from gbsv_nfl.storage.blob_sync import persist_observation_store_with_etag
+            
+            try:
+                # Use ETag-based conditional upload if we downloaded with an ETag
+                persist_observation_store_with_etag(
+                    settings.gbsv_nfl_data_dir,
+                    container,
+                    expected_etag=store_etag,
+                )
+                # Also persist other files (raw payloads, etc.)
+                persisted_count = persist_data_dir(settings.gbsv_nfl_data_dir, container)
+                logger.info("Persisted %d additional blobs after odds capture", persisted_count)
+            except Exception as error:
+                logger.exception(
+                    "Failed to persist odds capture to blob: %s: %s",
+                    type(error).__name__,
+                    str(error),
+                )
+                # Re-raise to prevent silent data loss
+                raise
+        
+        if timer.past_due:
+            logger.warning("Timer is running past due")
+    finally:
+        if lock is not None:
+            lock.release()
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
     r"(features|model_quality|predictions|pipeline_run)\.json)$"

@@ -25,8 +25,12 @@ _PUBLISHABLE_BLOB_PATTERN = re.compile(
 
 class BlobContainer(Protocol):
     def download_blob(self, name: str) -> bytes | None: ...
+    
+    def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None: ...
 
     def upload_blob(self, name: str, data: bytes) -> None: ...
+    
+    def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None: ...
 
     def list_blobs(self) -> Iterator[str]: ...
 
@@ -124,9 +128,55 @@ class AzureBlobContainer:
             return bytes(self._container.download_blob(name).readall())
         except ResourceNotFoundError:
             return None
+    
+    def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None:
+        """Download blob with its ETag for later conditional upload.
+        
+        Returns:
+            (data, etag) tuple, or None if blob does not exist
+        """
+        from azure.core.exceptions import ResourceNotFoundError
+
+        try:
+            blob = self._container.download_blob(name)
+            data = bytes(blob.readall())
+            etag = blob.properties.etag
+            return (data, etag)
+        except ResourceNotFoundError:
+            return None
 
     def upload_blob(self, name: str, data: bytes) -> None:
         self._container.upload_blob(name, data, overwrite=True)
+    
+    def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None:
+        """Upload blob with ETag-based conditional write.
+        
+        Args:
+            name: Blob name
+            data: Blob data
+            etag: Expected ETag, or None to require blob does not exist
+            
+        Raises:
+            ResourceModifiedError: If blob ETag does not match (concurrent write detected)
+        """
+        from azure.core import MatchConditions
+        
+        if etag is None:
+            # Require blob does not exist
+            self._container.upload_blob(
+                name,
+                data,
+                overwrite=False,
+            )
+        else:
+            # Require ETag match
+            self._container.upload_blob(
+                name,
+                data,
+                overwrite=True,
+                etag=etag,
+                match_condition=MatchConditions.IfNotModified,
+            )
 
     def list_blobs(self) -> Iterator[str]:
         for blob in self._container.list_blobs():
@@ -190,6 +240,56 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         count += 1
     logger.info("persisted %d files from %s to blob", count, data_dir)
     return count
+
+
+def persist_observation_store_with_etag(
+    data_dir: Path,
+    container: BlobContainer | None = None,
+    *,
+    expected_etag: str | None = None,
+) -> None:
+    """Persist observation store with ETag-based conditional upload.
+    
+    Args:
+        data_dir: Data directory root
+        container: Blob container, or None to use default
+        expected_etag: Expected ETag, or None to skip ETag check
+        
+    Raises:
+        azure.core.exceptions.ResourceModifiedError: If blob ETag does not match
+    """
+    client = container if container is not None else open_container()
+    if client is None:
+        logger.warning("Blob persistence not configured; skipping upload")
+        return
+    
+    store_path = data_dir / "silver" / "odds_observations.sqlite3"
+    if not store_path.exists():
+        logger.warning("Observation store does not exist locally; skipping upload")
+        return
+    
+    data = store_path.read_bytes()
+    blob_name = "silver/odds_observations.sqlite3"
+    
+    if expected_etag is None:
+        # No ETag check requested; use force overwrite
+        client.upload_blob(blob_name, data)
+        logger.info("Uploaded observation store: %d bytes (no ETag check)", len(data))
+    else:
+        # Use conditional upload
+        try:
+            client.upload_blob_with_etag(blob_name, data, expected_etag)
+            logger.info(
+                "Uploaded observation store with ETag check: %d bytes, etag=%s",
+                len(data),
+                expected_etag[:16] if expected_etag else "none",
+            )
+        except Exception as error:
+            logger.error(
+                "Observation store upload failed due to concurrent modification: %s",
+                error,
+            )
+            raise
 
 
 def _latest_pipeline_date_dir(data_dir: Path) -> str | None:

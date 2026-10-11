@@ -34,26 +34,38 @@ def test_lock_blob_name_handles_long_scope() -> None:
 
 def test_distributed_lock_creates_blob_if_missing() -> None:
     mock_client = MagicMock()
-    mock_client.get_blob_properties.side_effect = ResourceNotFoundError()
+    # First call raises (blob doesn't exist), subsequent calls return props (after creation)
+    mock_props = MagicMock()
+    mock_props.metadata = {}
+    mock_client.get_blob_properties.side_effect = [
+        ResourceNotFoundError(),
+        mock_props,
+    ]
     mock_client.upload_blob.return_value = None
-    mock_client.acquire_lease.return_value = MagicMock(id="lease-id-123")
+    mock_lease = MagicMock(id="lease-id-123")
+    mock_client.acquire_lease.return_value = mock_lease
     
     lock = DistributedLock(mock_client, "test-scope", create_if_missing=True)
     lock.acquire()
     
-    mock_client.get_blob_properties.assert_called_once()
+    # get_blob_properties called once in _ensure_blob_exists, once in _update_heartbeat
+    assert mock_client.get_blob_properties.call_count >= 1
     mock_client.upload_blob.assert_called_once()
     mock_client.acquire_lease.assert_called_once()
 
 
 def test_distributed_lock_skips_blob_creation_when_disabled() -> None:
     mock_client = MagicMock()
-    mock_client.acquire_lease.return_value = MagicMock(id="lease-id-123")
+    mock_props = MagicMock()
+    mock_props.metadata = {}
+    mock_client.get_blob_properties.return_value = mock_props
+    mock_lease = MagicMock(id="lease-id-123")
+    mock_client.acquire_lease.return_value = mock_lease
     
     lock = DistributedLock(mock_client, "test-scope", create_if_missing=False)
     lock.acquire()
     
-    mock_client.get_blob_properties.assert_not_called()
+    # Blob creation skipped, but heartbeat update calls get_blob_properties
     mock_client.upload_blob.assert_not_called()
     mock_client.acquire_lease.assert_called_once()
 

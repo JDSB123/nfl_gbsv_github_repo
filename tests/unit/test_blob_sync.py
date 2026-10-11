@@ -14,12 +14,38 @@ from gbsv_nfl.storage.blob_sync import (
 class MemoryContainer:
     def __init__(self, blobs: dict[str, bytes] | None = None) -> None:
         self.blobs: dict[str, bytes] = dict(blobs or {})
+        self.etags: dict[str, str] = {}
+        self._etag_counter = 0
 
     def download_blob(self, name: str) -> bytes | None:
         return self.blobs.get(name)
+    
+    def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None:
+        data = self.blobs.get(name)
+        if data is None:
+            return None
+        etag = self.etags.get(name, "etag-0")
+        return (data, etag)
 
     def upload_blob(self, name: str, data: bytes) -> None:
         self.blobs[name] = data
+        self._etag_counter += 1
+        self.etags[name] = f"etag-{self._etag_counter}"
+    
+    def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None:
+        if etag is None:
+            # Require blob does not exist
+            if name in self.blobs:
+                raise RuntimeError("Blob already exists")
+            self.upload_blob(name, data)
+        else:
+            # Require ETag match
+            if name not in self.blobs:
+                raise RuntimeError("Blob does not exist")
+            current_etag = self.etags.get(name)
+            if current_etag != etag:
+                raise RuntimeError("ETag mismatch")
+            self.upload_blob(name, data)
 
     def list_blobs(self) -> Iterator[str]:
         return iter(self.blobs)
@@ -119,3 +145,46 @@ def test_publish_artifacts_uploads_only_allowlisted(tmp_path: Path) -> None:
 def test_publish_artifacts_noops_without_container(tmp_path: Path) -> None:
     _seed_publishable_tree(tmp_path)
     assert publish_artifacts(tmp_path, container=None, only_latest_pipeline=True) == 0
+
+
+def test_etag_mismatch_raises_error(tmp_path: Path) -> None:
+    """Test that ETag mismatch raises RuntimeError and logs at ERROR."""
+    from unittest.mock import patch
+    
+    from gbsv_nfl.storage.blob_sync import persist_observation_store_with_etag
+    
+    # Create observation store file
+    store_path = tmp_path / "silver" / "odds_observations.sqlite3"
+    store_path.parent.mkdir(parents=True)
+    store_path.write_bytes(b"test data")
+    
+    # Mock container that rejects ETag
+    container = MemoryContainer()
+    container.blobs["silver/odds_observations.sqlite3"] = b"original"
+    container.etags["silver/odds_observations.sqlite3"] = "etag-1"
+    
+    # Try to upload with wrong ETag
+    with patch("gbsv_nfl.storage.blob_sync.logger") as mock_logger:
+        try:
+            persist_observation_store_with_etag(
+                tmp_path,
+                container,
+                expected_etag="etag-wrong",
+            )
+            # Should not reach here
+            assert False, "Expected RuntimeError"  # noqa: B011
+        except RuntimeError as error:
+            # Verify error was raised
+            assert "ETag mismatch" in str(error) or "concurrent modification" in str(error)
+            
+            # Verify ERROR logging occurred
+            assert mock_logger.error.called, "Expected ERROR log on ETag mismatch"
+            error_calls = [call for call in mock_logger.error.call_args_list]
+            assert len(error_calls) > 0, "Expected at least one ERROR log"
+            
+            # Check that error message mentions concurrent modification
+            error_msg = str(error_calls[0])
+            assert (
+                "concurrent modification" in error_msg.lower()
+                or "upload failed" in error_msg.lower()
+            )
