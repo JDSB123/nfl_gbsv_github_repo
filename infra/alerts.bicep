@@ -85,39 +85,46 @@ resource exceptionSpikeAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   }
 }
 
-// Alert: Function execution failures
-resource functionFailuresAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+// Alert: Function execution failures (query-based for Flex Consumption compatibility)
+// Flex Consumption does not emit FunctionExecutionUnits metric, so we use App Insights failed requests
+resource functionFailuresAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = {
   name: 'nfl-gbsv-function-failures'
-  location: 'global'
+  location: location
   tags: tags
   properties: {
-    description: 'Triggers when Azure Function execution failures exceed threshold'
+    displayName: 'NFL GBSV Function Execution Failures'
+    description: 'Triggers when function requests fail (HTTP 5xx or exceptions)'
     severity: 2
     enabled: true
-    scopes: [
-      functionAppId
-    ]
     evaluationFrequency: 'PT5M'
+    scopes: [
+      applicationInsightsId
+    ]
     windowSize: 'PT15M'
     criteria: {
-      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
       allOf: [
         {
-          name: 'FunctionFailuresCondition'
-          metricName: 'FunctionExecutionUnits'
-          metricNamespace: 'Microsoft.Web/sites'
-          operator: 'LessThan'
-          threshold: 1
-          timeAggregation: 'Total'
-          criterionType: 'StaticThresholdCriterion'
+          query: '''
+            union requests, exceptions
+            | where timestamp > ago(15m)
+            | where success == false or isnotempty(outerMessage)
+            | summarize FailureCount = count()
+            '''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 5
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
         }
       ]
     }
-    actions: [
-      {
-        actionGroupId: actionGroupId
-      }
-    ]
+    actions: {
+      actionGroups: [
+        actionGroupId
+      ]
+    }
   }
 }
 

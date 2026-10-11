@@ -1,23 +1,17 @@
-@minLength(1)
-@description('Stable azd environment name used for deterministic resource names.')
-param environmentName string
-
 @description('Azure region for the contained workload.')
 param location string = resourceGroup().location
 
 @description('Governance and workload tags inherited from the resource group deployment.')
 param tags object
 
-@description('Optional action group resource ID for alert notifications. If empty, alerts are created but not connected.')
-param alertActionGroupId string = ''
+@description('Pinned resource token to prevent creating duplicate resources.')
+param resourceToken string
 
-var resourceToken = toLower(
-  uniqueString(subscription().id, resourceGroup().id, location, environmentName)
-)
+@description('Existing action group resource ID for alert notifications.')
+param alertActionGroupId string
 var functionAppName = 'azfn${resourceToken}'
 var deploymentContainerName = 'app-package-${resourceToken}'
 var storageBlobDataOwnerRoleId = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
-var storageBlobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 var storageQueueDataContributorRoleId = '974c5e8b-45b9-4653-ba55-5f855dd0fb88'
 var storageTableDataContributorRoleId = '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
 var monitoringMetricsPublisherRoleId = '3913510d-42f4-4e42-8a64-420c390055eb'
@@ -134,18 +128,8 @@ resource roleAssignmentBlobOwner 'Microsoft.Authorization/roleAssignments@2022-0
   }
 }
 
-resource roleAssignmentBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(storage.id, identity.id, storageBlobDataContributorRoleId)
-  scope: storage
-  properties: {
-    roleDefinitionId: subscriptionResourceId(
-      'Microsoft.Authorization/roleDefinitions',
-      storageBlobDataContributorRoleId
-    )
-    principalId: identity.properties.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
+// Removed: roleAssignmentBlobContributor is redundant with roleAssignmentBlobOwner
+// Storage Blob Data Owner already includes all Contributor permissions
 
 resource roleAssignmentQueueContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(storage.id, identity.id, storageQueueDataContributorRoleId)
@@ -257,29 +241,33 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
   }
   resource appSettings 'config' = {
     name: 'appsettings'
-    properties: {
-      AzureWebJobsStorage__accountName: storage.name
-      AzureWebJobsStorage__credential: 'managedidentity'
-      AzureWebJobsStorage__clientId: identity.properties.clientId
-      APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${identity.properties.clientId};Authorization=AAD'
-      APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
-      PYTHONPATH: '/home/site/wwwroot/src'
-      GBSV_NFL_ENV: tags.environment
-      GBSV_NFL_DATA_DIR: '/tmp/gbsv-nfl-data'
-      GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
-      GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
-      GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
+    properties: union(
+      // Preserve existing settings by reading current config
+      list('${functionApp.id}/config/appsettings', '2024-04-01').properties,
+      // Overlay our managed settings (these take precedence)
+      {
+        AzureWebJobsStorage__accountName: storage.name
+        AzureWebJobsStorage__credential: 'managedidentity'
+        AzureWebJobsStorage__clientId: identity.properties.clientId
+        APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${identity.properties.clientId};Authorization=AAD'
+        APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
+        PYTHONPATH: '/home/site/wwwroot/src'
+        GBSV_NFL_ENV: tags.environment
+        GBSV_NFL_DATA_DIR: '/tmp/gbsv-nfl-data'
+        GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
+        GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
+        GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
         HOSTED_PICKS_MIN_FULL_15_GROUPS: '0'
         HOSTED_PICKS_REQUIRED_1Q_TARGETS: 'home_win_1q,home_cover_1q'
         HOSTED_PICKS_REQUIRED_1H_TARGETS: 'home_win_1h,home_cover_1h'
-      KEY_VAULT_NAME: keyVault.name
-      THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
-      VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
-    }
+        KEY_VAULT_NAME: keyVault.name
+        THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
+        VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
+      }
+    )
   }
   dependsOn: [
     roleAssignmentBlobOwner
-    roleAssignmentBlobContributor
     roleAssignmentQueueContributor
     roleAssignmentTableContributor
     roleAssignmentMonitoring
@@ -307,27 +295,13 @@ resource functionDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-p
   }
 }
 
-// Create a default action group if none provided
-resource defaultActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(alertActionGroupId)) {
-  name: 'azag${resourceToken}'
-  location: 'global'
-  tags: tags
-  properties: {
-    groupShortName: 'nflgbsv'
-    enabled: true
-    emailReceivers: []
-    smsReceivers: []
-    webhookReceivers: []
-  }
-}
-
-// Deploy alert rules
+// Deploy alert rules using the existing shared action group
 module alerts 'alerts.bicep' = {
   name: 'nfl-gbsv-alerts-${resourceToken}'
   params: {
     applicationInsightsId: applicationInsights.id
     functionAppId: functionApp.id
-    actionGroupId: empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
+    actionGroupId: alertActionGroupId
     location: location
     tags: tags
   }
@@ -338,4 +312,4 @@ output keyVaultName string = keyVault.name
 output applicationInsightsName string = applicationInsights.name
 output managedIdentityName string = identity.name
 output storageAccountName string = storage.name
-output actionGroupId string = empty(alertActionGroupId) ? defaultActionGroup.id : alertActionGroupId
+output actionGroupId string = alertActionGroupId

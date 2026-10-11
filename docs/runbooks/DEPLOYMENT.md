@@ -20,6 +20,32 @@ Deploy the Azure Functions service safely to the dedicated non-production enviro
 
 ## Azure DevOps execution
 
+### Pipeline Strategy
+
+**Code Deployment**: `azure-pipelines.yml` (registered as `nfl-gbsv-ci`, pipeline id 12)
+- Triggered on: CI merge to `main`, PR validation
+- Deploys: Code only (`AZD_SKIP_PROVISION=true`)
+- Target: `azfnw4mvyt43ca5us` in `nfl_gbsv_v1.26_az_rg`
+- Environment: `nfl-gbsv-dev` (has Exclusive Lock to prevent concurrent deploys)
+
+**Infrastructure Provisioning**: `.pipelines/nfl-gbsv-deploy.yml` (manual only, not registered)
+- Triggered on: Manual runs only (`trigger: none`)
+- Deploys: Infrastructure + code (default `skipProvision=true`, override to provision)
+- Target: Same live stack (`azfnw4mvyt43ca5us`)
+- Use when: Alert rules need updates, Bicep changes, or full stack validation required
+
+**Note**: Both pipelines target the same production stack. The live RG `nfl_gbsv_v1.26_az_rg` 
+and resources (`azfnw4mvyt43ca5us`, `azstw4mvyt43ca5us`, etc.) are the only deployment targets. 
+Bicep is guarded against accidental duplicate resource creation.
+
+### Deployment Metadata
+
+Deployment markers are stored in blob storage (not app settings) to avoid wholesale overwrites:
+- `gbsv-nfl-data/.deployment/latest-deployment.json` - current deployment metadata
+- `gbsv-nfl-data/.deployment/last-known-good.json` - last verified deployment (recorded after smoke tests)
+
+### Hosted Surface
+
 The only paid production capture is `GET`/`POST` `/fetch/nfl`. Browser dashboards
 must read `/api/nfl` and must not ship Function keys. Server-side/internal clients
 may read `/api/predictions` with a Function key. Dashboards must not poll `/fetch/nfl`
@@ -36,6 +62,8 @@ Read-only hosted surface:
   with strict readiness plus a nested `nfl-pick-card-v2`.
 - `GET|POST /api/nfl/fetch` is an anonymous, read-only dashboard alias for stored picks. It never
   captures provider data. Authenticated `GET|POST /fetch/nfl` remains the only paid refresh path.
+
+### CI Pipeline Execution
 
 Pipeline file: `azure-pipelines.yml`
 
