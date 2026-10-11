@@ -15,6 +15,9 @@ from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 
 if TYPE_CHECKING:
     from azure.storage.blob import BlobClient, BlobLeaseClient
+else:
+    BlobClient = object
+    BlobLeaseClient = object
 
 logger = logging.getLogger(__name__)
 

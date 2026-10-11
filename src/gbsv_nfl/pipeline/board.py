@@ -160,6 +160,20 @@ def run_prediction_board(
     )
     latest = settings.gbsv_nfl_data_dir / "predictions" / "latest.json"
     latest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    
+    from gbsv_nfl.tracking.publisher import publish_board_to_ledger
+    try:
+        inserted, duplicate = publish_board_to_ledger(
+            payload, settings.gbsv_nfl_data_dir, now_utc=now
+        )
+        import logging
+        logging.getLogger(__name__).info(
+            "Published board to ledger: inserted=%d, duplicate=%d", inserted, duplicate
+        )
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).warning("Failed to publish board to ledger: %s", error)
+    
     full_15_union = sum(
         sum(cell.availability.value == "AVAILABLE" for cell in cells) == 15
         for _, cells in prediction_rows

@@ -1,0 +1,18 @@
+{
+  "key": {
+    "operation": "odds-capture",
+    "scope": "2026",
+    "window_start_utc": "2026-10-11T14:00:00+00:00",
+    "window_end_utc": "2026-10-11T23:59:59+00:00",
+    "parameters_hash": "0a043d8154147701"
+  },
+  "run_id": "first-capture",
+  "started_utc": "2026-10-11T14:30:00+00:00",
+  "completed_utc": "2026-10-11T14:35:00+00:00",
+  "success": true,
+  "result_summary": {
+    "captured_event_count": 8,
+    "observation_count": 120
+  },
+  "error": null
+}

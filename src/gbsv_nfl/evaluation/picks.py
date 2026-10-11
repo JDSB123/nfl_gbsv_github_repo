@@ -186,6 +186,26 @@ def build_today_pick_card(
             if isinstance(row.get("model_feature_family"), str)
         }
     )
+    
+    from gbsv_nfl.tracking.ledger import BetRecordStore, compute_clv_summary
+    clv_summary_dict: dict[str, Any] = {}
+    try:
+        ledger_store = BetRecordStore(data_dir)
+        all_records = ledger_store.for_season(season)
+        clv_summary = compute_clv_summary(all_records)
+        clv_summary_dict = {
+            "total_bets": clv_summary.total_bets,
+            "bets_with_closing": clv_summary.bets_with_closing,
+            "bets_graded": clv_summary.bets_graded,
+            "mean_clv_points": clv_summary.mean_clv_points,
+            "mean_clv_probability": clv_summary.mean_clv_probability,
+            "beat_close_rate": clv_summary.beat_close_rate,
+            "win_rate": clv_summary.win_rate,
+            "roi": clv_summary.roi,
+        }
+    except Exception:
+        pass
+    
     payload = _json_safe(
         {
             "schema_version": "nfl-pick-card-v2",
@@ -224,6 +244,7 @@ def build_today_pick_card(
             "picks": picks,
             "blocked_count": len(blocked_rows),
             "blocked_reasons": _count_reasons(blocked_rows),
+            "clv_summary": clv_summary_dict,
             "human_summary": _human_summary(
                 game_rows=game_rows,
                 candidate_records=candidate_records,

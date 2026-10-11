@@ -1,0 +1,881 @@
+"""Paper-trading ledger: append-only bet records with closing lines and grading.
+
+Production storage uses blob-backed SQLite with lock-protected merge-append pattern:
+1. Acquire distributed lock on tracking/bet_ledger.lock
+2. Download existing tracking/bet_ledger.sqlite3 from blob
+3. Merge new records into local SQLite (idempotent via bet_id)
+4. Upload merged ledger back to blob
+5. Release lock
+
+Local dev uses local SQLite without blob sync.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from gbsv_nfl.domain.markets import Market, Segment
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class BetRecord:
+    """Single paper-trade bet record with publish-time and post-event data."""
+
+    bet_id: str
+    game_id: str
+    season: int
+    week: int | None
+    home_team_id: str
+    away_team_id: str
+    kickoff_utc: datetime
+    segment: str
+    market: str
+    published_at_utc: datetime
+    model_probability: float | None
+    model_family: str | None
+    bookmaker: str
+    line: float | None
+    american_price: int | None
+    implied_probability_book: float | None
+    edge: float | None
+    stake_policy: str
+    stake_amount: float | None
+    stake_type: str
+    block_reason: str | None
+    closing_bookmaker: str | None = None
+    closing_line: float | None = None
+    closing_american_price: int | None = None
+    closing_implied_probability: float | None = None
+    closing_timestamp_utc: datetime | None = None
+    result: str | None = None
+    result_home_score: int | None = None
+    result_away_score: int | None = None
+    result_segment_home: int | None = None
+    result_segment_away: int | None = None
+    graded_at_utc: datetime | None = None
+    clv_points: float | None = None
+    clv_probability: float | None = None
+    won: bool | None = None
+    roi: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for serialization."""
+        return {
+            "bet_id": self.bet_id,
+            "game_id": self.game_id,
+            "season": self.season,
+            "week": self.week,
+            "home_team_id": self.home_team_id,
+            "away_team_id": self.away_team_id,
+            "kickoff_utc": self.kickoff_utc.isoformat() if self.kickoff_utc else None,
+            "segment": self.segment,
+            "market": self.market,
+            "published_at_utc": self.published_at_utc.isoformat(),
+            "model_probability": self.model_probability,
+            "model_family": self.model_family,
+            "bookmaker": self.bookmaker,
+            "line": self.line,
+            "american_price": self.american_price,
+            "implied_probability_book": self.implied_probability_book,
+            "edge": self.edge,
+            "stake_policy": self.stake_policy,
+            "stake_amount": self.stake_amount,
+            "stake_type": self.stake_type,
+            "block_reason": self.block_reason,
+            "closing_bookmaker": self.closing_bookmaker,
+            "closing_line": self.closing_line,
+            "closing_american_price": self.closing_american_price,
+            "closing_implied_probability": self.closing_implied_probability,
+            "closing_timestamp_utc": (
+                self.closing_timestamp_utc.isoformat() if self.closing_timestamp_utc else None
+            ),
+            "result": self.result,
+            "result_home_score": self.result_home_score,
+            "result_away_score": self.result_away_score,
+            "result_segment_home": self.result_segment_home,
+            "result_segment_away": self.result_segment_away,
+            "graded_at_utc": self.graded_at_utc.isoformat() if self.graded_at_utc else None,
+            "clv_points": self.clv_points,
+            "clv_probability": self.clv_probability,
+            "won": self.won,
+            "roi": self.roi,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "BetRecord":
+        """Load from dictionary."""
+        kickoff_raw = data.get("kickoff_utc")
+        kickoff_utc = datetime.fromisoformat(kickoff_raw) if kickoff_raw else datetime(1970, 1, 1)
+        return cls(
+            bet_id=data["bet_id"],
+            game_id=data["game_id"],
+            season=data["season"],
+            week=data.get("week"),
+            home_team_id=data["home_team_id"],
+            away_team_id=data["away_team_id"],
+            kickoff_utc=kickoff_utc,
+            segment=data["segment"],
+            market=data["market"],
+            published_at_utc=datetime.fromisoformat(data["published_at_utc"]),
+            model_probability=data.get("model_probability"),
+            model_family=data.get("model_family"),
+            bookmaker=data["bookmaker"],
+            line=data.get("line"),
+            american_price=data.get("american_price"),
+            implied_probability_book=data.get("implied_probability_book"),
+            edge=data.get("edge"),
+            stake_policy=data["stake_policy"],
+            stake_amount=data.get("stake_amount"),
+            stake_type=data.get("stake_type", "paper"),
+            block_reason=data.get("block_reason"),
+            closing_bookmaker=data.get("closing_bookmaker"),
+            closing_line=data.get("closing_line"),
+            closing_american_price=data.get("closing_american_price"),
+            closing_implied_probability=data.get("closing_implied_probability"),
+            closing_timestamp_utc=(
+                datetime.fromisoformat(data["closing_timestamp_utc"])
+                if data.get("closing_timestamp_utc")
+                else None
+            ),
+            result=data.get("result"),
+            result_home_score=data.get("result_home_score"),
+            result_away_score=data.get("result_away_score"),
+            result_segment_home=data.get("result_segment_home"),
+            result_segment_away=data.get("result_segment_away"),
+            graded_at_utc=(
+                datetime.fromisoformat(data["graded_at_utc"])
+                if data.get("graded_at_utc")
+                else None
+            ),
+            clv_points=data.get("clv_points"),
+            clv_probability=data.get("clv_probability"),
+            won=data.get("won"),
+            roi=data.get("roi"),
+        )
+
+
+def generate_bet_id(
+    game_id: str,
+    segment: str,
+    market: str,
+    published_at_utc: datetime,
+    bookmaker: str,
+) -> str:
+    """Generate deterministic bet ID from publish parameters."""
+    payload = f"{game_id}:{segment}:{market}:{published_at_utc.isoformat()}:{bookmaker}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+@dataclass(frozen=True, slots=True)
+class ClvSummary:
+    """Summary CLV and ROI statistics for a set of bets."""
+
+    total_bets: int
+    bets_with_closing: int
+    bets_graded: int
+    mean_clv_points: float | None
+    mean_clv_probability: float | None
+    beat_close_count: int
+    beat_close_rate: float | None
+    won_count: int
+    lost_count: int
+    push_count: int
+    void_count: int
+    win_rate: float | None
+    roi: float | None
+    total_staked: float
+    total_profit: float
+
+
+class BetRecordStore:
+    """Append-only storage for paper-trade bet records.
+    
+    Production: Blob-backed SQLite with lock-protected merge-append.
+    Local dev: Local SQLite without blob sync.
+    """
+
+    LEDGER_BLOB = "tracking/bet_ledger.sqlite3"
+    LOCK_BLOB = "locks/tracking-ledger.lock"
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.local_path = root / "tracking" / "bet_ledger.sqlite3"
+
+    def _blob_configured(self) -> bool:
+        """Check if blob storage is configured."""
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+        container = os.environ.get("GBSV_NFL_BLOB_CONTAINER", "").strip()
+        return bool(account and container)
+
+    def _get_blob_clients(self) -> tuple[Any, Any] | None:
+        """Get blob service and container clients."""
+        if not self._blob_configured():
+            return None
+        try:
+            from azure.identity import DefaultAzureCredential
+            from azure.storage.blob import BlobServiceClient
+
+            account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+            container_name = os.environ.get("GBSV_NFL_BLOB_CONTAINER", "").strip()
+            client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+
+            credential = (
+                DefaultAzureCredential(managed_identity_client_id=client_id)
+                if client_id
+                else DefaultAzureCredential()
+            )
+            blob_service = BlobServiceClient(
+                account_url=f"https://{account}.blob.core.windows.net",
+                credential=credential,
+            )
+            return blob_service, container_name
+        except Exception as error:
+            logger.warning("Failed to initialize blob clients: %s", error)
+            return None
+
+    def persist(self, records: tuple[BetRecord, ...]) -> tuple[int, int]:
+        """Persist bet records with blob-backed lock-protected merge.
+        
+        Returns (inserted, duplicate) counts.
+        """
+        if not self._blob_configured():
+            return self._persist_local(records)
+        return self._persist_blob(records)
+
+    def _persist_local(self, records: tuple[BetRecord, ...]) -> tuple[int, int]:
+        """Local-only persist without blob sync."""
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.local_path)
+        try:
+            self._initialize(connection)
+            inserted_count = 0
+            for record in records:
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO bet_records "
+                    "(bet_id, game_id, season, published_date, record_json) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        record.bet_id,
+                        record.game_id,
+                        record.season,
+                        record.published_at_utc.date().isoformat(),
+                        json.dumps(record.to_dict()),
+                    ),
+                )
+                inserted_count += cursor.rowcount
+            connection.commit()
+        finally:
+            connection.close()
+        return inserted_count, len(records) - inserted_count
+
+    def _persist_blob(self, records: tuple[BetRecord, ...]) -> tuple[int, int]:
+        """Blob-backed persist with distributed lock."""
+        from gbsv_nfl.concurrency.locks import DistributedLock
+
+        clients = self._get_blob_clients()
+        if clients is None:
+            return self._persist_local(records)
+
+        blob_service, container_name = clients
+        lock_blob_client = blob_service.get_blob_client(container_name, self.LOCK_BLOB)
+        ledger_blob_client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+
+        lock = DistributedLock(lock_blob_client, "tracking-ledger", duration_seconds=60)
+        lock.acquire(wait=True, wait_timeout_seconds=30)
+
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+                tmp_path = Path(tmp_file.name)
+
+            try:
+                existing_data = ledger_blob_client.download_blob().readall()
+                tmp_path.write_bytes(existing_data)
+                logger.info("Downloaded existing ledger from blob (%d bytes)", len(existing_data))
+            except Exception:
+                logger.info("No existing ledger in blob; starting fresh")
+
+            connection = sqlite3.connect(tmp_path)
+            try:
+                self._initialize(connection)
+                inserted_count = 0
+                for record in records:
+                    cursor = connection.execute(
+                        "INSERT OR IGNORE INTO bet_records "
+                        "(bet_id, game_id, season, published_date, record_json) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            record.bet_id,
+                            record.game_id,
+                            record.season,
+                            record.published_at_utc.date().isoformat(),
+                            json.dumps(record.to_dict()),
+                        ),
+                    )
+                    inserted_count += cursor.rowcount
+                connection.commit()
+            finally:
+                connection.close()
+
+            merged_data = tmp_path.read_bytes()
+            ledger_blob_client.upload_blob(merged_data, overwrite=True)
+            logger.info("Uploaded merged ledger to blob (%d bytes)", len(merged_data))
+
+            tmp_path.unlink()
+            return inserted_count, len(records) - inserted_count
+
+        finally:
+            lock.release()
+
+    def update_closing(
+        self,
+        bet_id: str,
+        *,
+        closing_bookmaker: str,
+        closing_line: float | None,
+        closing_american_price: int | None,
+        closing_implied_probability: float | None,
+        closing_timestamp_utc: datetime,
+    ) -> bool:
+        """Update closing line for a bet record; returns True if updated."""
+        if not self._blob_configured():
+            return self._update_closing_local(
+                bet_id,
+                closing_bookmaker=closing_bookmaker,
+                closing_line=closing_line,
+                closing_american_price=closing_american_price,
+                closing_implied_probability=closing_implied_probability,
+                closing_timestamp_utc=closing_timestamp_utc,
+            )
+        return self._update_closing_blob(
+            bet_id,
+            closing_bookmaker=closing_bookmaker,
+            closing_line=closing_line,
+            closing_american_price=closing_american_price,
+            closing_implied_probability=closing_implied_probability,
+            closing_timestamp_utc=closing_timestamp_utc,
+        )
+
+    def _update_closing_local(
+        self,
+        bet_id: str,
+        *,
+        closing_bookmaker: str,
+        closing_line: float | None,
+        closing_american_price: int | None,
+        closing_implied_probability: float | None,
+        closing_timestamp_utc: datetime,
+    ) -> bool:
+        """Local-only update without blob sync."""
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.local_path)
+        try:
+            self._initialize(connection)
+            row = connection.execute(
+                "SELECT record_json FROM bet_records WHERE bet_id = ?", (bet_id,)
+            ).fetchone()
+            if not row:
+                return False
+            record = BetRecord.from_dict(json.loads(row[0]))
+            clv_points = None
+            clv_probability = None
+            if record.line is not None and closing_line is not None:
+                clv_points = closing_line - record.line
+            if (
+                record.implied_probability_book is not None
+                and closing_implied_probability is not None
+            ):
+                clv_probability = (
+                    closing_implied_probability - record.implied_probability_book
+                )
+
+            updated = BetRecord(
+                bet_id=record.bet_id,
+                game_id=record.game_id,
+                season=record.season,
+                week=record.week,
+                home_team_id=record.home_team_id,
+                away_team_id=record.away_team_id,
+                kickoff_utc=record.kickoff_utc,
+                segment=record.segment,
+                market=record.market,
+                published_at_utc=record.published_at_utc,
+                model_probability=record.model_probability,
+                model_family=record.model_family,
+                bookmaker=record.bookmaker,
+                line=record.line,
+                american_price=record.american_price,
+                implied_probability_book=record.implied_probability_book,
+                edge=record.edge,
+                stake_policy=record.stake_policy,
+                stake_amount=record.stake_amount,
+                stake_type=record.stake_type,
+                block_reason=record.block_reason,
+                closing_bookmaker=closing_bookmaker,
+                closing_line=closing_line,
+                closing_american_price=closing_american_price,
+                closing_implied_probability=closing_implied_probability,
+                closing_timestamp_utc=closing_timestamp_utc,
+                result=record.result,
+                result_home_score=record.result_home_score,
+                result_away_score=record.result_away_score,
+                result_segment_home=record.result_segment_home,
+                result_segment_away=record.result_segment_away,
+                graded_at_utc=record.graded_at_utc,
+                clv_points=clv_points,
+                clv_probability=clv_probability,
+                won=record.won,
+                roi=record.roi,
+            )
+            connection.execute(
+                "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
+                (json.dumps(updated.to_dict()), bet_id),
+            )
+            connection.commit()
+            return True
+        finally:
+            connection.close()
+
+    def _update_closing_blob(
+        self,
+        bet_id: str,
+        *,
+        closing_bookmaker: str,
+        closing_line: float | None,
+        closing_american_price: int | None,
+        closing_implied_probability: float | None,
+        closing_timestamp_utc: datetime,
+    ) -> bool:
+        """Blob-backed update with distributed lock."""
+        from gbsv_nfl.concurrency.locks import DistributedLock
+
+        clients = self._get_blob_clients()
+        if clients is None:
+            return self._update_closing_local(
+                bet_id,
+                closing_bookmaker=closing_bookmaker,
+                closing_line=closing_line,
+                closing_american_price=closing_american_price,
+                closing_implied_probability=closing_implied_probability,
+                closing_timestamp_utc=closing_timestamp_utc,
+            )
+
+        blob_service, container_name = clients
+        lock_blob_client = blob_service.get_blob_client(container_name, self.LOCK_BLOB)
+        ledger_blob_client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+
+        lock = DistributedLock(lock_blob_client, "tracking-ledger", duration_seconds=60)
+        lock.acquire(wait=True, wait_timeout_seconds=30)
+
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+                tmp_path = Path(tmp_file.name)
+
+            try:
+                existing_data = ledger_blob_client.download_blob().readall()
+                tmp_path.write_bytes(existing_data)
+            except Exception:
+                logger.warning("No existing ledger in blob for closing update")
+                return False
+
+            result = self._update_closing_local(
+                bet_id,
+                closing_bookmaker=closing_bookmaker,
+                closing_line=closing_line,
+                closing_american_price=closing_american_price,
+                closing_implied_probability=closing_implied_probability,
+                closing_timestamp_utc=closing_timestamp_utc,
+            )
+
+            if result:
+                merged_data = tmp_path.read_bytes()
+                ledger_blob_client.upload_blob(merged_data, overwrite=True)
+                logger.info("Uploaded updated ledger to blob after closing update")
+
+            tmp_path.unlink()
+            return result
+
+        finally:
+            lock.release()
+
+    def update_result(
+        self,
+        bet_id: str,
+        *,
+        result: str,
+        result_home_score: int | None,
+        result_away_score: int | None,
+        result_segment_home: int | None,
+        result_segment_away: int | None,
+        won: bool | None,
+        graded_at_utc: datetime,
+    ) -> bool:
+        """Update result for a bet record; returns True if updated."""
+        if not self._blob_configured():
+            return self._update_result_local(
+                bet_id,
+                result=result,
+                result_home_score=result_home_score,
+                result_away_score=result_away_score,
+                result_segment_home=result_segment_home,
+                result_segment_away=result_segment_away,
+                won=won,
+                graded_at_utc=graded_at_utc,
+            )
+        return self._update_result_blob(
+            bet_id,
+            result=result,
+            result_home_score=result_home_score,
+            result_away_score=result_away_score,
+            result_segment_home=result_segment_home,
+            result_segment_away=result_segment_away,
+            won=won,
+            graded_at_utc=graded_at_utc,
+        )
+
+    def _update_result_local(
+        self,
+        bet_id: str,
+        *,
+        result: str,
+        result_home_score: int | None,
+        result_away_score: int | None,
+        result_segment_home: int | None,
+        result_segment_away: int | None,
+        won: bool | None,
+        graded_at_utc: datetime,
+    ) -> bool:
+        """Local-only result update without blob sync."""
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.local_path)
+        try:
+            self._initialize(connection)
+            row = connection.execute(
+                "SELECT record_json FROM bet_records WHERE bet_id = ?", (bet_id,)
+            ).fetchone()
+            if not row:
+                return False
+            record = BetRecord.from_dict(json.loads(row[0]))
+            roi = None
+            if won is not None and record.stake_amount is not None and record.stake_amount > 0:
+                if won:
+                    if record.american_price is not None:
+                        if record.american_price > 0:
+                            payout = record.stake_amount * (record.american_price / 100)
+                        else:
+                            payout = record.stake_amount * (100 / abs(record.american_price))
+                        roi = payout / record.stake_amount
+                else:
+                    roi = -1.0
+
+            updated = BetRecord(
+                bet_id=record.bet_id,
+                game_id=record.game_id,
+                season=record.season,
+                week=record.week,
+                home_team_id=record.home_team_id,
+                away_team_id=record.away_team_id,
+                kickoff_utc=record.kickoff_utc,
+                segment=record.segment,
+                market=record.market,
+                published_at_utc=record.published_at_utc,
+                model_probability=record.model_probability,
+                model_family=record.model_family,
+                bookmaker=record.bookmaker,
+                line=record.line,
+                american_price=record.american_price,
+                implied_probability_book=record.implied_probability_book,
+                edge=record.edge,
+                stake_policy=record.stake_policy,
+                stake_amount=record.stake_amount,
+                stake_type=record.stake_type,
+                block_reason=record.block_reason,
+                closing_bookmaker=record.closing_bookmaker,
+                closing_line=record.closing_line,
+                closing_american_price=record.closing_american_price,
+                closing_implied_probability=record.closing_implied_probability,
+                closing_timestamp_utc=record.closing_timestamp_utc,
+                result=result,
+                result_home_score=result_home_score,
+                result_away_score=result_away_score,
+                result_segment_home=result_segment_home,
+                result_segment_away=result_segment_away,
+                graded_at_utc=graded_at_utc,
+                clv_points=record.clv_points,
+                clv_probability=record.clv_probability,
+                won=won,
+                roi=roi,
+            )
+            connection.execute(
+                "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
+                (json.dumps(updated.to_dict()), bet_id),
+            )
+            connection.commit()
+            return True
+        finally:
+            connection.close()
+
+    def _get_read_connection(self) -> tuple[sqlite3.Connection, Path]:
+        """Get a read connection, downloading from blob if configured."""
+        if not self._blob_configured():
+            self.local_path.parent.mkdir(parents=True, exist_ok=True)
+            return sqlite3.connect(self.local_path), self.local_path
+
+        clients = self._get_blob_clients()
+        if clients is None:
+            self.local_path.parent.mkdir(parents=True, exist_ok=True)
+            return sqlite3.connect(self.local_path), self.local_path
+
+        blob_service, container_name = clients
+        ledger_blob_client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+            tmp_path = Path(tmp_file.name)
+
+        try:
+            existing_data = ledger_blob_client.download_blob().readall()
+            tmp_path.write_bytes(existing_data)
+            return sqlite3.connect(tmp_path), tmp_path
+        except Exception as error:
+            logger.warning("Failed to download ledger from blob: %s", error)
+            tmp_path.unlink(missing_ok=True)
+            self.local_path.parent.mkdir(parents=True, exist_ok=True)
+            return sqlite3.connect(self.local_path), self.local_path
+
+    def all(self) -> tuple[BetRecord, ...]:
+        """Return all bet records."""
+        connection, tmp_path = self._get_read_connection()
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT record_json FROM bet_records ORDER BY published_date, bet_id"
+            ).fetchall()
+        finally:
+            connection.close()
+            if tmp_path != self.local_path:
+                tmp_path.unlink(missing_ok=True)
+        return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
+
+    def for_season(self, season: int) -> tuple[BetRecord, ...]:
+        """Return bet records for a specific season."""
+        connection, tmp_path = self._get_read_connection()
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT record_json FROM bet_records WHERE season = ? "
+                "ORDER BY published_date, bet_id",
+                (season,),
+            ).fetchall()
+        finally:
+            connection.close()
+            if tmp_path != self.local_path:
+                tmp_path.unlink(missing_ok=True)
+        return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
+
+    def for_game(self, game_id: str) -> tuple[BetRecord, ...]:
+        """Return bet records for a specific game."""
+        connection, tmp_path = self._get_read_connection()
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT record_json FROM bet_records WHERE game_id = ? "
+                "ORDER BY published_date, bet_id",
+                (game_id,),
+            ).fetchall()
+        finally:
+            connection.close()
+            if tmp_path != self.local_path:
+                tmp_path.unlink(missing_ok=True)
+        return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
+
+    def for_segment_market(self, segment: Segment, market: Market) -> tuple[BetRecord, ...]:
+        """Return bet records for a specific segment-market combination."""
+        connection, tmp_path = self._get_read_connection()
+        try:
+            self._initialize(connection)
+            rows = connection.execute(
+                "SELECT record_json FROM bet_records WHERE record_json LIKE ? "
+                "ORDER BY published_date, bet_id",
+                (f'%"segment": "{segment.value}"%',),
+            ).fetchall()
+        finally:
+            connection.close()
+            if tmp_path != self.local_path:
+                tmp_path.unlink(missing_ok=True)
+        records = tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
+        return tuple(r for r in records if r.segment == segment.value and r.market == market.value)
+
+    def _update_result_blob(
+        self,
+        bet_id: str,
+        *,
+        result: str,
+        result_home_score: int | None,
+        result_away_score: int | None,
+        result_segment_home: int | None,
+        result_segment_away: int | None,
+        won: bool | None,
+        graded_at_utc: datetime,
+    ) -> bool:
+        """Blob-backed result update with distributed lock."""
+        from gbsv_nfl.concurrency.locks import DistributedLock
+
+        clients = self._get_blob_clients()
+        if clients is None:
+            return self._update_result_local(
+                bet_id,
+                result=result,
+                result_home_score=result_home_score,
+                result_away_score=result_away_score,
+                result_segment_home=result_segment_home,
+                result_segment_away=result_segment_away,
+                won=won,
+                graded_at_utc=graded_at_utc,
+            )
+
+        blob_service, container_name = clients
+        lock_blob_client = blob_service.get_blob_client(container_name, self.LOCK_BLOB)
+        ledger_blob_client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+
+        lock = DistributedLock(lock_blob_client, "tracking-ledger", duration_seconds=60)
+        lock.acquire(wait=True, wait_timeout_seconds=30)
+
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+                tmp_path = Path(tmp_file.name)
+
+            try:
+                existing_data = ledger_blob_client.download_blob().readall()
+                tmp_path.write_bytes(existing_data)
+            except Exception:
+                logger.warning("No existing ledger in blob for result update")
+                return False
+
+            # Temporarily set local_path to tmp for the local update
+            old_path = self.local_path
+            self.local_path = tmp_path
+            try:
+                update_result = self._update_result_local(
+                    bet_id,
+                    result=result,
+                    result_home_score=result_home_score,
+                    result_away_score=result_away_score,
+                    result_segment_home=result_segment_home,
+                    result_segment_away=result_segment_away,
+                    won=won,
+                    graded_at_utc=graded_at_utc,
+                )
+            finally:
+                self.local_path = old_path
+
+            if update_result:
+                merged_data = tmp_path.read_bytes()
+                ledger_blob_client.upload_blob(merged_data, overwrite=True)
+                logger.info("Uploaded updated ledger to blob after result update")
+
+            tmp_path.unlink()
+            return update_result
+
+        finally:
+            lock.release()
+
+    @staticmethod
+    def _initialize(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS bet_records ("
+            "bet_id TEXT PRIMARY KEY, "
+            "game_id TEXT NOT NULL, "
+            "season INTEGER NOT NULL, "
+            "published_date TEXT NOT NULL, "
+            "record_json TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS bet_records_by_game ON bet_records(game_id)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS bet_records_by_season ON bet_records(season)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS bet_records_by_date ON bet_records(published_date)"
+        )
+
+
+def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
+    """Compute aggregate CLV and ROI statistics from bet records."""
+    total_bets = len(records)
+    if total_bets == 0:
+        return ClvSummary(
+            total_bets=0,
+            bets_with_closing=0,
+            bets_graded=0,
+            mean_clv_points=None,
+            mean_clv_probability=None,
+            beat_close_count=0,
+            beat_close_rate=None,
+            won_count=0,
+            lost_count=0,
+            push_count=0,
+            void_count=0,
+            win_rate=None,
+            roi=None,
+            total_staked=0.0,
+            total_profit=0.0,
+        )
+
+    bets_with_closing = sum(1 for r in records if r.closing_bookmaker is not None)
+    bets_graded = sum(1 for r in records if r.result is not None)
+
+    clv_points_values = [r.clv_points for r in records if r.clv_points is not None]
+    clv_probability_values = [r.clv_probability for r in records if r.clv_probability is not None]
+
+    mean_clv_points = sum(clv_points_values) / len(clv_points_values) if clv_points_values else None
+    mean_clv_probability = (
+        sum(clv_probability_values) / len(clv_probability_values)
+        if clv_probability_values
+        else None
+    )
+
+    beat_close_count = sum(
+        1
+        for r in records
+        if r.clv_probability is not None and r.clv_probability > 0
+    )
+    beat_close_rate = beat_close_count / bets_with_closing if bets_with_closing > 0 else None
+
+    won_count = sum(1 for r in records if r.won is True)
+    lost_count = sum(1 for r in records if r.won is False)
+    push_count = sum(1 for r in records if r.result == "push")
+    void_count = sum(1 for r in records if r.result == "void")
+
+    graded_decided = won_count + lost_count
+    win_rate = won_count / graded_decided if graded_decided > 0 else None
+
+    total_staked = sum(r.stake_amount for r in records if r.stake_amount is not None)
+    roi_values = [r.roi for r in records if r.roi is not None]
+    total_profit = sum(roi_values) * total_staked / len(roi_values) if roi_values else 0.0
+    roi = total_profit / total_staked if total_staked > 0 else None
+
+    return ClvSummary(
+        total_bets=total_bets,
+        bets_with_closing=bets_with_closing,
+        bets_graded=bets_graded,
+        mean_clv_points=mean_clv_points,
+        mean_clv_probability=mean_clv_probability,
+        beat_close_count=beat_close_count,
+        beat_close_rate=beat_close_rate,
+        won_count=won_count,
+        lost_count=lost_count,
+        push_count=push_count,
+        void_count=void_count,
+        win_rate=win_rate,
+        roi=roi,
+        total_staked=total_staked,
+        total_profit=total_profit,
+    )

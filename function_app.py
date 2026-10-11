@@ -752,6 +752,72 @@ def nfl_model_diagnostics(req: func.HttpRequest) -> func.HttpResponse:
     )
 
 
+@app.route(route="api/tracking/summary", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def tracking_summary(req: func.HttpRequest) -> func.HttpResponse:
+    """Return paper-trading CLV and ROI summary statistics."""
+    from gbsv_nfl.domain.markets import Market, Segment
+    from gbsv_nfl.tracking.ledger import BetRecordStore, compute_clv_summary
+
+    settings = Settings()
+    season_param = req.params.get("season")
+    segment_param = req.params.get("segment")
+    market_param = req.params.get("market")
+
+    try:
+        store = BetRecordStore(settings.gbsv_nfl_data_dir)
+        
+        if segment_param and market_param:
+            try:
+                segment = Segment(segment_param)
+                market = Market(market_param)
+            except ValueError as error:
+                return _json_response(
+                    {"error": f"Invalid segment or market: {error}"}, status_code=400
+                )
+            records = store.for_segment_market(segment, market)
+            scope = f"{segment.value}_{market.value}"
+        elif season_param:
+            try:
+                season = int(season_param)
+            except ValueError:
+                return _json_response({"error": "Invalid season parameter"}, status_code=400)
+            records = store.for_season(season)
+            scope = f"season_{season}"
+        else:
+            records = store.all()
+            scope = "all_time"
+
+        summary = compute_clv_summary(records)
+        
+        return _json_response(
+            {
+                "schema_version": "nfl-tracking-summary-v1",
+                "scope": scope,
+                "total_bets": summary.total_bets,
+                "bets_with_closing": summary.bets_with_closing,
+                "bets_graded": summary.bets_graded,
+                "mean_clv_points": summary.mean_clv_points,
+                "mean_clv_probability": summary.mean_clv_probability,
+                "beat_close_count": summary.beat_close_count,
+                "beat_close_rate": summary.beat_close_rate,
+                "won_count": summary.won_count,
+                "lost_count": summary.lost_count,
+                "push_count": summary.push_count,
+                "void_count": summary.void_count,
+                "win_rate": summary.win_rate,
+                "roi": summary.roi,
+                "total_staked": summary.total_staked,
+                "total_profit": summary.total_profit,
+            }
+        )
+    except Exception as error:
+        logger.exception("Tracking summary failed: %s", error)
+        return _json_response(
+            {"error": f"Tracking summary failed: {type(error).__name__}"},
+            status_code=500,
+        )
+
+
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)

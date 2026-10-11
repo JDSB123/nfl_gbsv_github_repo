@@ -415,6 +415,21 @@ def run_model_pipeline(
         encoding="utf-8",
     )
     
+    # Post-game enrichment (daily runs only)
+    post_game_enrichment: dict[str, Any] = {}
+    if train_models:
+        from gbsv_nfl.pipeline.post_game import enrich_completed_games
+        try:
+            post_game_enrichment = enrich_completed_games(
+                settings.gbsv_nfl_data_dir,
+                season=season,
+                lookback_days=7,
+            )
+            logger.info("Post-game enrichment: %s", post_game_enrichment)
+        except Exception as error:
+            logger.warning("Post-game enrichment failed: %s", error)
+            post_game_enrichment = {"error": str(error)}
+    
     logger.info(
         "Model pipeline complete: season=%d, window=%s, train=%s, predictions=%d, status=%s",
         season,
