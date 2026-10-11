@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.domain.models import OddsObservation, UtcDatetime
+from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.features.market_signals import extract_market_signals
 
 
