@@ -990,10 +990,12 @@ def _build_pick_row(
     }
 
     if feature is None:
+        reason = "missing feature row for game"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": "missing feature row for game",
+            "reason": reason,
+            "block_reasons": [reason],
         }
     if prediction is None:
         reason = f"missing prediction row for target={config.target}"
@@ -1003,15 +1005,18 @@ def _build_pick_row(
             **base,
             "decision": "DATA_QUALITY_BLOCK",
             "reason": reason,
+            "block_reasons": [reason],
         }
 
     model_quality = str(prediction.get("model_quality") or "")
     policy_block = _model_artifact_policy_block(prediction, target=config.target)
     if policy_block is not None:
+        reason = policy_block.get("reason", "policy block")
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
             "model_quality": model_quality or None,
+            "block_reasons": [reason],
             **policy_block,
         }
     if prediction.get("model_kind") == "regression":
@@ -1030,19 +1035,23 @@ def _build_pick_row(
 
     p_home = _as_float(prediction.get("p_calibrated"))
     if p_home is None or not 0.0 < p_home < 1.0:
+        reason = "missing or out-of-range calibrated probability"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": "missing or out-of-range calibrated probability",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
         }
 
     line_used = _as_float(prediction.get("line_used"))
     if config.market in {"spread", "total"} and line_used is None:
+        reason = f"prediction has no line_used for {config.market}; cannot price the model"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": f"prediction has no line_used for {config.market}; cannot price the model",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
         }
 
@@ -1059,10 +1068,12 @@ def _build_pick_row(
         line=None if config.market == "moneyline" else line_used,
     )
     if isinstance(quote, MarketQuoteUnavailable):
+        reason = f"market baseline unavailable: {quote.reason}"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": f"market baseline unavailable: {quote.reason}",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
             "line_used": line_used,
             "observed_lines": list(quote.observed_lines),
@@ -1103,19 +1114,23 @@ def _build_regression_pick_row(
         "away_team_total",
         "home_team_total",
     }:
+        reason = f"regression prediction cannot price a {config.market} cell"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": f"regression prediction cannot price a {config.market} cell",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
         }
     mu = _as_float(prediction.get("mu"))
     sigma = _as_float(prediction.get("sigma"))
     if mu is None or sigma is None or sigma <= 0.0:
+        reason = "regression prediction is missing a finite mu/sigma"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": "regression prediction is missing a finite mu/sigma",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
         }
 
@@ -1132,10 +1147,12 @@ def _build_regression_pick_row(
         line=None,
     )
     if isinstance(quote, MarketQuoteUnavailable):
+        reason = f"market baseline unavailable: {quote.reason}"
         return {
             **base,
             "decision": "DATA_QUALITY_BLOCK",
-            "reason": f"market baseline unavailable: {quote.reason}",
+            "reason": reason,
+            "block_reasons": [reason],
             "model_quality": model_quality or None,
             "model_mu": mu,
             "model_sigma": sigma,
@@ -1175,6 +1192,43 @@ def _build_regression_pick_row(
     row["model_probability_method"] = outcome.method
     row["line_source"] = "market_modal_two_sided_line"
     return row
+
+
+def _format_pick_text(
+    *,
+    side: str,
+    pick_team_id: str | None,
+    line_used: float | None,
+    market: str,
+) -> str:
+    """Generate human-readable pick text for dashboard rendering.
+    
+    Examples:
+        - Spread: "KC -3.5", "LAC +3.5"
+        - Total: "Over 47.5", "Under 47.5"
+        - Moneyline: "KC ML"
+        - Team total: "KC Over 24.5"
+    """
+    if market == "moneyline":
+        return f"{pick_team_id} ML" if pick_team_id else "ML"
+    
+    if market in {"away_team_total", "home_team_total"}:
+        direction = "Over" if side == "over" else "Under"
+        team_prefix = f"{pick_team_id} " if pick_team_id else ""
+        line_suffix = f" {line_used}" if line_used is not None else ""
+        return f"{team_prefix}{direction}{line_suffix}".strip()
+    
+    if market == "total":
+        direction = "Over" if side == "over" else "Under"
+        line_suffix = f" {line_used}" if line_used is not None else ""
+        return f"{direction}{line_suffix}".strip()
+    
+    # spread
+    if pick_team_id and line_used is not None:
+        sign = "+" if line_used > 0 else ""
+        return f"{pick_team_id} {sign}{line_used}"
+    
+    return f"{pick_team_id or side}"
 
 
 def _score_row(
@@ -1234,11 +1288,24 @@ def _score_row(
             if clv_validated
             else "positive model-vs-market edge; staking policy remains PASS"
         )
+    
+    line_used_value = _as_float(prediction.get("line_used"))
+    pick_text = _format_pick_text(
+        side=side,
+        pick_team_id=pick_team,
+        line_used=line_used_value,
+        market=config.market,
+    )
+    
+    # Dashboard expects block_reasons as an array; include for all decisions
+    block_reasons = [reason] if decision == "DATA_QUALITY_BLOCK" else []
 
     return {
         **base,
         "decision": decision,
         "reason": reason,
+        "block_reasons": block_reasons,
+        "pick": pick_text,
         "pick_team_id": pick_team,
         "side": side,
         "p_model_pick": round(p_pick, 6),
