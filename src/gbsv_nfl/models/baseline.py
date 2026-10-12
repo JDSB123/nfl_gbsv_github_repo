@@ -265,23 +265,30 @@ def promote_model_quality(
         blockers.append(f"insufficient prediction rows: {len(predictions)} < {min_prediction_rows}")
 
     labeled = [row for row in predictions if row.get("actual") in (0, 1)]
-    if len(labeled) < min_labeled_rows:
-        blockers.append(f"insufficient labeled rows: {len(labeled)} < {min_labeled_rows}")
+    # Rows missing a market anchor intentionally carry null calibrated probabilities;
+    # score skill only on priced rows so a missing-market path cannot emit fakes.
+    scored = [
+        row
+        for row in labeled
+        if isinstance(row.get("p_calibrated"), (float, int))
+        and 0.0 <= float(row["p_calibrated"]) <= 1.0
+    ]
+    if len(scored) < min_labeled_rows:
+        blockers.append(
+            f"insufficient labeled rows with calibrated probability: "
+            f"{len(scored)} < {min_labeled_rows}"
+        )
 
-    probabilities = [row.get("p_calibrated") for row in labeled]
-    if not all(
-        isinstance(value, (float, int)) and 0.0 <= float(value) <= 1.0 for value in probabilities
+    baselines = [row.get("train_positive_rate") for row in scored]
+    if scored and not all(
+        isinstance(value, (float, int)) and 0.0 < float(value) < 1.0 for value in baselines
     ):
-        blockers.append("invalid calibrated probabilities")
-
-    baselines = [row.get("train_positive_rate") for row in labeled]
-    if not all(isinstance(value, (float, int)) and 0.0 < float(value) < 1.0 for value in baselines):
         blockers.append("missing or degenerate train_positive_rate; skill gate cannot run")
 
-    if not blockers and labeled:
-        y_true = [int(row["actual"]) for row in labeled]
-        y_prob = [float(row["p_calibrated"]) for row in labeled]
-        y_base = [float(row["train_positive_rate"]) for row in labeled]
+    if not blockers and scored:
+        y_true = [int(row["actual"]) for row in scored]
+        y_prob = [float(row["p_calibrated"]) for row in scored]
+        y_base = [float(row["train_positive_rate"]) for row in scored]
         try:
             logloss = float(skmetrics.log_loss(y_true, y_prob, labels=[0, 1]))
             logloss_constant = float(skmetrics.log_loss(y_true, y_base, labels=[0, 1]))
@@ -1223,6 +1230,7 @@ def walk_forward_train_predict(
             for i, (_, row) in enumerate(test_df.iterrows()):
                 market_prob: float | None = None
                 market_anchor_source: str | None = None
+                probability_unavailable_reason: str | None = None
                 if target.startswith("home_win"):
                     market_anchor_column = moneyline_market_anchor_column(target)
                     market_anchor_source_column = moneyline_market_anchor_source_column(target)
@@ -1234,23 +1242,38 @@ def walk_forward_train_predict(
                             str(source_value) if isinstance(source_value, str) else None
                         )
                     # No full-game proxy or fabricated 50/50 market baseline is allowed
-                    # for a missing segment quote. Retain the model-only probability and
-                    # let the market-quality gate report the missing target-level baseline.
-                    p_calib = (
-                        MONEYLINE_MODEL_WEIGHT * p_calibrated[i]
-                        + MONEYLINE_MARKET_WEIGHT * market_prob
-                        if market_prob is not None
-                        else p_calibrated[i]
-                    )
+                    # for a missing segment quote. Never emit a fake calibrated win
+                    # probability (e.g. ~1.0 from a missing-market ridge path).
+                    if market_prob is not None:
+                        p_calib = (
+                            MONEYLINE_MODEL_WEIGHT * p_calibrated[i]
+                            + MONEYLINE_MARKET_WEIGHT * market_prob
+                        )
+                    else:
+                        p_calib = None
+                        probability_unavailable_reason = (
+                            f"missing {market_anchor_column}; "
+                            "calibrated probability unavailable"
+                        )
                 else:
                     p_calib = p_calibrated[i]
 
                 pred_dict = {
                     "game_id": row["game_id"],
                     "target": target,
-                    "p_raw": float(p_raw[i]),
-                    "p_calibrated": float(p_calib),
-                    "side": "home" if p_calib > 0.5 else "away",
+                    "p_raw": (
+                        None
+                        if probability_unavailable_reason is not None
+                        else float(p_raw[i])
+                    ),
+                    "p_calibrated": (
+                        None if p_calib is None else float(p_calib)
+                    ),
+                    "side": (
+                        None
+                        if p_calib is None
+                        else ("home" if p_calib > 0.5 else "away")
+                    ),
                     "fold_id": f"{s}_W{w}",
                     "actual": int(row[target]) if pd.notna(row[target]) else None,
                     "train_positive_rate": float(y_train.mean()),
@@ -1264,6 +1287,7 @@ def walk_forward_train_predict(
                         else None
                     ),
                     "market_anchor_source": market_anchor_source,
+                    "probability_unavailable_reason": probability_unavailable_reason,
                     "model_feature_family": (
                         PBP_AUGMENTED_MODEL_FEATURE_FAMILY
                         if learner == PBP_AUGMENTED_RIDGE
@@ -1889,10 +1913,19 @@ def evaluate_baseline(
     else:
         preds_df = pd.DataFrame(predictions)
         labeled_df = preds_df[preds_df["actual"].isin((0, 1))].copy()
+        # Rows without a market anchor intentionally carry null calibrated
+        # probabilities; score metrics only on finite priced rows.
+        if "p_calibrated" in labeled_df.columns:
+            priced_df = labeled_df[
+                pd.to_numeric(labeled_df["p_calibrated"], errors="coerce").notna()
+            ].copy()
+        else:
+            priced_df = labeled_df.iloc[0:0].copy()
 
-        if labeled_df.empty:
+        if priced_df.empty:
             metrics = {
                 "n": len(predictions),
+                "n_priced": 0,
                 "logloss": None,
                 "brier": None,
                 "clv_mean": None,
@@ -1904,10 +1937,10 @@ def evaluate_baseline(
                 json.dump(metrics, f, indent=2)
             return metrics
 
-        y_true = labeled_df["actual"].astype(int)
-        y_prob = labeled_df["p_calibrated"].astype(float)
+        y_true = priced_df["actual"].astype(int)
+        y_prob = priced_df["p_calibrated"].astype(float)
 
-        hit_rate = skmetrics.accuracy_score(y_true, labeled_df["p_calibrated"] > 0.5)
+        hit_rate = skmetrics.accuracy_score(y_true, y_prob > 0.5)
         brier = skmetrics.brier_score_loss(y_true, y_prob)
         ll = skmetrics.log_loss(y_true, y_prob)
 
@@ -1916,6 +1949,7 @@ def evaluate_baseline(
 
         metrics = {
             "n": len(predictions),
+            "n_priced": len(priced_df),
             "logloss": float(ll),
             "brier": float(brier),
             "clv_mean": float(clv_mean) if clv_mean is not None else None,

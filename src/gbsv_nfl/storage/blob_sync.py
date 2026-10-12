@@ -271,6 +271,39 @@ class AzureBlobContainer:
         return self._container
 
 
+LIVE_ODDS_STORE_BLOB = "silver/odds_observations.sqlite3"
+
+
+def hydrate_live_observation_store(
+    data_dir: Path, container: BlobContainer | None = None
+) -> bool:
+    """Download the live odds sqlite from blob into ``data_dir``.
+
+    Flex Consumption uses ephemeral local disk (``/tmp``). Odds ingestion uploads
+    the store to blob after each capture, but the model pipeline previously read
+    only the local path — cold starts saw an empty store, false StaleOddsWarning,
+    and missing market lines on upcoming games. Always hydrate before freshness
+    checks or dataset builds that need current quotes.
+    """
+    client = container if container is not None else open_container()
+    if client is None:
+        return False
+    local_path = data_dir / LIVE_ODDS_STORE_BLOB
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    result = client.download_blob_with_etag_streaming(LIVE_ODDS_STORE_BLOB, local_path)
+    if result is None:
+        logger.warning("live observation store blob missing: %s", LIVE_ODDS_STORE_BLOB)
+        return False
+    etag, size_bytes = result
+    logger.info(
+        "hydrated %s from blob (%d bytes, etag=%s)",
+        LIVE_ODDS_STORE_BLOB,
+        size_bytes,
+        (etag or "")[:16],
+    )
+    return True
+
+
 def hydrate_latest_board(data_dir: Path, container: BlobContainer | None = None) -> bool:
     client = container if container is not None else open_container()
     if client is None:
