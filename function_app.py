@@ -95,10 +95,10 @@ logger = logging.getLogger(__name__)
 )
 def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
     """Timer-triggered scheduled odds ingestion with configurable cadence.
-    
+
     Runs every 15 minutes but only captures when configured windows match.
     All skips are logged explicitly; quota is budgeted and monitored.
-    
+
     Uses a store-level lock with renewable lease to prevent concurrent writes.
     The lease is renewed automatically by a background thread and is guaranteed
     to be released in the finally block. Stale locks (heartbeat > 5 min old)
@@ -115,9 +115,9 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
         open_container,
         persist_data_dir,
     )
-    
+
     settings = Settings()
-    
+
     # Acquire store-level lock for the entire operation
     container = open_container()
     if container is not None:
@@ -125,11 +125,11 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
 
         from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
-        
+
         account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
         container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
         client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
-        
+
         credential = (
             DefaultAzureCredential(managed_identity_client_id=client_id)
             if client_id
@@ -143,7 +143,7 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
             container_name,
             lock_blob_name("observation-store-timer"),
         )
-        
+
         lock = DistributedLock(lock_blob, "observation-store-timer", duration_seconds=60)
         try:
             lock.acquire(wait=False)
@@ -154,7 +154,7 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
             return
     else:
         lock = None
-    
+
     try:
         # Download current observation store with ETag before capture
         store_etag = None
@@ -177,14 +177,14 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
                     "Failed to download observation store: %s; will create new",
                     error,
                 )
-        
+
         result = odds_timer_handler()
         logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
-        
+
         # Write captured observations back to blob storage with ETag check
         if blob_persistence_configured() and result.get("captured") is not None:
             from gbsv_nfl.storage.blob_sync import persist_observation_store_with_etag
-            
+
             try:
                 # Use ETag-based conditional upload if we downloaded with an ETag
                 persist_observation_store_with_etag(
@@ -203,12 +203,14 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
                 )
                 # Re-raise to prevent silent data loss
                 raise
-        
+
         if timer.past_due:
             logger.warning("Timer is running past due")
     finally:
         if lock is not None:
             lock.release()
+
+
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
     r"(features|model_quality|predictions|pipeline_run)\.json)$"
@@ -264,24 +266,26 @@ def pipeline_status(req: func.HttpRequest) -> func.HttpResponse:
     """Return last successful pipeline run status per mode (daily/kickoff)."""
     del req
     settings = Settings()
-    
+
     pipeline_base = settings.gbsv_nfl_data_dir / "pipeline"
-    
+
     if not pipeline_base.exists():
-        return _json_response({
-            "status": "no_pipeline_runs",
-            "last_daily_run": None,
-            "last_kickoff_run": None,
-            "last_any_run": None,
-        })
-    
+        return _json_response(
+            {
+                "status": "no_pipeline_runs",
+                "last_daily_run": None,
+                "last_kickoff_run": None,
+                "last_any_run": None,
+            }
+        )
+
     # Find most recent pipeline_run.json files
     pipeline_runs: list[dict[str, Any]] = []
-    
+
     for date_dir in sorted(pipeline_base.iterdir(), reverse=True):
         if not date_dir.is_dir():
             continue
-        
+
         run_file = date_dir / "pipeline_run.json"
         if run_file.exists():
             try:
@@ -291,22 +295,24 @@ def pipeline_status(req: func.HttpRequest) -> func.HttpResponse:
                     pipeline_runs.append(run_data)
             except Exception as error:
                 logger.warning("Failed to read pipeline run %s: %s", run_file, error)
-    
+
     # Separate by window type
     daily_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("daily")]
     kickoff_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("kickoff")]
-    
+
     last_daily = daily_runs[0] if daily_runs else None
     last_kickoff = kickoff_runs[0] if kickoff_runs else None
     last_any = pipeline_runs[0] if pipeline_runs else None
-    
-    return _json_response({
-        "status": "ok",
-        "last_daily_run": last_daily,
-        "last_kickoff_run": last_kickoff,
-        "last_any_run": last_any,
-        "total_run_dates": len(pipeline_runs),
-    })
+
+    return _json_response(
+        {
+            "status": "ok",
+            "last_daily_run": last_daily,
+            "last_kickoff_run": last_kickoff,
+            "last_any_run": last_any,
+            "total_run_dates": len(pipeline_runs),
+        }
+    )
 
 
 @app.route(route="api/scope", methods=["GET"])
@@ -385,14 +391,12 @@ def _prediction_board_response() -> func.HttpResponse:
 @app.route(route="fetch/nfl", methods=["GET", "POST"])
 def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     """DEPRECATED: Legacy manual trigger. Use /api/pipeline/trigger instead.
-    
+
     This route triggers the old board path (run_prediction_board) which writes
     to predictions/latest.json, NOT the pipeline/<date>/ path the timer uses.
     Kept for backwards compatibility but should be migrated.
     """
-    logger.warning(
-        "DEPRECATED_ROUTE_CALLED: route=/fetch/nfl, use /api/pipeline/trigger instead"
-    )
+    logger.warning("DEPRECATED_ROUTE_CALLED: route=/fetch/nfl, use /api/pipeline/trigger instead")
     return _fetch_nfl_response(req)
 
 
@@ -505,14 +509,10 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
 
     pick_card_ready = bool(pick_card.get("ready"))
     official_bets = (
-        pick_card.get("official_bets")
-        if isinstance(pick_card.get("official_bets"), list)
-        else []
+        pick_card.get("official_bets") if isinstance(pick_card.get("official_bets"), list) else []
     )
     tracking_leans = (
-        pick_card.get("tracking_leans")
-        if isinstance(pick_card.get("tracking_leans"), list)
-        else []
+        pick_card.get("tracking_leans") if isinstance(pick_card.get("tracking_leans"), list) else []
     )
     picks = pick_card.get("picks") if isinstance(pick_card.get("picks"), list) else []
 
@@ -713,9 +713,7 @@ def nfl_model_diagnostics(req: func.HttpRequest) -> func.HttpResponse:
                 status_code=404,
             )
         selected_games = [
-            game
-            for game in games
-            if isinstance(game, dict) and game.get("game_id") == game_id
+            game for game in games if isinstance(game, dict) and game.get("game_id") == game_id
         ]
         if not selected_games:
             return _json_response(
@@ -765,7 +763,7 @@ def tracking_summary(req: func.HttpRequest) -> func.HttpResponse:
 
     try:
         store = BetRecordStore(settings.gbsv_nfl_data_dir)
-        
+
         if segment_param and market_param:
             try:
                 segment = Segment(segment_param)
@@ -788,7 +786,7 @@ def tracking_summary(req: func.HttpRequest) -> func.HttpResponse:
             scope = "all_time"
 
         summary = compute_clv_summary(records)
-        
+
         return _json_response(
             {
                 "schema_version": "nfl-tracking-summary-v1",
@@ -1049,12 +1047,12 @@ def _parse_market_state_timestamp(state: MarketState) -> datetime:
 @app.route(route="api/pipeline/trigger", methods=["POST"])
 def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     """Manual model pipeline trigger with idempotency and lock.
-    
+
     Query parameters:
         season: NFL season (default current)
         mode: 'train' or 'predict' (default 'predict')
         force: Set to 'true' to bypass idempotency (explicit override, logged)
-    
+
     Returns:
         200: Pipeline completed or idempotent result reused
         409: Another pipeline already running (lock held)
@@ -1083,7 +1081,6 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             {"error": "mode must be 'train' or 'predict'"},
             status_code=400,
         )
-
 
     if force:
         logger.warning(
@@ -1154,6 +1151,39 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             window_key=window_key,
             force=force,
         )
+
+        # Upload pipeline artifacts to blob if execution was successful
+        if result.get("status") == "executed":
+            from gbsv_nfl.storage.blob_sync import publish_artifacts
+
+            try:
+                uploaded_count = publish_artifacts(
+                    settings.gbsv_nfl_data_dir,
+                    only_latest_pipeline=True,
+                )
+                logger.info(
+                    "Manual pipeline artifacts uploaded: window=%s, uploaded_count=%d",
+                    window_key,
+                    uploaded_count,
+                )
+                result["uploaded_artifact_count"] = uploaded_count
+            except Exception as upload_error:
+                logger.error(
+                    "UPLOAD_FAILED: Failed to upload pipeline artifacts after manual trigger: "
+                    "window=%s, error=%s",
+                    window_key,
+                    upload_error,
+                    exc_info=True,
+                    extra={
+                        "custom_dimensions": {
+                            "alert": "pipeline_upload_failure",
+                            "severity": "high",
+                            "window_key": window_key,
+                        }
+                    },
+                )
+                result["upload_error"] = str(upload_error)[:200]
+
         return _json_response(result)
     finally:
         lock.release()
@@ -1264,11 +1294,11 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
 )
 def model_pipeline_timer(timer: func.TimerRequest) -> None:
     """Model pipeline timer: check for kickoff windows and daily slot every 15 minutes.
-    
+
     Detects:
     1. Daily pipeline window (Tue/Sat 3 AM UTC ±30 min)
     2. Kickoff windows (90 min before game kickoffs)
-    
+
     Uses idempotency per window to ensure each window runs exactly once.
     Runs under distributed lock to prevent concurrent executions.
     """

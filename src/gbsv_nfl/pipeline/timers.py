@@ -2,6 +2,7 @@
 
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.concurrency.idempotency import (
@@ -25,10 +26,91 @@ from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
+from gbsv_nfl.storage.blob_sync import publish_artifacts
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
 logger = logging.getLogger(__name__)
+
+
+def _upload_pipeline_artifacts_after_execution(
+    settings: Settings,
+    result: dict[str, Any],
+    window_type: str,
+    window_key: str,
+) -> dict[str, Any]:
+    """Upload pipeline artifacts to blob storage after successful execution.
+
+    Args:
+        settings: Application settings
+        result: Result dictionary from run_model_pipeline_with_idempotency
+        window_type: Type of window (daily/kickoff)
+        window_key: Window identifier
+
+    Returns:
+        Upload status dict with 'status' ('success'/'failed'/'skipped'),
+        optional 'uploaded_count' or 'error'
+    """
+    try:
+        # Get pipeline directory from result
+        result_summary = result.get("result", {})
+        pipeline_dir_str = result_summary.get("pipeline_dir")
+
+        if not pipeline_dir_str:
+            logger.error(
+                "UPLOAD_FAILED: pipeline_dir missing from result, window=%s, type=%s",
+                window_key,
+                window_type,
+            )
+            return {"status": "skipped", "reason": "pipeline_dir missing from result"}
+
+        pipeline_dir = Path(pipeline_dir_str)
+
+        if not pipeline_dir.exists():
+            logger.error(
+                "UPLOAD_FAILED: pipeline_dir does not exist: %s, window=%s, type=%s",
+                pipeline_dir,
+                window_key,
+                window_type,
+            )
+            return {
+                "status": "skipped",
+                "reason": f"pipeline_dir does not exist: {pipeline_dir}",
+            }
+
+        # Upload artifacts using publish_artifacts (uploads latest pipeline folder only)
+        uploaded_count = publish_artifacts(
+            settings.gbsv_nfl_data_dir,
+            only_latest_pipeline=True,
+        )
+
+        logger.info(
+            "PIPELINE_ARTIFACTS_UPLOADED: window=%s, type=%s, uploaded_count=%d",
+            window_key,
+            window_type,
+            uploaded_count,
+        )
+
+        return {"status": "success", "uploaded_count": uploaded_count}
+
+    except Exception as error:
+        # Log loudly but don't raise - upload failure shouldn't kill the pipeline
+        logger.error(
+            "UPLOAD_FAILED: Failed to upload pipeline artifacts: window=%s, type=%s, error=%s",
+            window_key,
+            window_type,
+            error,
+            exc_info=True,
+            extra={
+                "custom_dimensions": {
+                    "alert": "pipeline_upload_failure",
+                    "severity": "high",
+                    "window_key": window_key,
+                    "window_type": window_type,
+                }
+            },
+        )
+        return {"status": "failed", "error": str(error)[:200]}
 
 
 def run_odds_capture_with_idempotency(
@@ -39,14 +121,14 @@ def run_odds_capture_with_idempotency(
     force: bool,
 ) -> dict[str, Any]:
     """Execute odds capture with idempotency tracking.
-    
+
     Args:
         settings: Application settings
         season: NFL season
         now: Current UTC time
         container: Azure Container client for idempotency storage
         force: Bypass idempotency check (explicit override, logged)
-        
+
     Returns:
         Result dictionary with status and captured data summary
     """
@@ -54,7 +136,7 @@ def run_odds_capture_with_idempotency(
     capture_start = now.replace(minute=0, second=0, microsecond=0)
     capture_end = capture_start.replace(hour=23, minute=59, second=59)
     max_events = settings.hosted_capture_limit
-    
+
     idempotency_key = odds_capture_key(
         season=season,
         capture_start_utc=capture_start,
@@ -65,7 +147,7 @@ def run_odds_capture_with_idempotency(
 
     tracker = IdempotencyTracker(container, data_dir=settings.gbsv_nfl_data_dir)
     existing = tracker.check_existing(idempotency_key, force=force)
-    
+
     if existing is not None:
         logger.info(
             "Idempotent odds capture: reusing run_id=%s, captured_at=%s",
@@ -92,10 +174,10 @@ def run_odds_capture_with_idempotency(
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
     schedule = NflverseSchedules(raw_store).fetch(season)
-    
+
     if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
         raise ValueError("The Odds API key not configured")
-    
+
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
 
     try:
@@ -107,13 +189,13 @@ def run_odds_capture_with_idempotency(
             max_events=max_events,
             now_utc=now,
         )
-        
+
         result_summary = {
             "captured_event_count": result.candidate_event_count,
             "game_ids": result.game_ids,
             "observation_count": result.observed_count,
         }
-        
+
         # Record successful idempotent completion
         record = IdempotencyRecord(
             key=idempotency_key,
@@ -124,19 +206,19 @@ def run_odds_capture_with_idempotency(
             result_summary=result_summary,
         )
         tracker.record_completion(record)
-        
+
         logger.info(
             "Odds capture complete: run_id=%s, events=%d, observations=%d",
             run_id,
             result.candidate_event_count,
             result.observed_count,
         )
-        
+
         return {"status": "captured", "run_id": run_id, "result": result_summary}
-        
+
     except Exception as error:
         logger.exception("Odds capture failed: run_id=%s, error=%s", run_id, error)
-        
+
         # Record failed attempt
         record = IdempotencyRecord(
             key=idempotency_key,
@@ -148,7 +230,7 @@ def run_odds_capture_with_idempotency(
             error=f"{type(error).__name__}: {str(error)[:500]}",
         )
         tracker.record_completion(record)
-        
+
         raise
 
 
@@ -161,7 +243,7 @@ def run_model_pipeline_with_idempotency(
     force: bool,
 ) -> dict[str, Any]:
     """Execute model pipeline with idempotency tracking.
-    
+
     Args:
         settings: Application settings
         season: NFL season
@@ -169,7 +251,7 @@ def run_model_pipeline_with_idempotency(
         container: Azure Container client for idempotency storage
         window_key: Unique window identifier (kickoff or daily)
         force: Bypass idempotency check (explicit override, logged)
-        
+
     Returns:
         Result dictionary with status and pipeline summary
     """
@@ -177,13 +259,14 @@ def run_model_pipeline_with_idempotency(
     idempotency_key = model_pipeline_key(
         season=season,
         run_date=now,
+        window_key=window_key,
         train_min_season=2018,  # Default constant
         weather_limit=3,
     )
 
     tracker = IdempotencyTracker(container, data_dir=settings.gbsv_nfl_data_dir)
     existing = tracker.check_existing(idempotency_key, force=force)
-    
+
     if existing is not None:
         logger.info(
             "Idempotent model pipeline: reusing run_id=%s, completed_at=%s, window=%s",
@@ -211,7 +294,7 @@ def run_model_pipeline_with_idempotency(
 
     # Determine if this is a training window (daily) or predict-only (kickoff)
     train_models = window_key.startswith("daily:")
-    
+
     try:
         result = run_model_pipeline(
             settings=settings,
@@ -221,14 +304,14 @@ def run_model_pipeline_with_idempotency(
             train_models=train_models,
             train_min_season=None,
         )
-        
+
         result_summary = {
             "pipeline_dir": result["pipeline_dir"],
             "dataset_row_count": result["dataset_row_count"],
             "prediction_count": result["prediction_count"],
             "model_quality": result["model_quality"],
         }
-        
+
         # Record successful idempotent completion
         record = IdempotencyRecord(
             key=idempotency_key,
@@ -239,7 +322,7 @@ def run_model_pipeline_with_idempotency(
             result_summary=result_summary,
         )
         tracker.record_completion(record)
-        
+
         logger.info(
             "Model pipeline complete: run_id=%s, window=%s, predictions=%d, quality=%s",
             run_id,
@@ -247,19 +330,19 @@ def run_model_pipeline_with_idempotency(
             result["prediction_count"],
             result["model_quality"],
         )
-        
+
         return {
             "status": "executed",
             "run_id": run_id,
             "window_key": window_key,
             "result": result_summary,
         }
-        
+
     except Exception as error:
         logger.exception(
             "Model pipeline failed: run_id=%s, window=%s, error=%s", run_id, window_key, error
         )
-        
+
         # Record failed attempt
         record = IdempotencyRecord(
             key=idempotency_key,
@@ -271,7 +354,7 @@ def run_model_pipeline_with_idempotency(
             error=f"{type(error).__name__}: {str(error)[:500]}",
         )
         tracker.record_completion(record)
-        
+
         raise
 
 
@@ -282,27 +365,27 @@ def check_and_run_model_pipeline_windows(
     force: bool = False,
 ) -> dict[str, Any]:
     """Check for upcoming kickoff windows or daily window and run model pipeline.
-    
+
     Called by 15-30 min timer. Checks:
     1. Daily pipeline window (Mon/Thu/Sat/Sun 3 AM UTC) - trains models
     2. Kickoff windows (90 min before game kickoffs) - predict-only
-    
+
     Uses idempotency per window to ensure each window runs exactly once.
-    
+
     Args:
         settings: Application settings
         now: Current UTC time
         container: Azure Container client
         force: Force execution even if already run
-        
+
     Returns:
         Result dictionary with executed windows
     """
     season = get_current_nfl_season()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    
+
     executed_windows = []
-    
+
     # Check daily window
     daily_window = get_daily_pipeline_window(now, season)
     if daily_window:
@@ -327,22 +410,33 @@ def check_and_run_model_pipeline_windows(
                 result.get("status"),
                 result.get("result", {}).get("prediction_count"),
             )
-            executed_windows.append({
-                "window_type": "daily",
-                "window_key": daily_window.window_key,
-                "result": result,
-            })
+            executed_windows.append(
+                {
+                    "window_type": "daily",
+                    "window_key": daily_window.window_key,
+                    "result": result,
+                }
+            )
+
+            # Upload pipeline artifacts to blob if window executed successfully
+            if result.get("status") == "executed":
+                upload_status = _upload_pipeline_artifacts_after_execution(
+                    settings, result, "daily", daily_window.window_key
+                )
+                executed_windows[-1]["upload_status"] = upload_status
         except Exception as error:
             logger.exception(
                 "PIPELINE_WINDOW_FAILED: type=daily, window=%s, error=%s",
                 daily_window.window_key,
                 error,
             )
-            executed_windows.append({
-                "window_type": "daily",
-                "window_key": daily_window.window_key,
-                "error": str(error)[:500],
-            })
+            executed_windows.append(
+                {
+                    "window_type": "daily",
+                    "window_key": daily_window.window_key,
+                    "error": str(error)[:500],
+                }
+            )
     else:
         logger.debug(
             "PIPELINE_WINDOW_CHECK: type=daily, detected=false, weekday=%d, hour=%d, season=%d",
@@ -350,7 +444,7 @@ def check_and_run_model_pipeline_windows(
             now.hour,
             season,
         )
-    
+
     # Check kickoff windows
     kickoff_windows = detect_upcoming_kickoff_windows(now, season, raw_store)
     if kickoff_windows:
@@ -381,31 +475,42 @@ def check_and_run_model_pipeline_windows(
                     result.get("status"),
                     result.get("result", {}).get("prediction_count"),
                 )
-                executed_windows.append({
-                    "window_type": "kickoff",
-                    "window_key": window.window_key,
-                    "game_ids": window.game_ids,
-                    "result": result,
-                })
+                executed_windows.append(
+                    {
+                        "window_type": "kickoff",
+                        "window_key": window.window_key,
+                        "game_ids": window.game_ids,
+                        "result": result,
+                    }
+                )
+
+                # Upload pipeline artifacts to blob if window executed successfully
+                if result.get("status") == "executed":
+                    upload_status = _upload_pipeline_artifacts_after_execution(
+                        settings, result, "kickoff", window.window_key
+                    )
+                    executed_windows[-1]["upload_status"] = upload_status
             except Exception as error:
                 logger.exception(
                     "PIPELINE_WINDOW_FAILED: type=kickoff, window=%s, error=%s",
                     window.window_key,
                     error,
                 )
-                executed_windows.append({
-                    "window_type": "kickoff",
-                    "window_key": window.window_key,
-                    "game_ids": window.game_ids,
-                    "error": str(error)[:500],
-                })
+                executed_windows.append(
+                    {
+                        "window_type": "kickoff",
+                        "window_key": window.window_key,
+                        "game_ids": window.game_ids,
+                        "error": str(error)[:500],
+                    }
+                )
     else:
         logger.debug(
             "PIPELINE_WINDOW_CHECK: type=kickoff, detected=false, season=%d, now=%s",
             season,
             now.isoformat(),
         )
-    
+
     return {
         "checked_at_utc": now.isoformat(),
         "season": season,
@@ -420,12 +525,12 @@ def try_acquire_distributed_lock(
     duration_seconds: int = 300,
 ) -> DistributedLock | None:
     """Attempt to acquire distributed lock using blob lease.
-    
+
     Args:
         container: Azure Container client
         lock_scope: Unique lock scope identifier
         duration_seconds: Lease duration
-        
+
     Returns:
         Acquired DistributedLock if successful, None otherwise
     """

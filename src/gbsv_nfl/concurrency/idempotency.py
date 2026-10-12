@@ -119,7 +119,7 @@ class IdempotencyTracker:
         self, container_client: BlobContainerProtocol | None, data_dir: Path | None = None
     ):
         """Initialize idempotency tracker.
-        
+
         Args:
             container_client: Blob container with get_blob_client support.
                              Can be AzureBlobContainer wrapper or raw ContainerClient.
@@ -138,11 +138,11 @@ class IdempotencyTracker:
         self, key: IdempotencyKey, *, force: bool = False
     ) -> IdempotencyRecord | None:
         """Check if operation already completed with this key.
-        
+
         Args:
             key: Idempotency key for the operation
             force: If True, ignore existing records (explicit override)
-            
+
         Returns:
             Existing record if found and not forced, None otherwise
         """
@@ -220,7 +220,7 @@ class IdempotencyTracker:
 
     def record_completion(self, record: IdempotencyRecord) -> None:
         """Record successful completion of an idempotent operation.
-        
+
         Args:
             record: Idempotency record to persist
         """
@@ -278,10 +278,10 @@ class IdempotencyTracker:
 
 def compute_parameters_hash(params: dict[str, Any]) -> str:
     """Compute deterministic hash of operation parameters.
-    
+
     Args:
         params: Operation parameters dictionary
-        
+
     Returns:
         SHA256 hash of canonical JSON representation
     """
@@ -297,14 +297,14 @@ def odds_capture_key(
     max_events: int,
 ) -> IdempotencyKey:
     """Generate idempotency key for odds capture operation.
-    
+
     Args:
         season: NFL season
         capture_start_utc: Start of capture window
         capture_end_utc: End of capture window
         region: Odds API region(s)
         max_events: Maximum events to capture
-        
+
     Returns:
         Idempotency key for this odds capture
     """
@@ -324,23 +324,26 @@ def odds_capture_key(
 def model_pipeline_key(
     season: int,
     run_date: datetime,
+    window_key: str,
     train_min_season: int,
     weather_limit: int,
 ) -> IdempotencyKey:
     """Generate idempotency key for model pipeline run.
-    
+
     Args:
         season: Target season
         run_date: Date of pipeline run
+        window_key: Unique window identifier to distinguish multiple runs in same day
         train_min_season: Minimum training season
         weather_limit: Weather fetch limit
-        
+
     Returns:
         Idempotency key for this pipeline run
     """
     window_start = run_date.replace(hour=0, minute=0, second=0, microsecond=0)
     window_end = window_start + timedelta(days=1)
     params = {
+        "window_key": window_key,
         "train_min_season": train_min_season,
         "weather_limit": weather_limit,
     }
@@ -355,12 +358,12 @@ def model_pipeline_key(
 
 def board_run_key(season: int, run_time: datetime, capture_limit: int) -> IdempotencyKey:
     """Generate idempotency key for board/prediction run.
-    
+
     Args:
         season: NFL season
         run_time: Time of board run
         capture_limit: Odds capture limit
-        
+
     Returns:
         Idempotency key for this board run
     """
@@ -368,7 +371,7 @@ def board_run_key(season: int, run_time: datetime, capture_limit: int) -> Idempo
     window_start = run_time.replace(second=0, microsecond=0)
     window_start = window_start.replace(minute=(window_start.minute // 5) * 5)
     window_end = window_start + timedelta(minutes=5)
-    
+
     params = {"capture_limit": capture_limit}
     return IdempotencyKey(
         operation="board-run",
