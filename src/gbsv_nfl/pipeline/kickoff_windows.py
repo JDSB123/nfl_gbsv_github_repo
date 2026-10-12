@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 # Window before kickoff to trigger pipeline (90 minutes)
 KICKOFF_LEAD_TIME_MINUTES = 90
+# Lean board refresh starts earlier so latest.json is not stale all afternoon
+PREGAME_BOARD_LEAD_TIME_MINUTES = 360
 
 # Daily pipeline window: run before each NFL game day
 # Thu=3, Sat=5, Sun=6, Mon=0 at 3 AM UTC (covers Thu/Sat/Sun/Mon games)
