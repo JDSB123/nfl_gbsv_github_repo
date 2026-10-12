@@ -1035,8 +1035,8 @@ def _int_param(req: func.HttpRequest, name: str, default: int) -> int:
     if not raw:
         return default
     value = int(raw)
-    if value < 1:
-        raise ValueError(f"{name} must be greater than zero")
+    if value < 0:
+        raise ValueError(f"{name} must be greater than or equal to zero")
     return value
 
 
@@ -1061,6 +1061,7 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         season: NFL season (default current)
         mode: 'train' or 'predict' (default 'predict')
         force: Set to 'true' to bypass idempotency (explicit override, logged)
+        board_only: Set to 'true' for lean board rebuild (odds hydrate + latest.json)
 
     Returns:
         200: Pipeline completed or idempotent result reused
@@ -1099,12 +1100,64 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             now.isoformat(),
         )
 
+    board_only = req.params.get("board_only", "false").lower() == "true"
+
     # Check prerequisites
     container = open_container()
     if container is None:
         return _json_response(
             {"error": "Blob persistence not configured"},
             status_code=503,
+        )
+
+    # Lean board refresh: hydrate odds only + rebuild predictions/latest.json.
+    # Full hydrate_data_dir pulls thousands of blobs and exceeds Flex HTTP timeout (~230s).
+    if board_only:
+        from gbsv_nfl.pipeline.board import run_prediction_board
+        from gbsv_nfl.storage.blob_sync import (
+            hydrate_live_observation_store,
+            persist_data_dir,
+        )
+
+        logger.info(
+            "Board-only trigger: season=%d, force=%s, initiated_utc=%s",
+            season,
+            force,
+            now.isoformat(),
+        )
+        if not hydrate_live_observation_store(settings.gbsv_nfl_data_dir, container):
+            return _json_response(
+                {"error": "Failed to hydrate live odds store"},
+                status_code=503,
+            )
+        try:
+            board_result = run_prediction_board(
+                settings,
+                season,
+                capture_limit=0,
+                unlock_staking=settings.gbsv_nfl_unlock_staking,
+            )
+            persisted = persist_data_dir(settings.gbsv_nfl_data_dir, container)
+        except Exception as error:
+            logger.exception("Board-only trigger failed: %s", error)
+            return _json_response(
+                {
+                    "error": "Board refresh failed",
+                    "detail": f"{type(error).__name__}: {str(error)[:200]}",
+                },
+                status_code=503,
+            )
+        return _json_response(
+            {
+                "status": "executed",
+                "mode": "board_only",
+                "season": season,
+                "run_id": board_result.run_id,
+                "game_count": board_result.game_count,
+                "board_sha256": board_result.board_sha256,
+                "persisted_blob_count": persisted,
+                "staking_policy": "PASS",
+            }
         )
 
     # Distributed lock: prevent concurrent manual + timer triggers

@@ -19,6 +19,7 @@ from gbsv_nfl.domain.models import (
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.policy import MODEL_VERSION, locked_family
 from gbsv_nfl.evaluation.sharp_square import analyze_quotes, cell_quotes
+from gbsv_nfl.pricing.sides import classify_quote_side
 
 
 class PredictionCell(FrozenModel):
@@ -121,6 +122,29 @@ def build_prediction_cells(
             as_of,
             game.scheduled_start_utc,
         )
+        # Board lines are home-handicap / over-total. Prefer the primary side so
+        # display does not randomly surface the complementary away/under print.
+        primary_side = (
+            "home"
+            if state.market in {Market.SPREAD, Market.MONEYLINE}
+            else "over"
+            if state.market
+            in {Market.TOTAL, Market.HOME_TEAM_TOTAL, Market.AWAY_TEAM_TOTAL}
+            else None
+        )
+        if primary_side is not None:
+            primary_quotes = tuple(
+                quote
+                for quote in quotes
+                if classify_quote_side(
+                    quote,
+                    home_team_id=game.home_team_id,
+                    away_team_id=game.away_team_id,
+                )
+                == primary_side
+            )
+            if primary_quotes:
+                quotes = primary_quotes
         analysis = analyze_quotes(quotes)
         quote = analysis.display
         prints = _two_print_count(
