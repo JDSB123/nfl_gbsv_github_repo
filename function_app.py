@@ -38,6 +38,10 @@ from gbsv_nfl.evaluation.readiness_strict import (
     evaluate_readiness,
     parse_required_targets_csv,
 )
+
+# Install log redaction unconditionally at module import to prevent secrets
+# from appearing in logs, especially API keys from HTTP requests
+from gbsv_nfl.logging_redact import install_log_redaction
 from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import (
@@ -48,6 +52,8 @@ from gbsv_nfl.storage.blob_sync import (
     persist_data_dir,
 )
 from gbsv_nfl.storage.observations import ObservationStore
+
+install_log_redaction()
 
 # Configure OpenCensus telemetry for dependency tracking
 # Azure Functions auto-configures APPLICATIONINSIGHTS_CONNECTION_STRING
@@ -79,22 +85,9 @@ if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
             ],
             level=logging.INFO,
         )
-
-        # Install log redaction to prevent secrets from appearing in logs
-        from gbsv_nfl.logging_redact import install_log_redaction
-
-        install_log_redaction()
     except Exception as telemetry_error:
         # Don't fail startup if telemetry config fails
         print(f"Warning: Failed to configure OpenCensus telemetry: {telemetry_error}")
-else:
-    # Install log redaction even when App Insights is not configured
-    try:
-        from gbsv_nfl.logging_redact import install_log_redaction
-
-        install_log_redaction()
-    except Exception:
-        pass
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)

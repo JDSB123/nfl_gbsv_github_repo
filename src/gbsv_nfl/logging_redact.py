@@ -54,11 +54,24 @@ class RedactSecretsFilter(logging.Filter):
 
 
 def install_log_redaction() -> None:
+    """Install log redaction filters on root, httpx, httpcore, urllib3, and azure loggers."""
+    filt = RedactSecretsFilter()
+
+    # Install on httpx and httpcore (with warning level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    filt = RedactSecretsFilter()
     logging.getLogger("httpx").addFilter(filt)
     logging.getLogger("httpcore").addFilter(filt)
+
+    # Install on urllib3 (used by requests/httpx)
+    logging.getLogger("urllib3").addFilter(filt)
+
+    # Install on azure SDK loggers
+    logging.getLogger("azure").addFilter(filt)
+    logging.getLogger("azure.core").addFilter(filt)
+    logging.getLogger("azure.core.pipeline").addFilter(filt)
+
+    # Install on root logger and all its handlers
     root = logging.getLogger()
     if not any(isinstance(existing, RedactSecretsFilter) for existing in root.filters):
         root.addFilter(filt)
@@ -69,10 +82,11 @@ def install_log_redaction() -> None:
 
 def create_redacting_httpx_event_hooks() -> dict[str, list[Any]]:
     """Create httpx event hooks that redact secrets from request/response logs.
-    
+
     Returns:
         Event hooks dict suitable for httpx.Client(event_hooks=...)
     """
+
     def redact_request(request: Any) -> None:
         """Redact secrets from request URL before logging."""
         if hasattr(request, "url"):
@@ -82,7 +96,7 @@ def create_redacting_httpx_event_hooks() -> dict[str, list[Any]]:
                 # Replace the URL to prevent secrets from appearing in logs
                 # Note: This only affects logging, not the actual request
                 request._url_for_logging = redacted_url
-    
+
     def redact_response(response: Any) -> None:
         """Redact secrets from response representation before logging."""
         if hasattr(response, "request") and hasattr(response.request, "url"):
@@ -90,7 +104,7 @@ def create_redacting_httpx_event_hooks() -> dict[str, list[Any]]:
             redacted_url = redact_text(original_url)
             if redacted_url != original_url:
                 response.request._url_for_logging = redacted_url
-    
+
     return {
         "request": [redact_request],
         "response": [redact_response],
