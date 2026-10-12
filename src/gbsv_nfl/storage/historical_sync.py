@@ -4,11 +4,17 @@ The backfill writes only ``silver/historical_odds_observations.sqlite3``. Exclus
 access is held through a 60 s blob lease on a sibling lock blob that a background
 thread renews; uploads are ETag-conditional so a concurrent writer is detected
 instead of silently overwritten.
+
+The store reaches several GB, so it is streamed to and from disk; it is never held
+in memory as one ``bytes`` object. A sidecar ``.etag`` file records which blob
+version the local file descends from, so a resume skips the download when the local
+file already matches the blob (same size and ETag).
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any, Protocol
@@ -25,6 +31,8 @@ LIVE_STORE_BLOB = "silver/odds_observations.sqlite3"
 
 LEASE_SECONDS = 60
 RENEW_INTERVAL_SECONDS = 20.0
+# Parallel block transfers; each worker buffers one chunk (a few MiB), not the file.
+TRANSFER_MAX_CONCURRENCY = 4
 
 
 class HistoricalStoreSyncError(RuntimeError):
@@ -118,16 +126,51 @@ class HistoricalStoreBlobSync:
 
         client = self._container.get_blob_client(HISTORICAL_STORE_BLOB)
         try:
-            downloader = client.download_blob()
-            data = bytes(downloader.readall())
+            properties = client.get_blob_properties()
         except ResourceNotFoundError:
             self.etag = None
             return False
+        remote_etag = str(properties.etag)
+        if self._local_matches(remote_etag, int(properties.size)):
+            logger.info("local historical store matches blob %s; skipping download", remote_etag)
+            self.etag = remote_etag
+            return True
+
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        self._etag_path.unlink(missing_ok=True)
+        partial = self.local_path.with_name(self.local_path.name + ".download")
+        try:
+            downloader = client.download_blob(max_concurrency=TRANSFER_MAX_CONCURRENCY)
+            with partial.open("wb") as handle:
+                downloader.readinto(handle)
+        except ResourceNotFoundError:
+            partial.unlink(missing_ok=True)
+            self.etag = None
+            return False
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
         # ETag comes from the same response as the bytes: no read/properties race.
         self.etag = str(downloader.properties.etag)
-        self.local_path.parent.mkdir(parents=True, exist_ok=True)
-        self.local_path.write_bytes(data)
+        os.replace(partial, self.local_path)
+        self._write_etag_marker()
         return True
+
+    @property
+    def _etag_path(self) -> Path:
+        return self.local_path.with_name(self.local_path.name + ".etag")
+
+    def _local_matches(self, remote_etag: str, remote_size: int) -> bool:
+        try:
+            local_size = self.local_path.stat().st_size
+            local_etag = self._etag_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        return local_size == remote_size and local_etag == remote_etag
+
+    def _write_etag_marker(self) -> None:
+        if self.etag is not None:
+            self._etag_path.write_text(self.etag, encoding="utf-8")
 
     def sync(self) -> int:
         """Upload the local store; only if the blob is unchanged since our last read/write."""
@@ -140,26 +183,35 @@ class HistoricalStoreBlobSync:
             raise HistoricalStoreSyncError(
                 f"lost historical store lease: {self._renewer.error}"
             ) from self._renewer.error
-        data = self.local_path.read_bytes()
+        size = self.local_path.stat().st_size
         client = self._container.get_blob_client(HISTORICAL_STORE_BLOB)
         try:
-            if self.etag is not None:
-                result = client.upload_blob(
-                    data,
-                    overwrite=True,
-                    etag=self.etag,
-                    match_condition=MatchConditions.IfNotModified,
-                )
-            else:
-                # First write: create only if nobody else created it meanwhile.
-                result = client.upload_blob(data, overwrite=False)
+            with self.local_path.open("rb") as handle:
+                if self.etag is not None:
+                    result = client.upload_blob(
+                        handle,
+                        length=size,
+                        overwrite=True,
+                        etag=self.etag,
+                        match_condition=MatchConditions.IfNotModified,
+                        max_concurrency=TRANSFER_MAX_CONCURRENCY,
+                    )
+                else:
+                    # First write: create only if nobody else created it meanwhile.
+                    result = client.upload_blob(
+                        handle,
+                        length=size,
+                        overwrite=False,
+                        max_concurrency=TRANSFER_MAX_CONCURRENCY,
+                    )
         except (ResourceModifiedError, ResourceExistsError) as error:
             raise HistoricalStoreConflictError(
                 "historical store blob changed concurrently; refusing to overwrite"
             ) from error
         etag = result.get("etag") if isinstance(result, dict) else None
         self.etag = str(etag) if etag else str(client.get_blob_properties().etag)
-        return len(data)
+        self._write_etag_marker()
+        return size
 
     def close(self) -> None:
         if self._renewer is not None:
