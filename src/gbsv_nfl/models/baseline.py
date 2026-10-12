@@ -1536,6 +1536,25 @@ def _line_provenance_for_row(row: pd.Series, line_column: str) -> dict[str, obje
     }
 
 
+
+def calibrate_unanchored_regression_mu(
+    mu: float,
+    *,
+    train_mean: float,
+    kind: str,
+) -> float:
+    """Shrink unanchored continuous preds toward the training mean.
+
+    When market lines are missing, ridge features (EPA/travel/weather) can push
+    margins far from the historical mean (e.g. +7.5 vs ~+2) while totals sit on
+    the low training mean (~47 vs a 54.5 MNF number). Without using market
+    inputs, pull toward ``train_mean`` so published point estimates stay sane.
+    """
+    # Spread over-scales harder when unanchored; totals get a milder pull.
+    shrink_to_mean = 0.70 if kind == "spread" else 0.40
+    return float(train_mean + (1.0 - shrink_to_mean) * (mu - train_mean))
+
+
 def walk_forward_regress_predict(
     df: pd.DataFrame,
     target: str,
@@ -1658,6 +1677,11 @@ def walk_forward_regress_predict(
             mu = float(mu_values[i])
             line_value = row.get(line_column)
             line = float(line_value) if pd.notna(line_value) else None
+            mu_raw = mu
+            if line is None:
+                mu = calibrate_unanchored_regression_mu(
+                    mu, train_mean=train_mean, kind=kind
+                )
             outcome_actual = row["_outcome"]
             actual = row.get(target)
             pred: dict[str, Any] = {
@@ -1667,6 +1691,8 @@ def walk_forward_regress_predict(
                 "model_kind": "regression",
                 "regression_kind": kind,
                 "mu": mu,
+                "mu_raw": mu_raw,
+                "mu_calibrated_unanchored": line is None and mu != mu_raw,
                 "sigma": sigma,
                 "ridge_alpha": ridge_alpha,
                 "train_outcome_mean": train_mean,
