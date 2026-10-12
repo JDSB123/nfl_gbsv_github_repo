@@ -39,8 +39,8 @@ def test_hydrate_live_observation_store_missing_blob(tmp_path: Path) -> None:
 
 
 def test_check_odds_freshness_sees_recent_local_store(tmp_path: Path) -> None:
-    from gbsv_nfl.domain.models import OddsObservation
     from gbsv_nfl.domain.markets import Market, Segment
+    from gbsv_nfl.domain.models import OddsObservation
 
     store = ObservationStore(tmp_path)
     now = datetime(2026, 10, 12, 16, 0, tzinfo=UTC)
