@@ -1,5 +1,6 @@
 """Capture one evidence-backed, directly quoted NFL odds snapshot."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -22,7 +23,10 @@ from gbsv_nfl.providers.the_odds_api import (
 )
 from gbsv_nfl.storage.observations import ObservationStore, ObservationWriteResult
 
+logger = logging.getLogger(__name__)
+
 KICKOFF_MATCH_TOLERANCE = timedelta(minutes=10)
+KICKOFF_MATCH_TOLERANCE_RELAXED = timedelta(minutes=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +68,7 @@ def precheck_event_markets(
     region: str = "us",
 ) -> MarketAvailability:
     """1-credit market discovery before requesting full odds.
-    
+
     Returns which documented markets and bookmakers are currently available
     for this event, allowing the caller to request only what exists and
     avoid wasting credits on unavailable markets.
@@ -77,7 +81,7 @@ def precheck_event_markets(
             available_bookmakers=(),
             quota_header_names=tuple(sorted(response.quota)),
         )
-    
+
     bookmakers_data = response.data.get("bookmakers", [])
     if not isinstance(bookmakers_data, list):
         return MarketAvailability(
@@ -86,28 +90,28 @@ def precheck_event_markets(
             available_bookmakers=(),
             quota_header_names=tuple(sorted(response.quota)),
         )
-    
+
     available_markets: set[str] = set()
     available_bookmakers: set[str] = set()
-    
+
     for bookmaker in bookmakers_data:
         if not isinstance(bookmaker, dict):
             continue
         book_key = bookmaker.get("key")
         if isinstance(book_key, str):
             available_bookmakers.add(book_key)
-        
+
         markets = bookmaker.get("markets", [])
         if not isinstance(markets, list):
             continue
-        
+
         for market in markets:
             if not isinstance(market, dict):
                 continue
             market_key = market.get("key")
             if isinstance(market_key, str):
                 available_markets.add(market_key)
-    
+
     return MarketAvailability(
         provider_event_id=provider_event_id,
         available_markets=tuple(sorted(available_markets)),
@@ -292,7 +296,7 @@ def capture_next_odds_snapshots_enhanced(
     enable_player_props: bool = False,
 ) -> OddsSnapshotMultiIngestion:
     """Enhanced capture with market precheck and batched bookmaker requests.
-    
+
     Uses 1-credit precheck per event to discover available markets, then
     requests only what exists using efficient named-bookmaker batching.
     """
@@ -399,7 +403,7 @@ def capture_event_with_precheck_and_batching(
     enable_player_props: bool = False,
 ) -> OddsSnapshotIngestion:
     """Enhanced event capture with market precheck and batched bookmaker requests.
-    
+
     Flow:
     1. Market precheck (1 credit) to discover available markets/books
     2. Request only available main+period markets from region
@@ -407,7 +411,7 @@ def capture_event_with_precheck_and_batching(
     4. If sharp batch enabled, request Pinnacle via eu region or named bookmakers
     5. If exchange batch enabled, request exchanges via us_ex or named bookmakers
     6. If player props enabled and available, request props (storage only)
-    
+
     Named bookmaker batching: up to 10 bookmakers = 1 credit per market.
     This minimizes credits compared to full-region requests when targeting
     specific sharp/exchange books.
@@ -416,20 +420,17 @@ def capture_event_with_precheck_and_batching(
     availability = precheck_event_markets(adapter, provider_event_id, region=region)
     if not availability.available_markets:
         raise ValueError("event market precheck returned no markets")
-    
+
     all_observations: list[OddsObservation] = []
     all_dropped: list[DroppedQuote] = []
     all_quota_names: set[str] = set(availability.quota_header_names)
-    
+
     # 2. Main + period markets (spreads, totals, ML, team totals for 1Q/1H/FG)
     main_period_keys = tuple(
-        key for key in DOCUMENTED_REQUEST_MARKET_KEYS
-        if key in availability.available_markets
+        key for key in DOCUMENTED_REQUEST_MARKET_KEYS if key in availability.available_markets
     )
     if main_period_keys:
-        main_response = adapter.fetch_event_odds(
-            provider_event_id, main_period_keys, region=region
-        )
+        main_response = adapter.fetch_event_odds(provider_event_id, main_period_keys, region=region)
         all_quota_names.update(main_response.quota)
         if isinstance(main_response.data, dict) and main_response.raw_payload_ref:
             normalized = normalize_event_odds(
@@ -440,16 +441,14 @@ def capture_event_with_precheck_and_batching(
             )
             all_observations.extend(normalized.observations)
             all_dropped.extend(normalized.dropped)
-    
+
     # 3. Alternates with US main batch (DK, FD, MGM, Hard Rock)
     if enable_alternates:
         alternate_keys = tuple(
-            key for key in ALTERNATE_MARKET_KEYS
-            if key in availability.available_markets
+            key for key in ALTERNATE_MARKET_KEYS if key in availability.available_markets
         )
         us_books = tuple(
-            book for book in US_MAIN_BATCH
-            if book in availability.available_bookmakers
+            book for book in US_MAIN_BATCH if book in availability.available_bookmakers
         )
         if alternate_keys and us_books:
             try:
@@ -471,7 +470,7 @@ def capture_event_with_precheck_and_batching(
                     all_dropped.extend(normalized.dropped)
             except httpx.HTTPStatusError:
                 pass  # Alternates may not be available for all events
-    
+
     # 4. Sharp batch (Pinnacle via eu region)
     if enable_sharp_batch and "pinnacle" in availability.available_bookmakers:
         sharp_regions = validate_regions("eu")
@@ -491,12 +490,11 @@ def capture_event_with_precheck_and_batching(
                 all_dropped.extend(normalized.dropped)
         except httpx.HTTPStatusError:
             pass
-    
+
     # 5. Exchange batch via us_ex region or named bookmakers
     if enable_exchange_batch:
         exchange_books = tuple(
-            book for book in EXCHANGE_BATCH
-            if book in availability.available_bookmakers
+            book for book in EXCHANGE_BATCH if book in availability.available_bookmakers
         )
         if exchange_books:
             try:
@@ -517,12 +515,11 @@ def capture_event_with_precheck_and_batching(
                     all_dropped.extend(normalized.dropped)
             except (httpx.HTTPStatusError, ValueError):
                 pass  # us_ex may not be in configured regions
-    
+
     # 6. Player props (storage only, behind flag)
     if enable_player_props:
         prop_keys = tuple(
-            key for key in PLAYER_PROP_MARKET_KEYS
-            if key in availability.available_markets
+            key for key in PLAYER_PROP_MARKET_KEYS if key in availability.available_markets
         )
         if prop_keys:
             try:
@@ -536,10 +533,10 @@ def capture_event_with_precheck_and_batching(
                     pass
             except httpx.HTTPStatusError:
                 pass
-    
+
     if not all_observations:
         raise ValueError("no observations captured from any batch")
-    
+
     silver = observation_store.persist_normalized(all_observations, all_dropped)
     return OddsSnapshotIngestion(
         game_id=record.game.game_id,
@@ -631,9 +628,7 @@ def capture_upcoming_odds_snapshots(
         try:
             sport_odds_response = adapter.fetch_sport_odds(market_keys, region=region)
             requested_market_keys = market_keys
-            market_request_attempts.append(
-                {"market_keys": list(market_keys), "status": "accepted"}
-            )
+            market_request_attempts.append({"market_keys": list(market_keys), "status": "accepted"})
             break
         except httpx.HTTPStatusError as error:
             if error.response.status_code != 422:
@@ -762,7 +757,24 @@ def _select_upcoming_matching_events(
         try:
             kickoff = _parse_utc(_required_string(value, "commence_time"))
             record = _match_event_to_schedule(value, schedule_records)
-        except ValueError:
+        except ValueError as error:
+            # Log unmatched events instead of silently skipping
+            try:
+                event_id = value.get("id", "unknown")
+                home_team = value.get("home_team", "unknown")
+                away_team = value.get("away_team", "unknown")
+                commence_time = value.get("commence_time", "unknown")
+                logger.warning(
+                    "Unmatched event skipped: event_id=%s, home=%s, away=%s, "
+                    "commence_time=%s, reason=%s",
+                    event_id,
+                    home_team,
+                    away_team,
+                    commence_time,
+                    str(error),
+                )
+            except Exception:
+                logger.warning("Unmatched event skipped (error extracting details): %s", str(error))
             continue
         if kickoff >= now_utc:
             candidates.append((kickoff, value, record))
@@ -776,18 +788,50 @@ def _match_event_to_schedule(
     home_team_id = resolve_team(_required_string(event, "home_team")).team_id
     away_team_id = resolve_team(_required_string(event, "away_team")).team_id
     kickoff = _parse_utc(_required_string(event, "commence_time"))
-    matches = tuple(
+
+    # First try strict tolerance
+    strict_matches = tuple(
         record
         for record in schedule_records
         if record.game.home_team_id == home_team_id
         and record.game.away_team_id == away_team_id
         and abs(record.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_TOLERANCE
     )
-    if len(matches) != 1:
-        raise ValueError(
-            "Odds API event did not match exactly one canonical schedule game by teams and kickoff"
+    if len(strict_matches) == 1:
+        return strict_matches[0]
+
+    # If no strict match, try relaxed tolerance for same teams
+    team_matches = tuple(
+        record
+        for record in schedule_records
+        if record.game.home_team_id == home_team_id
+        and record.game.away_team_id == away_team_id
+        and abs(record.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_TOLERANCE_RELAXED
+    )
+
+    if len(team_matches) == 1:
+        offset = abs(team_matches[0].game.scheduled_start_utc - kickoff)
+        logger.info(
+            "Matched event with relaxed kickoff tolerance: game_id=%s, offset=%s",
+            team_matches[0].game.game_id,
+            offset,
         )
-    return matches[0]
+        return team_matches[0]
+
+    if len(team_matches) > 1:
+        # Pick the closest match
+        closest = min(team_matches, key=lambda r: abs(r.game.scheduled_start_utc - kickoff))
+        offset = abs(closest.game.scheduled_start_utc - kickoff)
+        logger.info(
+            "Matched event to closest candidate with relaxed tolerance: game_id=%s, offset=%s",
+            closest.game.game_id,
+            offset,
+        )
+        return closest
+
+    raise ValueError(
+        "Odds API event did not match exactly one canonical schedule game by teams and kickoff"
+    )
 
 
 def _documented_returned_market_keys(payload: Any) -> tuple[str, ...]:

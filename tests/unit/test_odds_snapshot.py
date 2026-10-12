@@ -10,6 +10,7 @@ from gbsv_nfl.domain.models import CanonicalGame, GameStatus
 from gbsv_nfl.ingestion.odds_snapshot import (
     _documented_returned_market_keys,
     _match_event_to_schedule,
+    _select_upcoming_matching_events,
     capture_next_odds_snapshot,
     capture_next_odds_snapshots,
     capture_upcoming_odds_snapshots,
@@ -71,11 +72,91 @@ def test_event_match_rejects_ambiguous_or_distant_kickoff() -> None:
     event = {
         "home_team": "Seattle Seahawks",
         "away_team": "New England Patriots",
-        "commence_time": "2026-09-10T00:30:01Z",
+        "commence_time": "2026-09-10T00:46:00Z",  # 31 minutes after scheduled
     }
 
     with pytest.raises(ValueError, match="exactly one"):
         _match_event_to_schedule(event, (_schedule_record(),))
+
+
+def test_event_match_accepts_15_minute_offset_with_relaxed_tolerance() -> None:
+    """Test that events with 15-minute kickoff differences are matched when teams align."""
+    event = {
+        "home_team": "Seattle Seahawks",
+        "away_team": "New England Patriots",
+        "commence_time": "2026-09-10T00:30:00Z",  # 15 minutes after scheduled 00:15
+    }
+
+    result = _match_event_to_schedule(event, (_schedule_record(),))
+    assert result.game.game_id == "game-1"
+
+
+def test_event_match_picks_closest_candidate_when_multiple_within_relaxed_tolerance() -> None:
+    """When multiple games match relaxed tolerance, pick the closest."""
+    # Create two games with the same teams but different kickoffs
+    record1 = _schedule_record()
+    game2 = record1.game.model_copy(
+        update={
+            "game_id": "game-2",
+            "scheduled_start_utc": datetime(2026, 9, 10, 0, 45, tzinfo=UTC),
+        }
+    )
+    record2 = cast(NflverseScheduleRecord, SimpleNamespace(game=game2))
+
+    # Event at 00:35 is closer to game-2 (00:45) than game-1 (00:15)
+    event = {
+        "home_team": "Seattle Seahawks",
+        "away_team": "New England Patriots",
+        "commence_time": "2026-09-10T00:35:00Z",
+    }
+
+    result = _match_event_to_schedule(event, (record1, record2))
+    assert result.game.game_id == "game-2"
+
+
+def test_event_match_still_rejects_beyond_30_minute_tolerance() -> None:
+    """Events beyond 30-minute tolerance should still be rejected."""
+    event = {
+        "home_team": "Seattle Seahawks",
+        "away_team": "New England Patriots",
+        "commence_time": "2026-09-10T00:46:00Z",  # 31 minutes after scheduled 00:15
+    }
+
+    with pytest.raises(ValueError, match="exactly one"):
+        _match_event_to_schedule(event, (_schedule_record(),))
+
+
+def test_select_upcoming_events_logs_unmatched_events(caplog: pytest.LogCaptureFixture) -> None:
+    """Unmatched events should be logged with details instead of silently skipped."""
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="gbsv_nfl.ingestion.odds_snapshot")
+
+    events_payload = [
+        {
+            "id": "event-match",
+            "home_team": "Seattle Seahawks",
+            "away_team": "New England Patriots",
+            "commence_time": "2026-09-10T00:20:00Z",
+        },
+        {
+            "id": "event-nomatch",
+            "home_team": "Green Bay Packers",
+            "away_team": "Chicago Bears",
+            "commence_time": "2026-09-10T00:20:00Z",  # Teams not in schedule
+        },
+    ]
+
+    now = datetime(2026, 9, 1, tzinfo=UTC)
+    result = _select_upcoming_matching_events(events_payload, (_schedule_record(),), now)
+
+    # Only the matching event should be in results
+    assert len(result) == 1
+    assert result[0][2].game.game_id == "game-1"
+
+    # The unmatched event should be logged
+    assert any("Unmatched event skipped" in record.message for record in caplog.records)
+    assert any("event-nomatch" in record.message for record in caplog.records)
 
 
 def test_odds_snapshot_ingest_is_idempotent(tmp_path: Path) -> None:

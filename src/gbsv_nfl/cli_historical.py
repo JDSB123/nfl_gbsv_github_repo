@@ -190,13 +190,13 @@ def build_kickoff_anchored_snapshots(
             key=lambda s: cadence_to_timedelta(s) or timedelta(days=999),
             reverse=True,
         )
-        
+
         for spec in sorted_specs:
             delta = cadence_to_timedelta(spec)
             if delta is None:
                 continue
             snapshot_time = kickoff - delta
-            
+
             _add(
                 SnapshotRequest(
                     timestamp_utc=snapshot_time,
@@ -249,9 +249,7 @@ def build_backfill_plan(
     # Separate sport-level (main markets) from per-event (period markets)
     sport_level = [r for r in requests if r.markets == FEATURED_MARKET_KEYS]
     per_event = (
-        [r for r in requests if r.markets != FEATURED_MARKET_KEYS]
-        if markets_scope == "all"
-        else []
+        [r for r in requests if r.markets != FEATURED_MARKET_KEYS] if markets_scope == "all" else []
     )
 
     # Sport-level cost: 10 * markets * regions per request
@@ -295,9 +293,7 @@ def snapshot_exists(
 
 @app.command("estimate")
 def estimate_backfill_quota(
-    seasons: Annotated[
-        str, typer.Option(help="Comma-separated seasons, e.g. '2020,2021,2022'")
-    ],
+    seasons: Annotated[str, typer.Option(help="Comma-separated seasons, e.g. '2020,2021,2022'")],
     regions: Annotated[str, typer.Option(help="Comma-separated regions")] = "us,eu",
     cadence: Annotated[str, typer.Option(help="Cadence preset or custom spec")] = "default",
     markets_scope: Annotated[
@@ -341,9 +337,7 @@ def execute_backfill(
     regions: Annotated[str, typer.Option(help="Comma-separated regions")] = "us,eu",
     cadence: Annotated[str, typer.Option(help="Cadence preset or custom")] = "default",
     yes: Annotated[bool, typer.Option("--yes", help="Skip confirmation")] = False,
-    max_credits: Annotated[
-        int, typer.Option(help="Hard cap on credits to spend")
-    ] = 1_000_000,
+    max_credits: Annotated[int, typer.Option(help="Hard cap on credits to spend")] = 1_000_000,
     local_only: Annotated[
         bool, typer.Option(help="Write to local store only, skip blob upload")
     ] = False,
@@ -466,8 +460,7 @@ def _run_backfill_plan(
 
     # Load schedules
     schedules = {
-        season: NflverseSchedules(raw_store).fetch(season).records
-        for season in season_list
+        season: NflverseSchedules(raw_store).fetch(season).records for season in season_list
     }
 
     # Process sport-level requests first
@@ -516,11 +509,11 @@ def _run_backfill_plan(
                 hist_store.record_completed_snapshot(request.idempotency_key)
 
             processed += 1
-            
+
             # Incremental sync every N requests (lease renewal runs in the background)
             if sync_interval > 0 and processed % sync_interval == 0:
                 _sync_to_blob()
-            
+
             remaining = response.quota.get("x-requests-remaining")
             if remaining and int(remaining) < 100:
                 stopped_reason = "low_quota"
@@ -557,16 +550,17 @@ def _run_backfill_plan(
                 else request.timestamp_utc.year - 1
             )
             season_records = schedules.get(season_year, ())
-            
+
             # Filter to only games in this kickoff slot for per-event requests
             if request.kickoff_slot_utc:
                 slot_records = tuple(
-                    r for r in season_records
+                    r
+                    for r in season_records
                     if r.game.scheduled_start_utc == request.kickoff_slot_utc
                 )
             else:
                 slot_records = season_records
-            
+
             ingest_historical_period_snapshot(
                 adapter,
                 slot_records,
@@ -579,7 +573,7 @@ def _run_backfill_plan(
             credits_spent += estimated_cost
             hist_store.record_completed_snapshot(request.idempotency_key)
             processed += 1
-            
+
             # Incremental sync every N requests (lease renewal runs in the background)
             if sync_interval > 0 and processed % sync_interval == 0:
                 _sync_to_blob()
@@ -625,9 +619,16 @@ def _persist_historical_events(
     Quotes rejected by normalization (e.g. decimal price <= 1.0) are stored as
     dropped quotes rather than observations.
     """
+    import logging
+
     from gbsv_nfl.canonical.teams import resolve_team
     from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
-    from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
+    from gbsv_nfl.ingestion.odds_snapshot import (
+        KICKOFF_MATCH_TOLERANCE,
+        KICKOFF_MATCH_TOLERANCE_RELAXED,
+    )
+
+    logger = logging.getLogger(__name__)
 
     observations: list[OddsObservation] = []
     dropped: list[DroppedQuote] = []
@@ -642,17 +643,71 @@ def _persist_historical_events(
             kickoff = datetime.fromisoformat(
                 str(event["commence_time"]).replace("Z", "+00:00")
             ).astimezone(UTC)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError) as error:
+            # Log unmatched events
+            event_id = event.get("id", "unknown")
+            logger.warning(
+                "Historical event skipped (parsing error): event_id=%s, reason=%s",
+                event_id,
+                str(error),
+            )
             continue
 
-        matches = [
+        # Try strict tolerance first
+        strict_matches = [
             r
             for r in schedule_records
             if r.game.home_team_id == home_team_id
             and r.game.away_team_id == away_team_id
             and abs(r.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_TOLERANCE
         ]
+
+        if len(strict_matches) == 1:
+            matches = strict_matches
+        else:
+            # Try relaxed tolerance for same teams
+            team_matches = [
+                r
+                for r in schedule_records
+                if r.game.home_team_id == home_team_id
+                and r.game.away_team_id == away_team_id
+                and abs(r.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_TOLERANCE_RELAXED
+            ]
+
+            if len(team_matches) == 1:
+                offset = abs(team_matches[0].game.scheduled_start_utc - kickoff)
+                logger.info(
+                    "Historical event matched with relaxed kickoff tolerance: "
+                    "game_id=%s, offset=%s",
+                    team_matches[0].game.game_id,
+                    offset,
+                )
+                matches = team_matches
+            elif len(team_matches) > 1:
+                # Pick the closest match
+                closest = min(team_matches, key=lambda r: abs(r.game.scheduled_start_utc - kickoff))
+                offset = abs(closest.game.scheduled_start_utc - kickoff)
+                logger.info(
+                    "Historical event matched to closest candidate with relaxed "
+                    "tolerance: game_id=%s, offset=%s",
+                    closest.game.game_id,
+                    offset,
+                )
+                matches = [closest]
+            else:
+                matches = []
+
         if len(matches) != 1:
+            # Log unmatched events
+            event_id = event.get("id", "unknown")
+            logger.warning(
+                "Historical event skipped (no unique match): event_id=%s, home=%s, "
+                "away=%s, commence_time=%s",
+                event_id,
+                home_team_id,
+                away_team_id,
+                event.get("commence_time", "unknown"),
+            )
             continue
 
         normalized = normalize_event_odds(
