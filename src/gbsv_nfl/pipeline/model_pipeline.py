@@ -8,7 +8,10 @@ OPERATIONAL DESIGN:
   - Loads prediction artifact from last daily run
   - Filters to current games only
   - Fails closed if no valid artifact exists
-- Odds: Read latest stored snapshot; mark degraded if stale (don't duplicate provider calls)
+- Odds: Hydrate live store from blob, then read latest snapshot;
+  mark degraded if stale (don't duplicate provider calls)
+- Board: Rebuild predictions/latest.json after each successful run
+  (capture_limit=0)
 - Weather: Read from settings.weather_venue_limit (None = unlimited)
 """
 
@@ -106,16 +109,26 @@ def run_model_pipeline(
     weather_limit = settings.weather_venue_limit
     
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
     weather_store = WeatherStore(settings.gbsv_nfl_data_dir)
-    
+
     ingestion_errors: list[dict[str, str]] = []
     ingestion_skips: list[dict[str, str]] = []
     weather_rows_persisted = 0
-    
+
+    # 0) Hydrate live odds store from blob (ephemeral /tmp on Flex Consumption)
+    from gbsv_nfl.storage.blob_sync import hydrate_live_observation_store
+
+    hydrated_odds = hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+    if not hydrated_odds:
+        logger.warning(
+            "Live observation store was not hydrated from blob; "
+            "freshness check and market lines use local disk only"
+        )
+    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+
     # 1) Schedule (required)
     schedule = NflverseSchedules(raw_store).fetch(season)
-    
+
     # 2) Odds freshness check (read stored, don't capture)
     odds_fresh = check_odds_freshness(obs_store, now_utc, ODDS_FRESHNESS_HOURS)
     board_status = "ready"
@@ -433,6 +446,42 @@ def run_model_pipeline(
             logger.warning("Post-game enrichment failed: %s", error)
             post_game_enrichment = {"error": str(error)}
     
+    # 6) Rebuild serving board from hydrated odds (no paid capture here)
+    board_refresh: dict[str, Any] = {}
+    try:
+        from gbsv_nfl.pipeline.board import run_prediction_board
+
+        board_result = run_prediction_board(
+            settings,
+            season,
+            capture_limit=0,
+            now_utc=now_utc,
+            unlock_staking=False,
+        )
+        board_refresh = {
+            "run_id": board_result.run_id,
+            "game_count": board_result.game_count,
+            "quoted_cell_games": board_result.quoted_cell_games,
+            "board_sha256": board_result.board_sha256,
+            "output_dir": board_result.output_dir,
+        }
+        logger.info(
+            "Board refreshed after pipeline: run_id=%s games=%d quoted_games=%d",
+            board_result.run_id,
+            board_result.game_count,
+            board_result.quoted_cell_games,
+        )
+    except Exception as error:
+        logger.exception("Board refresh after pipeline failed: %s", error)
+        board_refresh = {"error": f"{type(error).__name__}: {str(error)[:300]}"}
+        ingestion_errors.append(
+            {
+                "stage": "board_refresh",
+                "error_type": type(error).__name__,
+                "error": str(error)[:300],
+            }
+        )
+
     logger.info(
         "Model pipeline complete: season=%d, window=%s, train=%s, predictions=%d, status=%s",
         season,
@@ -441,7 +490,7 @@ def run_model_pipeline(
         len(preds),
         board_status,
     )
-    
+
     return {
         "pipeline_dir": str(out_dir),
         "dataset_row_count": dataset_row_count,
@@ -453,4 +502,5 @@ def run_model_pipeline(
         "train_models": train_models,
         "odds_fresh": odds_fresh,
         "board_status": board_status,
+        "board_refresh": board_refresh,
     }

@@ -234,13 +234,33 @@ def test_bootstrap_training_when_no_artifact_exists(tmp_path: Path) -> None:
     with (
         patch("gbsv_nfl.pipeline.model_pipeline.NflverseSchedules"),
         patch("gbsv_nfl.pipeline.model_pipeline.ObservationStore"),
+        patch(
+            "gbsv_nfl.storage.blob_sync.hydrate_live_observation_store",
+            return_value=True,
+        ),
         patch("gbsv_nfl.pipeline.model_pipeline.check_odds_freshness", return_value=True),
         patch("gbsv_nfl.pipeline.model_pipeline.build_dataset") as mock_dataset,
         patch(
             "gbsv_nfl.pipeline.model_pipeline.predict_target_with_variant",
             return_value=[],
         ),
+        patch("gbsv_nfl.pipeline.board.run_prediction_board") as mock_board,
     ):
+        from gbsv_nfl.pipeline.board import BoardRunResult
+
+        mock_board.return_value = BoardRunResult(
+            run_id="test",
+            model_version="pred-v1.0.0",
+            season=2026,
+            game_count=0,
+            cell_count=0,
+            quoted_cell_games=0,
+            full_15_union_count=0,
+            full_15_book_game_count=0,
+            capture=None,
+            output_dir=str(tmp_path / "predictions"),
+            board_sha256="abc",
+        )
         mock_df = pd.DataFrame({"season": [2026], "week": [1]})
         mock_dataset.return_value = mock_df
 
