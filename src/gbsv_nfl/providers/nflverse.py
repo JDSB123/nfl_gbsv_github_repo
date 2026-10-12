@@ -4,9 +4,12 @@ import csv
 import hashlib
 import io
 import json
+import logging
+import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -18,6 +21,8 @@ from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation, canonical_
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, ProviderEventMapping
 from gbsv_nfl.storage.raw import RawObjectStore, RawPayloadRef
 from gbsv_nfl.telemetry import create_resilient_instrumented_client
+
+logger = logging.getLogger(__name__)
 
 PROVIDER = "nflverse"
 SOURCE_REPOSITORY = "https://github.com/nflverse/nfldata"
@@ -36,6 +41,7 @@ SOURCE_ODDS_COLUMNS = frozenset(
         "over_odds",
     }
 )
+COMMIT_CACHE_TTL_HOURS = 12
 EXPECTED_COLUMNS = (
     "game_id",
     "season",
@@ -138,6 +144,71 @@ class NflverseScheduleIngestion:
     records: tuple[NflverseScheduleRecord, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _CommitCacheEntry:
+    commit_sha: str
+    cached_at_utc: datetime
+    metadata: Any
+
+
+class _CommitCache:
+    """In-memory and blob-backed cache for GitHub commit lookups to avoid rate limits."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self._data_dir = data_dir
+        self._memory_cache: _CommitCacheEntry | None = None
+        self._cache_file = data_dir / "cache" / "nflverse_latest_commit.json"
+
+    def get(self) -> _CommitCacheEntry | None:
+        if self._memory_cache is not None:
+            age = datetime.now(UTC) - self._memory_cache.cached_at_utc
+            if age < timedelta(hours=COMMIT_CACHE_TTL_HOURS):
+                logger.debug(
+                    "GitHub commit cache hit (memory): sha=%s", self._memory_cache.commit_sha[:8]
+                )
+                return self._memory_cache
+        if self._cache_file.exists():
+            try:
+                with open(self._cache_file, encoding="utf-8") as f:
+                    data = json.load(f)
+                cached_at = datetime.fromisoformat(data["cached_at_utc"])
+                age = datetime.now(UTC) - cached_at
+                if age < timedelta(hours=COMMIT_CACHE_TTL_HOURS):
+                    entry = _CommitCacheEntry(
+                        commit_sha=data["commit_sha"],
+                        cached_at_utc=cached_at,
+                        metadata=data["metadata"],
+                    )
+                    self._memory_cache = entry
+                    logger.debug("GitHub commit cache hit (blob): sha=%s", entry.commit_sha[:8])
+                    return entry
+            except Exception as error:
+                logger.warning("Failed to load GitHub commit cache: %s", error)
+        return None
+
+    def set(self, commit_sha: str, metadata: Any) -> None:
+        entry = _CommitCacheEntry(
+            commit_sha=commit_sha,
+            cached_at_utc=datetime.now(UTC),
+            metadata=metadata,
+        )
+        self._memory_cache = entry
+        try:
+            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._cache_file, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "commit_sha": commit_sha,
+                        "cached_at_utc": entry.cached_at_utc.isoformat(),
+                        "metadata": metadata,
+                    },
+                    f,
+                )
+            logger.debug("Cached GitHub commit: sha=%s", commit_sha[:8])
+        except Exception as error:
+            logger.warning("Failed to persist GitHub commit cache: %s", error)
+
+
 class NflverseSchedules:
     def __init__(
         self,
@@ -151,19 +222,63 @@ class NflverseSchedules:
             timeout=timeout_seconds,
             max_retries=3,
             follow_redirects=True,
-            headers={"User-Agent": "gbsv-nfl-schedule-ingestion/0.1"},
+            headers=self._build_headers(),
         )
+        self._commit_cache = _CommitCache(raw_store.root)
+
+    def _build_headers(self) -> dict[str, str]:
+        headers = {"User-Agent": "gbsv-nfl-schedule-ingestion/0.1"}
+        github_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if github_token:
+            headers["Authorization"] = f"token {github_token}"
+        return headers
 
     def fetch(self, season: int) -> NflverseScheduleIngestion:
         retrieved_at = datetime.now(UTC)
-        metadata_response = self._client.get(
-            COMMIT_API_URL,
-            params={"path": "data/games.csv", "per_page": "1"},
-        )
-        metadata_response.raise_for_status()
-        metadata = cast(Any, metadata_response.json())
-        commit_sha = _extract_commit_sha(metadata)
-        metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+        cached = self._commit_cache.get()
+        if cached is not None:
+            commit_sha = cached.commit_sha
+            metadata = cached.metadata
+            metadata_ref = self._raw_store.persist(PROVIDER, metadata, cached.cached_at_utc)
+        else:
+            try:
+                metadata_response = self._client.get(
+                    COMMIT_API_URL,
+                    params={"path": "data/games.csv", "per_page": "1"},
+                )
+                metadata_response.raise_for_status()
+                metadata = cast(Any, metadata_response.json())
+                commit_sha = _extract_commit_sha(metadata)
+                self._commit_cache.set(commit_sha, metadata)
+                metadata_ref = self._raw_store.persist(PROVIDER, metadata, retrieved_at)
+                logger.info("Fetched latest GitHub commit: sha=%s", commit_sha[:8])
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code in {403, 429}:
+                    logger.warning(
+                        "GitHub API rate limit hit (status=%d), "
+                        "attempting stale-while-error fallback",
+                        error.response.status_code,
+                    )
+                    stale = self._get_stale_cache()
+                    if stale is not None:
+                        commit_sha = stale.commit_sha
+                        metadata = stale.metadata
+                        metadata_ref = self._raw_store.persist(
+                            PROVIDER, metadata, stale.cached_at_utc
+                        )
+                        logger.info(
+                            "Using stale GitHub commit cache (age=%s): sha=%s",
+                            datetime.now(UTC) - stale.cached_at_utc,
+                            commit_sha[:8],
+                        )
+                    else:
+                        raise ValueError(
+                            f"GitHub API rate limit exceeded and no cached commit "
+                            f"available: {error}"
+                        ) from error
+                else:
+                    raise
+
         immutable_url = (
             f"https://raw.githubusercontent.com/nflverse/nfldata/{commit_sha}/data/games.csv"
         )
@@ -185,6 +300,23 @@ class NflverseSchedules:
         )
         records = normalize_schedule_csv(csv_payload, season=season, artifact=artifact)
         return NflverseScheduleIngestion(artifact=artifact, season=season, records=records)
+
+    def _get_stale_cache(self) -> _CommitCacheEntry | None:
+        """Get cached commit even if expired, for stale-while-error fallback."""
+        if self._commit_cache._memory_cache is not None:
+            return self._commit_cache._memory_cache
+        if self._commit_cache._cache_file.exists():
+            try:
+                with open(self._commit_cache._cache_file, encoding="utf-8") as f:
+                    data = json.load(f)
+                return _CommitCacheEntry(
+                    commit_sha=data["commit_sha"],
+                    cached_at_utc=datetime.fromisoformat(data["cached_at_utc"]),
+                    metadata=data["metadata"],
+                )
+            except Exception as error:
+                logger.warning("Failed to load stale GitHub commit cache: %s", error)
+        return None
 
 
 def normalize_schedule_csv(
@@ -263,7 +395,7 @@ def _normalize_row(
     )
     venue_source_id = _required(row, "stadium_id")
     stadium_name = _required(row, "stadium")
-    
+
     # For neutral-site games, nflverse often has the wrong stadium_id (home team's stadium)
     # but the correct stadium name. Map known international venues by name.
     if location == "Neutral":
@@ -281,7 +413,7 @@ def _normalize_row(
         elif "deutsche" in name_lower or "frankfurt" in name_lower:
             venue_source_id = "FRA00"  # Germany venue
         # Otherwise keep the provided stadium_id (may be US neutral site)
-    
+
     venue_id = canonical_venue_id(venue_source_id)
     status = _status_from_scores(row, source_game_id)
     game = CanonicalGame(
