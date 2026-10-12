@@ -17,7 +17,10 @@ from gbsv_nfl.concurrency.locks import (
     lock_blob_name,
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
+from gbsv_nfl.pipeline.board import run_prediction_board
 from gbsv_nfl.pipeline.kickoff_windows import (
+    KICKOFF_LEAD_TIME_MINUTES,
+    PREGAME_BOARD_LEAD_TIME_MINUTES,
     detect_upcoming_kickoff_windows,
     get_current_nfl_season,
     get_daily_pipeline_window,
@@ -26,7 +29,11 @@ from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.blob_sync import publish_artifacts
+from gbsv_nfl.storage.blob_sync import (
+    hydrate_live_observation_store,
+    persist_data_dir,
+    publish_artifacts,
+)
 from gbsv_nfl.storage.observations import ObservationStore
 from gbsv_nfl.storage.raw import RawObjectStore
 
@@ -358,6 +365,49 @@ def run_model_pipeline_with_idempotency(
         raise
 
 
+
+def _refresh_prediction_board_lean(
+    settings: Settings,
+    season: int,
+    *,
+    reason: str,
+) -> dict[str, Any]:
+    """Hydrate odds and rebuild predictions/latest.json without a full model pipeline.
+
+    Flex HTTP and cold /tmp make full hydrate_data_dir / model runs unreliable for
+    board freshness. Kickoff timers call this so the board updates before games even
+    when the heavier predict path stalls.
+    """
+    hydrated = hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+    board_result = run_prediction_board(
+        settings,
+        season,
+        capture_limit=0,
+        unlock_staking=settings.gbsv_nfl_unlock_staking,
+    )
+    persisted = persist_data_dir(settings.gbsv_nfl_data_dir)
+    logger.info(
+        "BOARD_REFRESH_LEAN: reason=%s, season=%d, hydrated_odds=%s, run_id=%s, "
+        "games=%d, persisted=%d",
+        reason,
+        season,
+        hydrated,
+        board_result.run_id,
+        board_result.game_count,
+        persisted,
+    )
+    return {
+        "status": "executed",
+        "reason": reason,
+        "hydrated_odds": hydrated,
+        "run_id": board_result.run_id,
+        "game_count": board_result.game_count,
+        "board_sha256": board_result.board_sha256,
+        "persisted_blob_count": persisted,
+        "staking_policy": "PASS",
+    }
+
+
 def check_and_run_model_pipeline_windows(
     settings: Settings,
     now: datetime,
@@ -385,6 +435,58 @@ def check_and_run_model_pipeline_windows(
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
 
     executed_windows = []
+
+    # Cold /tmp: pull live odds before schedule-driven window checks / board rebuilds.
+    try:
+        hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+    except Exception as error:
+        logger.warning("Failed to hydrate live odds before window check: %s", error)
+
+    # Lean board refresh whenever any game is inside the pregame lead (default 6h),
+    # so Thu/Sun/Mon boards are not left on yesterday's latest.json all afternoon.
+    pregame_windows = detect_upcoming_kickoff_windows(
+        now,
+        season,
+        raw_store,
+        lead_time_minutes=PREGAME_BOARD_LEAD_TIME_MINUTES,
+    )
+    if pregame_windows:
+        game_ids = sorted({gid for window in pregame_windows for gid in window.game_ids})
+        logger.info(
+            "PIPELINE_WINDOW_DETECTED: type=pregame_board, count=%d, lead_minutes=%d, "
+            "games=%s, season=%d",
+            len(pregame_windows),
+            PREGAME_BOARD_LEAD_TIME_MINUTES,
+            game_ids,
+            season,
+        )
+        try:
+            board_result = _refresh_prediction_board_lean(
+                settings,
+                season,
+                reason=(
+                    f"pregame_lead_{PREGAME_BOARD_LEAD_TIME_MINUTES}m:"
+                    f"{len(game_ids)}_games"
+                ),
+            )
+            executed_windows.append(
+                {
+                    "window_type": "pregame_board",
+                    "window_key": f"pregame-board:{season}:{now.strftime('%Y-%m-%d-%H')}",
+                    "game_ids": game_ids,
+                    "result": board_result,
+                }
+            )
+        except Exception as error:
+            logger.exception("BOARD_REFRESH_LEAN failed during pregame window: %s", error)
+            executed_windows.append(
+                {
+                    "window_type": "pregame_board",
+                    "window_key": f"pregame-board:{season}:{now.strftime('%Y-%m-%d-%H')}",
+                    "game_ids": game_ids,
+                    "error": str(error)[:500],
+                }
+            )
 
     # Check daily window
     daily_window = get_daily_pipeline_window(now, season)
@@ -461,6 +563,19 @@ def check_and_run_model_pipeline_windows(
                 window.kickoff_utc.isoformat(),
             )
             try:
+                # Board first (fast, Flex-safe); full predict may still stall on weather.
+                try:
+                    _refresh_prediction_board_lean(
+                        settings,
+                        season,
+                        reason=f"kickoff_window:{window.window_key}",
+                    )
+                except Exception as board_error:
+                    logger.warning(
+                        "Kickoff lean board refresh failed for %s: %s",
+                        window.window_key,
+                        board_error,
+                    )
                 result = run_model_pipeline_with_idempotency(
                     settings=settings,
                     season=season,
@@ -515,6 +630,8 @@ def check_and_run_model_pipeline_windows(
         "checked_at_utc": now.isoformat(),
         "season": season,
         "windows_detected": len(executed_windows),
+        "kickoff_lead_minutes": KICKOFF_LEAD_TIME_MINUTES,
+        "pregame_board_lead_minutes": PREGAME_BOARD_LEAD_TIME_MINUTES,
         "windows": executed_windows,
     }
 
