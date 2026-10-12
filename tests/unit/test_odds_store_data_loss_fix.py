@@ -338,17 +338,17 @@ class TestLoggingRedaction:
 
 
 class TestScheduledOddsIngestionEnabledDefault:
-    """Test that SCHEDULED_ODDS_INGESTION_ENABLED defaults to false in Bicep."""
+    """Test that Bicep re-enables SCHEDULED_ODDS_INGESTION_ENABLED after the PR 592 guards."""
     
-    def test_bicep_sets_scheduled_ingestion_to_false(self) -> None:
-        """infra/resources.bicep should set SCHEDULED_ODDS_INGESTION_ENABLED=false."""
+    def test_bicep_sets_scheduled_ingestion_to_true(self) -> None:
+        """infra/resources.bicep should set SCHEDULED_ODDS_INGESTION_ENABLED=true."""
         bicep_path = Path("infra/resources.bicep")
         assert bicep_path.exists(), "resources.bicep not found"
         
         content = bicep_path.read_text()
         
-        # Should contain the setting set to 'false'
-        assert "SCHEDULED_ODDS_INGESTION_ENABLED: 'false'" in content
+        # Should contain the setting set to 'true'
+        assert "SCHEDULED_ODDS_INGESTION_ENABLED: 'true'" in content
         
-        # Should NOT contain it set to 'true'
-        assert "SCHEDULED_ODDS_INGESTION_ENABLED: 'true'" not in content
+        # Should NOT contain it set to 'false'
+        assert "SCHEDULED_ODDS_INGESTION_ENABLED: 'false'" not in content
