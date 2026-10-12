@@ -39,7 +39,8 @@ def test_hydrate_live_observation_store_missing_blob(tmp_path: Path) -> None:
 
 
 def test_check_odds_freshness_sees_recent_local_store(tmp_path: Path) -> None:
-    from gbsv_nfl.domain.models import Market, OddsObservation, Segment
+    from gbsv_nfl.domain.models import OddsObservation
+    from gbsv_nfl.domain.markets import Market, Segment
 
     store = ObservationStore(tmp_path)
     now = datetime(2026, 10, 12, 16, 0, tzinfo=UTC)
@@ -69,10 +70,43 @@ def test_check_odds_freshness_sees_recent_local_store(tmp_path: Path) -> None:
     assert check_odds_freshness(store, later, freshness_hours=4) is False
 
 
-def test_home_win_null_when_market_anchor_missing() -> None:
-    from tests.unit.test_models import _build_frame
+def _frame_with_partial_market_anchors() -> pd.DataFrame:
+    """Minimal walk-forward frame; every third row lacks market_home_prob_novig."""
+    rows: list[dict[str, object]] = []
+    for week in (1, 2, 3, 4):
+        for game_idx in range(30):
+            rows.append(
+                {
+                    "game_id": f"game_2025_{week}_{game_idx}",
+                    "season": 2025,
+                    "week": week,
+                    "home_win": 1 if game_idx % 2 == 0 else 0,
+                    "rest_diff": 0,
+                    "div_game": False,
+                    "short_week": False,
+                    "market_home_prob_novig": (
+                        None if game_idx % 3 == 0 else 0.5 + game_idx / 100.0
+                    ),
+                    "home_off_epa_roll_3": 0.01,
+                    "away_off_epa_roll_3": -0.01,
+                    "home_def_epa_roll_3": 0.0,
+                    "away_def_epa_roll_3": 0.0,
+                    "home_qb_out_prior": 0.0,
+                    "away_qb_out_prior": 0.0,
+                    "away_travel_miles": 500.0,
+                    "home_travel_miles": 0.0,
+                    "away_tz_shift_hours": 0.0,
+                    "temp": 70.0,
+                    "wind": 5.0,
+                    "home_skill_out_prior": 0.0,
+                    "away_skill_out_prior": 0.0,
+                }
+            )
+    return pd.DataFrame(rows)
 
-    df = _build_frame()
+
+def test_home_win_null_when_market_anchor_missing() -> None:
+    df = _frame_with_partial_market_anchors()
     preds = walk_forward_train_predict(df, "home_win")
     missing = [p for p in preds if p.get("market_home_prob_novig") is None]
     present = [p for p in preds if p.get("market_home_prob_novig") is not None]
