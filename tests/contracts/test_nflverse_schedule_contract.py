@@ -98,8 +98,9 @@ def test_fetch_resolves_commit_then_preserves_exact_immutable_csv(tmp_path: Path
 def test_fetch_fails_when_immutable_commit_resolution_is_rate_limited(
     tmp_path: Path,
 ) -> None:
+    """When GitHub rate limits and no cache exists, fetch should raise ValueError."""
     respx.get(COMMIT_API_URL).mock(return_value=httpx.Response(403, text="rate limit exceeded"))
-    with pytest.raises(httpx.HTTPStatusError, match="403 Forbidden"):
+    with pytest.raises(ValueError, match="GitHub API rate limit exceeded"):
         NflverseSchedules(RawObjectStore(tmp_path)).fetch(2026)
 
 
