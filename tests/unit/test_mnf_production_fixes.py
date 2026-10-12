@@ -208,3 +208,42 @@ def test_run_model_pipeline_hydrates_odds_and_refreshes_board(tmp_path: Path) ->
     assert mock_board.call_args.kwargs["capture_limit"] == 0
     assert result["board_refresh"]["run_id"] == "20261012T030000Z"
     assert (tmp_path / "pipeline" / "2026-10-12" / "predictions.json").exists()
+
+
+def test_evaluate_baseline_skips_null_calibrated(tmp_path: Path) -> None:
+    """Metrics must ignore null p_calibrated rows (no NaN into sklearn)."""
+    from gbsv_nfl.models.baseline import evaluate_baseline
+
+    preds = [
+        {
+            "game_id": "g1",
+            "actual": 1,
+            "p_calibrated": None,
+            "clv": None,
+        },
+        {
+            "game_id": "g2",
+            "actual": 0,
+            "p_calibrated": 0.4,
+            "clv": None,
+        },
+        {
+            "game_id": "g3",
+            "actual": 1,
+            "p_calibrated": 0.7,
+            "clv": None,
+        },
+    ]
+    with patch(
+        "gbsv_nfl.models.baseline.build_dataset",
+        return_value=pd.DataFrame({"home_win": [1, 0, 1]}),
+    ), patch(
+        "gbsv_nfl.models.baseline.walk_forward_train_predict",
+        return_value=preds,
+    ):
+        metrics = evaluate_baseline(tmp_path, "ml", 2025)
+    assert metrics["n"] == 3
+    assert metrics["n_priced"] == 2
+    assert metrics["logloss"] is not None
+    assert metrics["brier"] is not None
+    assert 0.0 <= float(metrics["hit_rate"]) <= 1.0

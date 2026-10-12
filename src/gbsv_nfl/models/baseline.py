@@ -1913,10 +1913,19 @@ def evaluate_baseline(
     else:
         preds_df = pd.DataFrame(predictions)
         labeled_df = preds_df[preds_df["actual"].isin((0, 1))].copy()
+        # Rows without a market anchor intentionally carry null calibrated
+        # probabilities; score metrics only on finite priced rows.
+        if "p_calibrated" in labeled_df.columns:
+            priced_df = labeled_df[
+                pd.to_numeric(labeled_df["p_calibrated"], errors="coerce").notna()
+            ].copy()
+        else:
+            priced_df = labeled_df.iloc[0:0].copy()
 
-        if labeled_df.empty:
+        if priced_df.empty:
             metrics = {
                 "n": len(predictions),
+                "n_priced": 0,
                 "logloss": None,
                 "brier": None,
                 "clv_mean": None,
@@ -1928,10 +1937,10 @@ def evaluate_baseline(
                 json.dump(metrics, f, indent=2)
             return metrics
 
-        y_true = labeled_df["actual"].astype(int)
-        y_prob = labeled_df["p_calibrated"].astype(float)
+        y_true = priced_df["actual"].astype(int)
+        y_prob = priced_df["p_calibrated"].astype(float)
 
-        hit_rate = skmetrics.accuracy_score(y_true, labeled_df["p_calibrated"] > 0.5)
+        hit_rate = skmetrics.accuracy_score(y_true, y_prob > 0.5)
         brier = skmetrics.brier_score_loss(y_true, y_prob)
         ll = skmetrics.log_loss(y_true, y_prob)
 
@@ -1940,6 +1949,7 @@ def evaluate_baseline(
 
         metrics = {
             "n": len(predictions),
+            "n_priced": len(priced_df),
             "logloss": float(ll),
             "brier": float(brier),
             "clv_mean": float(clv_mean) if clv_mean is not None else None,
