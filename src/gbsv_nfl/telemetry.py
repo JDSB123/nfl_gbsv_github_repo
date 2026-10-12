@@ -29,7 +29,7 @@ class DependencyTrackingTransport(httpx.BaseTransport):
 
     When APPLICATIONINSIGHTS_CONNECTION_STRING is set, logs each outbound
     HTTP request as a dependency with duration, status, and URL.
-    
+
     Always logs to standard Python logger for observability, regardless of
     App Insights availability.
     """
@@ -149,7 +149,7 @@ def log_quota_metric(provider: str, headers: httpx.Headers | dict[str, str]) -> 
     if provider == "the_odds_api":
         remaining = headers.get("x-requests-remaining")
         used = headers.get("x-requests-used")
-        
+
         if remaining:
             try:
                 value = int(remaining)
@@ -193,7 +193,7 @@ def check_quota_guardrails(
     stop_threshold: int = 100,
 ) -> tuple[bool, str | None]:
     """Check quota guardrails and return (should_continue, reason).
-    
+
     Returns:
         (True, None) if quota is healthy
         (True, "warning message") if below warning threshold but can continue
@@ -206,8 +206,7 @@ def check_quota_guardrails(
                 value = int(remaining)
                 if value < stop_threshold:
                     msg = (
-                        f"Quota critical: {value} requests remaining "
-                        f"(threshold: {stop_threshold})"
+                        f"Quota critical: {value} requests remaining (threshold: {stop_threshold})"
                     )
                     logger.error(msg)
                     return False, msg
@@ -251,9 +250,11 @@ def create_resilient_instrumented_client(
     """Create an httpx.Client with both retry logic and dependency tracking.
 
     Combines RetryTransport and DependencyTrackingTransport for full
-    observability and resilience.
+    observability and resilience. Also installs event hooks to redact secrets
+    from request/response URLs before logging.
     """
     from gbsv_nfl.http_retry import RetryTransport
+    from gbsv_nfl.logging_redact import create_redacting_httpx_event_hooks
 
     base_transport = httpx.HTTPTransport()
     instrumented_transport = DependencyTrackingTransport(base_transport)
@@ -265,4 +266,16 @@ def create_resilient_instrumented_client(
         jitter_factor=jitter_factor,
         retry_non_idempotent=retry_non_idempotent,
     )
-    return httpx.Client(transport=retry_transport, timeout=timeout, **kwargs)
+
+    # Merge user-provided event hooks with redacting hooks
+    event_hooks = kwargs.pop("event_hooks", {})
+    redacting_hooks = create_redacting_httpx_event_hooks()
+    for event_type, hooks_list in redacting_hooks.items():
+        event_hooks.setdefault(event_type, []).extend(hooks_list)
+
+    return httpx.Client(
+        transport=retry_transport,
+        timeout=timeout,
+        event_hooks=event_hooks,
+        **kwargs,
+    )

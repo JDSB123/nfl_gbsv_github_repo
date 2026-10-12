@@ -258,7 +258,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         GBSV_NFL_BLOB_CONTAINER: 'gbsv-nfl-data'
         GBSV_NFL_ENABLE_BOARD_TIMER: 'false'
         GBSV_NFL_ENABLE_DATA_UPLOAD: 'false'
-        SCHEDULED_ODDS_INGESTION_ENABLED: 'true'
+        SCHEDULED_ODDS_INGESTION_ENABLED: 'false'
         HOSTED_PICKS_MIN_FULL_15_GROUPS: '0'
         HOSTED_PICKS_REQUIRED_1Q_TARGETS: 'home_win_1q,home_cover_1q'
         HOSTED_PICKS_REQUIRED_1H_TARGETS: 'home_win_1h,home_cover_1h'

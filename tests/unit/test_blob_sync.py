@@ -19,7 +19,7 @@ class MemoryContainer:
 
     def download_blob(self, name: str) -> bytes | None:
         return self.blobs.get(name)
-    
+
     def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None:
         data = self.blobs.get(name)
         if data is None:
@@ -27,11 +27,24 @@ class MemoryContainer:
         etag = self.etags.get(name, "etag-0")
         return (data, etag)
 
+    def download_blob_with_etag_streaming(
+        self, name: str, local_path: Path | None = None
+    ) -> tuple[str, int] | None:
+        """Stub implementation for testing."""
+        data = self.blobs.get(name)
+        if data is None:
+            return None
+        if local_path is not None:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            local_path.write_bytes(data)
+        etag = self.etags.get(name, "etag-0")
+        return (etag, len(data))
+
     def upload_blob(self, name: str, data: bytes) -> None:
         self.blobs[name] = data
         self._etag_counter += 1
         self.etags[name] = f"etag-{self._etag_counter}"
-    
+
     def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None:
         if etag is None:
             # Require blob does not exist
@@ -46,6 +59,11 @@ class MemoryContainer:
             if current_etag != etag:
                 raise RuntimeError("ETag mismatch")
             self.upload_blob(name, data)
+
+    def upload_blob_streaming(self, name: str, local_path: Path, etag: str | None) -> None:
+        """Stub implementation for testing."""
+        data = local_path.read_bytes()
+        self.upload_blob_with_etag(name, data, etag)
 
     def list_blobs(self) -> Iterator[str]:
         return iter(self.blobs)
@@ -72,14 +90,18 @@ def test_hydrate_and_persist_roundtrip(tmp_path: Path) -> None:
     (source / "ignore.tmp").write_text("nope", encoding="utf-8")
     container = MemoryContainer()
 
-    assert persist_data_dir(source, container=container) == 2
+    # persist_data_dir now excludes observation stores (they're managed separately)
+    assert persist_data_dir(source, container=container) == 1
     assert LATEST_BOARD_BLOB in container.blobs
+    assert "silver/odds_observations.sqlite3" not in container.blobs
     assert "ignore.tmp" not in container.blobs
 
     dest = tmp_path / "dest"
-    assert hydrate_data_dir(dest, container=container) == 2
+    # hydrate_data_dir downloads what's in the container (only latest.json)
+    assert hydrate_data_dir(dest, container=container) == 1
     assert (dest / LATEST_BOARD_BLOB).read_text(encoding="utf-8") == '{"run_id":"x"}'
-    assert (dest / "silver" / "odds_observations.sqlite3").read_bytes() == b"sqlite"
+    # The observation store was never uploaded, so it won't be hydrated
+    assert not (dest / "silver" / "odds_observations.sqlite3").exists()
 
 
 def test_hydrate_latest_board_writes_only_that_blob(tmp_path: Path) -> None:

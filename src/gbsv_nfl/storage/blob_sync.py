@@ -25,12 +25,18 @@ _PUBLISHABLE_BLOB_PATTERN = re.compile(
 
 class BlobContainer(Protocol):
     def download_blob(self, name: str) -> bytes | None: ...
-    
+
     def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None: ...
 
+    def download_blob_with_etag_streaming(
+        self, name: str, local_path: Path | None = None
+    ) -> tuple[str, int] | None: ...
+
     def upload_blob(self, name: str, data: bytes) -> None: ...
-    
+
     def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None: ...
+
+    def upload_blob_streaming(self, name: str, local_path: Path, etag: str | None) -> None: ...
 
     def list_blobs(self) -> Iterator[str]: ...
 
@@ -107,9 +113,7 @@ class AzureBlobContainer:
             raise RuntimeError("blob persistence is not configured")
         if require_managed_identity:
             if not client_id:
-                raise RuntimeError(
-                    "AzureWebJobsStorage__clientId is required for blob persistence"
-                )
+                raise RuntimeError("AzureWebJobsStorage__clientId is required for blob persistence")
             credential = DefaultAzureCredential(managed_identity_client_id=client_id)
         elif client_id:
             credential = DefaultAzureCredential(managed_identity_client_id=client_id)
@@ -128,10 +132,13 @@ class AzureBlobContainer:
             return bytes(self._container.download_blob(name).readall())
         except ResourceNotFoundError:
             return None
-    
+
     def download_blob_with_etag(self, name: str) -> tuple[bytes, str] | None:
         """Download blob with its ETag for later conditional upload.
-        
+
+        WARNING: Loads entire blob into memory. Use download_blob_with_etag_streaming
+        for large blobs.
+
         Returns:
             (data, etag) tuple, or None if blob does not exist
         """
@@ -145,22 +152,58 @@ class AzureBlobContainer:
         except ResourceNotFoundError:
             return None
 
+    def download_blob_with_etag_streaming(
+        self, name: str, local_path: Path | None = None
+    ) -> tuple[str, int] | None:
+        """Download blob to file with its ETag for later conditional upload.
+
+        Streams blob to disk to avoid loading entire blob into memory.
+
+        Args:
+            name: Blob name
+            local_path: Local file path. If None, infers from name in gbsv_nfl_data_dir
+
+        Returns:
+            (etag, size_bytes) tuple, or None if blob does not exist
+        """
+        from azure.core.exceptions import ResourceNotFoundError
+
+        if local_path is None:
+            from gbsv_nfl.settings import Settings
+
+            settings = Settings()
+            local_path = settings.gbsv_nfl_data_dir / name
+
+        try:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            blob = self._container.download_blob(name)
+            size_bytes = 0
+            with open(local_path, "wb") as f:
+                for chunk in blob.chunks():
+                    f.write(chunk)
+                    size_bytes += len(chunk)
+            etag = blob.properties.etag
+            return (etag, size_bytes)
+        except ResourceNotFoundError:
+            return None
+
     def upload_blob(self, name: str, data: bytes) -> None:
         self._container.upload_blob(name, data, overwrite=True)
-    
+
     def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None:
         """Upload blob with ETag-based conditional write.
-        
+
         Args:
             name: Blob name
             data: Blob data
             etag: Expected ETag, or None to require blob does not exist
-            
+
         Raises:
             ResourceModifiedError: If blob ETag does not match (concurrent write detected)
+            ResourceExistsError: If etag is None and blob already exists
         """
         from azure.core import MatchConditions
-        
+
         if etag is None:
             # Require blob does not exist
             self._container.upload_blob(
@@ -177,6 +220,40 @@ class AzureBlobContainer:
                 etag=etag,
                 match_condition=MatchConditions.IfNotModified,
             )
+
+    def upload_blob_streaming(self, name: str, local_path: Path, etag: str | None) -> None:
+        """Upload blob from file with ETag-based conditional write.
+
+        Streams file to blob to avoid loading entire file into memory.
+
+        Args:
+            name: Blob name
+            local_path: Local file path
+            etag: Expected ETag, or None to require blob does not exist
+
+        Raises:
+            ResourceModifiedError: If blob ETag does not match (concurrent write detected)
+            ResourceExistsError: If etag is None and blob already exists
+        """
+        from azure.core import MatchConditions
+
+        with open(local_path, "rb") as f:
+            if etag is None:
+                # Require blob does not exist
+                self._container.upload_blob(
+                    name,
+                    f,
+                    overwrite=False,
+                )
+            else:
+                # Require ETag match
+                self._container.upload_blob(
+                    name,
+                    f,
+                    overwrite=True,
+                    etag=etag,
+                    match_condition=MatchConditions.IfNotModified,
+                )
 
     def list_blobs(self) -> Iterator[str]:
         for blob in self._container.list_blobs():
@@ -226,6 +303,14 @@ def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
 
 
 def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> int:
+    """Persist data directory to blob storage, excluding observation stores and lock files.
+
+    Excludes:
+    - silver/odds_observations.sqlite3 (live store, managed separately with ETag guards)
+    - silver/historical_odds_observations.sqlite3 (historical store, managed separately)
+    - locks/ (distributed lock blobs)
+    - idempotency/ (idempotency tracking)
+    """
     client = container if container is not None else open_container()
     if client is None:
         return 0
@@ -236,6 +321,18 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         if not path.is_file() or path.name.endswith(".tmp"):
             continue
         relative = path.relative_to(data_dir).as_posix()
+
+        # Exclude observation stores - these are managed separately with ETag guards
+        if relative in (
+            "silver/odds_observations.sqlite3",
+            "silver/historical_odds_observations.sqlite3",
+        ):
+            continue
+
+        # Exclude lock and idempotency directories
+        if relative.startswith("locks/") or relative.startswith("idempotency/"):
+            continue
+
         client.upload_blob(relative, path.read_bytes())
         count += 1
     logger.info("persisted %d files from %s to blob", count, data_dir)
@@ -247,49 +344,75 @@ def persist_observation_store_with_etag(
     container: BlobContainer | None = None,
     *,
     expected_etag: str | None = None,
+    baseline_size_bytes: int = 0,
 ) -> None:
     """Persist observation store with ETag-based conditional upload.
-    
+
     Args:
         data_dir: Data directory root
         container: Blob container, or None to use default
-        expected_etag: Expected ETag, or None to skip ETag check
-        
+        expected_etag: Expected ETag for conditional upload. None means blob must not
+            exist (new store).
+        baseline_size_bytes: Size of downloaded blob in bytes. Used for shrink guard.
+
     Raises:
         azure.core.exceptions.ResourceModifiedError: If blob ETag does not match
+        azure.core.exceptions.ResourceExistsError: If expected_etag is None and blob already exists
+        ValueError: If store would shrink (data loss guard)
     """
+    import sqlite3
+
     client = container if container is not None else open_container()
     if client is None:
         logger.warning("Blob persistence not configured; skipping upload")
         return
-    
+
     store_path = data_dir / "silver" / "odds_observations.sqlite3"
     if not store_path.exists():
         logger.warning("Observation store does not exist locally; skipping upload")
         return
-    
-    data = store_path.read_bytes()
-    blob_name = "silver/odds_observations.sqlite3"
-    
-    if expected_etag is None:
-        # No ETag check requested; use force overwrite
-        client.upload_blob(blob_name, data)
-        logger.info("Uploaded observation store: %d bytes (no ETag check)", len(data))
-    else:
-        # Use conditional upload
+
+    # Shrink guard: refuse to upload a store that is smaller than baseline
+    local_size = store_path.stat().st_size
+    if baseline_size_bytes > 0 and local_size < baseline_size_bytes:
+        # Count rows to verify the store actually shrunk
         try:
-            client.upload_blob_with_etag(blob_name, data, expected_etag)
-            logger.info(
-                "Uploaded observation store with ETag check: %d bytes, etag=%s",
-                len(data),
-                expected_etag[:16] if expected_etag else "none",
+            conn = sqlite3.connect(store_path)
+            cursor = conn.execute("SELECT COUNT(*) FROM odds_observations")
+            local_row_count = cursor.fetchone()[0]
+            conn.close()
+
+            error_msg = (
+                f"Observation store shrink detected: local size {local_size} bytes "
+                f"< baseline {baseline_size_bytes} bytes "
+                f"({local_row_count} rows locally); refusing upload to prevent data loss"
             )
-        except Exception as error:
-            logger.error(
-                "Observation store upload failed due to concurrent modification: %s",
-                error,
+            logger.error(error_msg)
+            raise ValueError(error_msg)
+        except sqlite3.Error as error:
+            error_msg = (
+                f"Observation store shrink detected: local size {local_size} bytes "
+                f"< baseline {baseline_size_bytes} bytes (could not verify row count: {error}); "
+                f"refusing upload to prevent data loss"
             )
-            raise
+            logger.error(error_msg)
+            raise ValueError(error_msg) from error
+
+    blob_name = "silver/odds_observations.sqlite3"
+
+    try:
+        client.upload_blob_streaming(blob_name, store_path, expected_etag)
+        logger.info(
+            "Uploaded observation store with ETag check: %d bytes, etag=%s",
+            local_size,
+            expected_etag[:16] if expected_etag else "none (new blob)",
+        )
+    except Exception as error:
+        logger.error(
+            "Observation store upload failed: %s",
+            error,
+        )
+        raise
 
 
 def _latest_pipeline_date_dir(data_dir: Path) -> str | None:
@@ -297,9 +420,7 @@ def _latest_pipeline_date_dir(data_dir: Path) -> str | None:
     if not root.is_dir():
         return None
     dirs = sorted(
-        p.name
-        for p in root.iterdir()
-        if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
+        p.name for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
     )
     return dirs[-1] if dirs else None
 

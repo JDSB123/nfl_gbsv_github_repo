@@ -79,9 +79,22 @@ if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
             ],
             level=logging.INFO,
         )
+
+        # Install log redaction to prevent secrets from appearing in logs
+        from gbsv_nfl.logging_redact import install_log_redaction
+
+        install_log_redaction()
     except Exception as telemetry_error:
         # Don't fail startup if telemetry config fails
         print(f"Warning: Failed to configure OpenCensus telemetry: {telemetry_error}")
+else:
+    # Install log redaction even when App Insights is not configured
+    try:
+        from gbsv_nfl.logging_redact import install_log_redaction
+
+        install_log_redaction()
+    except Exception:
+        pass
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
@@ -158,25 +171,27 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
     try:
         # Download current observation store with ETag before capture
         store_etag = None
+        store_downloaded_size = 0
         if container is not None:
             store_blob_name = "silver/odds_observations.sqlite3"
             try:
-                result_tuple = container.download_blob_with_etag(store_blob_name)
+                result_tuple = container.download_blob_with_etag_streaming(store_blob_name)
                 if result_tuple:
-                    store_data, store_etag = result_tuple
-                    store_path = settings.gbsv_nfl_data_dir / store_blob_name
-                    store_path.parent.mkdir(parents=True, exist_ok=True)
-                    store_path.write_bytes(store_data)
+                    store_etag, store_downloaded_size = result_tuple
                     logger.info(
                         "Downloaded observation store before capture: %d bytes, etag=%s",
-                        len(store_data),
+                        store_downloaded_size,
                         store_etag[:16] if store_etag else "none",
                     )
+                else:
+                    logger.info("Observation store blob does not exist; will create new")
             except Exception as error:
-                logger.warning(
-                    "Failed to download observation store: %s; will create new",
+                logger.error(
+                    "Failed to download observation store (not a 404): %s; "
+                    "aborting capture to prevent data loss",
                     error,
                 )
+                return
 
         result = odds_timer_handler()
         logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
@@ -191,8 +206,9 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
                     settings.gbsv_nfl_data_dir,
                     container,
                     expected_etag=store_etag,
+                    baseline_size_bytes=store_downloaded_size,
                 )
-                # Also persist other files (raw payloads, etc.)
+                # Also persist other files (raw payloads, etc.) - store is handled separately above
                 persisted_count = persist_data_dir(settings.gbsv_nfl_data_dir, container)
                 logger.info("Persisted %d additional blobs after odds capture", persisted_count)
             except Exception as error:
