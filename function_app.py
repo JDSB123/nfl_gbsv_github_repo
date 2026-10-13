@@ -1118,7 +1118,8 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
     """Function-key-protected, memory-bounded SQLite -> Azure SQL migration/parity.
 
     Query parameters:
-        action: 'migrate' (default) or 'parity'
+        action: 'migrate' (default), 'parity', or 'typed_backfill'
+            (time-bounded keyset UPDATE batches; resume with next_after)
         dry_run: 'true' to only report counts (migrate)
         after/limit: keyset chunk by observation_id (resume with next_after)
         include_dropped: 'true' to also migrate dropped quotes (migrate)
@@ -1155,6 +1156,13 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
         if action == "parity":
             parity = check_parity_streaming(sql_store, sample_size=sample_size)
             return _json_response(parity)
+        if action == "typed_backfill":
+            budget = max(10.0, min(180.0, float(req.params.get("max_seconds", "150"))))
+            return _json_response(
+                sql_store.typed_backfill_step(
+                    after=req.params.get("after", ""), batch=limit, max_seconds=budget
+                )
+            )
         return _json_response(
             migrate_chunk(
                 sql_store,
