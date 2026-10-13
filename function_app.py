@@ -94,15 +94,24 @@ logger = logging.getLogger(__name__)
 
 
 @app.timer_trigger(
-    schedule="0 */15 * * * *",  # Every 15 minutes
+    schedule="0 0 * * * *",  # Hourly (owner request 2026-10-12; was every 15 minutes)
     arg_name="timer",
     run_on_startup=False,
     use_monitor=False,
 )
 def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
-    """Timer-triggered scheduled odds ingestion with configurable cadence.
+    """Hourly scheduled odds ingestion (only captures when configured windows match).
 
-    Runs every 15 minutes but only captures when configured windows match.
+    Pregame freshness is kept by ``model_pipeline_timer``, which forces a capture right
+    before the T-6h and T-90min board refreshes and at the closing checkpoint.
+    """
+    _run_scheduled_odds_ingestion(past_due=timer.past_due)
+
+
+def _run_scheduled_odds_ingestion(
+    *, force_reason: str | None = None, past_due: bool = False
+) -> None:
+    """Scheduled odds ingestion body shared by the hourly timer and pregame checkpoints.
     All skips are logged explicitly; quota is budgeted and monitored.
 
     Uses a store-level lock with renewable lease to prevent concurrent writes.
@@ -155,7 +164,7 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
             lock.acquire(wait=False)
         except LockAcquisitionError as error:
             logger.warning("Scheduled odds ingestion skipped: lock held: %s", error)
-            if timer.past_due:
+            if past_due:
                 logger.warning("Timer is running past due")
             return
     else:
@@ -186,7 +195,7 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
                 )
                 return
 
-        result = odds_timer_handler()
+        result = odds_timer_handler(force_reason=force_reason)
         logger.info("Scheduled odds ingestion result: %s", json.dumps(result, indent=2))
 
         # Write captured observations back to blob storage with ETag check
@@ -213,7 +222,7 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
                 # Re-raise to prevent silent data loss
                 raise
 
-        if timer.past_due:
+        if past_due:
             logger.warning("Timer is running past due")
     finally:
         if lock is not None:
@@ -1351,6 +1360,30 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
         lock.release()
 
 
+def _capture_odds_before_pregame_refresh(settings: Settings, now: datetime) -> None:
+    """Force a fresh odds pull right before the T-6h / T-90min refreshes and at close.
+
+    Odds polling is hourly; this keeps pregame boards on fresh quotes. Never raises.
+    """
+    try:
+        from gbsv_nfl.ingestion.scheduled_odds import pregame_odds_checkpoint
+        from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+        from gbsv_nfl.providers.nflverse import NflverseSchedules
+        from gbsv_nfl.storage.raw import RawObjectStore
+
+        season = get_current_nfl_season()
+        records = (
+            NflverseSchedules(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(season).records
+        )
+        reason = pregame_odds_checkpoint(now, records)
+        if reason is None:
+            return
+        logger.info("PREGAME_ODDS_CAPTURE: %s", reason)
+        _run_scheduled_odds_ingestion(force_reason=reason)
+    except Exception as error:
+        logger.warning("Pregame odds capture failed (board refresh continues): %s", error)
+
+
 @app.timer_trigger(
     schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
 )
@@ -1417,6 +1450,7 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         return
 
     try:
+        _capture_odds_before_pregame_refresh(settings, now)
         result = check_and_run_model_pipeline_windows(settings, now, container, force=False)
         logger.info(
             "Model pipeline timer complete: windows_detected=%d",

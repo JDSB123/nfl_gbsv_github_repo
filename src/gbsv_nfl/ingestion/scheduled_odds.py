@@ -78,11 +78,7 @@ def should_capture_now(
     if not config.enabled:
         return False, "scheduled_odds_ingestion_enabled is False"
 
-    upcoming = [
-        record
-        for record in upcoming_games
-        if record.game.scheduled_start_utc > now_utc
-    ]
+    upcoming = [record for record in upcoming_games if record.game.scheduled_start_utc > now_utc]
     if not upcoming:
         return False, "no upcoming games in schedule"
 
@@ -116,11 +112,32 @@ def should_capture_now(
     return False, f"no configured window matches hours_until_kickoff={hours_until_kickoff:.1f}"
 
 
+# Minutes-before-kickoff checkpoints, aligned to the 15-minute model timer (each
+# (lo, hi] window is hit exactly once per game by a :00/:15/:30/:45 timer).
+PREGAME_ODDS_CHECKPOINTS: tuple[tuple[str, int, int], ...] = (
+    ("t_minus_6h", 345, 360),
+    ("t_minus_90m", 75, 90),
+    ("closing", 15, 30),
+)
+
+
+def pregame_odds_checkpoint(now_utc: datetime, records: Any) -> str | None:
+    """Return a reason string if any game is at a pregame odds checkpoint, else None."""
+    hits = []
+    for record in records:
+        minutes = (record.game.scheduled_start_utc - now_utc).total_seconds() / 60
+        for name, lo, hi in PREGAME_ODDS_CHECKPOINTS:
+            if lo < minutes <= hi:
+                hits.append(f"{name}:{record.game.game_id}")
+    return ",".join(sorted(hits)) if hits else None
+
+
 def run_scheduled_ingestion(
     settings: Settings,
     season: int,
     *,
     now_utc: datetime | None = None,
+    force_reason: str | None = None,
 ) -> ScheduledIngestionResult:
     """Execute one scheduled ingestion run with idempotent quota budgeting.
 
@@ -132,7 +149,14 @@ def run_scheduled_ingestion(
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     schedule = NflverseSchedules(raw_store).fetch(season)
 
-    should_capture, skip_reason = should_capture_now(config, now, schedule.records)
+    if force_reason is not None:
+        # Pregame checkpoint (T-6h / T-90min / close): capture regardless of cadence windows.
+        should_capture, skip_reason = (
+            config.enabled,
+            (None if config.enabled else "scheduled odds ingestion disabled"),
+        )
+    else:
+        should_capture, skip_reason = should_capture_now(config, now, schedule.records)
     if not should_capture:
         return ScheduledIngestionResult(
             run_at_utc=now,
@@ -162,7 +186,7 @@ def run_scheduled_ingestion(
         )
 
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
-    
+
     # Use enhanced capture if any enhanced features are enabled
     use_enhanced = (
         settings.odds_capture_enable_alternates
@@ -170,7 +194,7 @@ def run_scheduled_ingestion(
         or settings.odds_capture_enable_exchange_batch
         or settings.odds_capture_enable_player_props
     )
-    
+
     if use_enhanced:
         captured = capture_next_odds_snapshots_enhanced(
             adapter,
