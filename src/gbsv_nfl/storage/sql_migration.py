@@ -55,9 +55,16 @@ def _bulk_insert_missing(
         return 0
     cols = ", ".join(columns)
     cursor.execute(f"SELECT TOP 0 {cols} INTO #stage FROM {table}")
-    cursor.fast_executemany = True
-    placeholders = ", ".join("?" for _ in columns)
-    cursor.executemany(f"INSERT INTO #stage ({cols}) VALUES ({placeholders})", rows)
+    # Multi-row VALUES batches (SQL Server caps a statement at 2100 parameters).
+    # fast_executemany is avoided: it truncates NVARCHAR(MAX) JSON payloads.
+    per_row = len(columns)
+    batch_rows = max(1, min(1000, 2000 // per_row))
+    row_sql = "(" + ", ".join("?" for _ in columns) + ")"
+    for start in range(0, len(rows), batch_rows):
+        batch = rows[start : start + batch_rows]
+        values = ", ".join(row_sql for _ in batch)
+        params = [value for row in batch for value in row]
+        cursor.execute(f"INSERT INTO #stage ({cols}) VALUES {values}", params)
     cursor.execute(
         f"INSERT INTO {table} ({cols}) SELECT {cols} FROM #stage s "
         f"WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE t.{key} = s.{key})"

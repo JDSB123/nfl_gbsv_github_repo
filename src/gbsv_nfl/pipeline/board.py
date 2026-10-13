@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -33,6 +33,8 @@ from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+
+BOARD_OBSERVATION_LOOKBACK_DAYS = 45
 
 
 def _payload_hash(payload: dict[str, Any]) -> str:
@@ -81,7 +83,9 @@ def run_prediction_board(
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    observation_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
+    observation_store = create_observation_store(
+        settings.gbsv_nfl_data_dir, settings=settings, read_only=capture_limit <= 0
+    )
     schedule = NflverseSchedules(raw_store).fetch(season)
     capture: dict[str, Any] | None = None
     if (
@@ -109,7 +113,11 @@ def run_prediction_board(
                 "game_ids": [],
             }
 
-    observations = observation_store.all()
+    # Memory bound: the full store is >500k rows (multi-season history); the
+    # board only needs recent quotes for upcoming games.
+    observations = observation_store.between_utc(
+        now - timedelta(days=BOARD_OBSERVATION_LOOKBACK_DAYS), now
+    )
     selected = _select_games(schedule.records, now)
     stats_predictions = _stats_ensemble_predictions(
         raw_store, schedule.records, selected, season, now

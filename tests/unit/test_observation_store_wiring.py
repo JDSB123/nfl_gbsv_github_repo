@@ -129,3 +129,17 @@ def test_production_paths_use_selector(module_name: str) -> None:
     source = inspect.getsource(module)
     assert "create_observation_store(" in source
     assert "ObservationStore(settings" not in source
+
+
+def test_read_only_dual_skips_sql(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sql_cls = MagicMock(side_effect=AssertionError("SQL must not be constructed"))
+    monkeypatch.setattr(factory_module, "SqlObservationStore", sql_cls)
+    store = create_observation_store(
+        tmp_path,
+        settings=_settings(
+            tmp_path, store_backend="dual", sql_server_name="srv", sql_database_name="db"
+        ),
+        read_only=True,
+    )
+    assert type(store) is SqliteObservationStore
+    sql_cls.assert_not_called()

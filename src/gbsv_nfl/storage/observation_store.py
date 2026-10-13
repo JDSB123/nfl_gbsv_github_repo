@@ -134,6 +134,7 @@ def create_observation_store(
     data_dir: Path,
     *,
     settings: Settings | None = None,
+    read_only: bool = False,
 ) -> ObservationStoreProtocol:
     """Create observation store based on settings.
     
@@ -148,6 +149,11 @@ def create_observation_store(
         settings = Settings()
     
     backend = settings.store_backend.lower()
+
+    # Dual mode reads from SQLite; read-only callers need not open (or wait on a
+    # serverless resume of) Azure SQL.
+    if read_only and backend == "dual":
+        return SqliteObservationStore(data_dir)
     
     if backend == "sqlite":
         return SqliteObservationStore(data_dir)
