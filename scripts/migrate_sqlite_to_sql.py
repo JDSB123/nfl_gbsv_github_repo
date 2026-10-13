@@ -103,8 +103,8 @@ def migrate_data(
     if not dry_run:
         # Batch insert
         for i in range(0, len(all_dropped), batch_size):
-            batch = all_dropped[i : i + batch_size]
-            inserted, duplicates = sql_store.persist_dropped(batch)
+            dropped_batch = all_dropped[i : i + batch_size]
+            inserted, duplicates = sql_store.persist_dropped(dropped_batch)
             logger.info(
                 "Migrated dropped batch %d-%d: inserted=%d, duplicates=%d",
                 i,

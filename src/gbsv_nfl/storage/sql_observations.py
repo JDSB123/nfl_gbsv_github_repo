@@ -15,6 +15,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+LOGIN_TIMEOUT_SECONDS = 60
+CONNECT_ATTEMPTS = 3
+CONNECT_BACKOFF_SECONDS = 5
+
 
 class SqlObservationStore:
     """Azure SQL backend for odds observations with Entra-authenticated connection."""
@@ -69,11 +73,36 @@ class SqlObservationStore:
             f"TrustServerCertificate=no;"
         )
         
-        # Connect with token
-        self._connection = pyodbc.connect(
-            conn_str,
-            attrs_before={1256: token_struct},  # SQL_COPT_SS_ACCESS_TOKEN = 1256
-        )
+        # Connect with token. Serverless databases may be auto-paused; the first
+        # login triggers a resume that can exceed the default 15s login timeout,
+        # so use a longer timeout and retry with backoff.
+        import time
+
+        last_error: Exception | None = None
+        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            try:
+                self._connection = pyodbc.connect(
+                    conn_str,
+                    attrs_before={1256: token_struct},  # SQL_COPT_SS_ACCESS_TOKEN = 1256
+                    timeout=LOGIN_TIMEOUT_SECONDS,
+                )
+                break
+            except pyodbc.Error as error:
+                last_error = error
+                if attempt == CONNECT_ATTEMPTS:
+                    raise
+                delay = CONNECT_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                logger.warning(
+                    "SQL connect attempt %d/%d failed (%s); retrying in %ds "
+                    "(serverless resume likely)",
+                    attempt,
+                    CONNECT_ATTEMPTS,
+                    type(error).__name__,
+                    delay,
+                )
+                time.sleep(delay)
+        if self._connection is None:  # pragma: no cover - defensive
+            raise RuntimeError("SQL connection failed") from last_error
         
         logger.info(
             "Connected to SQL observation store: server=%s, database=%s",

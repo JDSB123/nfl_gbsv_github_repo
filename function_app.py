@@ -1058,6 +1058,96 @@ def _parse_market_state_timestamp(state: MarketState) -> datetime:
     return datetime.fromtimestamp(0, UTC)
 
 
+@app.route(route="api/admin/sql-migrate", methods=["POST"])
+def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
+    """Function-key-protected SQLite -> Azure SQL migration and parity check.
+
+    Query parameters:
+        action: 'migrate' (default) or 'parity'
+        dry_run: 'true' to only report counts (migrate)
+        offset/limit: observation slice for chunked, resumable migration
+        include_dropped: 'true' to also migrate dropped quotes (migrate)
+        sample_size/date_range_days: parity options
+    Idempotent: inserts use MERGE on the primary key.
+    """
+    import tempfile
+
+    from gbsv_nfl.storage.observations import ObservationStore as SqliteObservationStore
+    from gbsv_nfl.storage.sql_observations import SqlObservationStore
+    from scripts.check_store_parity import check_parity
+    from scripts.migrate_sqlite_to_sql import download_sqlite_store
+
+    settings = Settings()
+    if not settings.sql_server_name or not settings.sql_database_name:
+        return _json_response({"error": "sql_not_configured"}, 400)
+    action = req.params.get("action", "migrate").lower()
+    dry_run = req.params.get("dry_run", "false").lower() == "true"
+    try:
+        offset = max(0, int(req.params.get("offset", "0")))
+        limit = max(1, min(20000, int(req.params.get("limit", "2000"))))
+        sample_size = max(1, min(1000, int(req.params.get("sample_size", "100"))))
+        date_range_days = max(1, min(3650, int(req.params.get("date_range_days", "7"))))
+    except ValueError:
+        return _json_response({"error": "invalid_numeric_param"}, 400)
+    include_dropped = req.params.get("include_dropped", "false").lower() == "true"
+
+    client_id = (
+        os.environ.get("AZURE_CLIENT_ID", "").strip()
+        or os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+    )
+    sql_store = SqlObservationStore(
+        server=settings.sql_server_name,
+        database=settings.sql_database_name,
+        client_id=client_id or None,
+    )
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            download_sqlite_store(data_dir)
+            sqlite_store = SqliteObservationStore(data_dir)
+            if action == "parity":
+                result = check_parity(
+                    sqlite_store,
+                    sql_store,
+                    sample_size=sample_size,
+                    date_range_days=date_range_days,
+                )
+                payload = asdict(result)
+                payload["sample_mismatches"] = payload["sample_mismatches"][:20]
+                payload["all_checks_passed"] = result.all_checks_passed
+                return _json_response({"action": "parity", **payload})
+            observations = sorted(sqlite_store.all(), key=lambda o: o.observation_id)
+            dropped = sqlite_store.dropped_quotes()
+            chunk = observations[offset : offset + limit]
+            response: dict[str, Any] = {
+                "action": "migrate",
+                "dry_run": dry_run,
+                "sqlite_observations": len(observations),
+                "sqlite_dropped": len(dropped),
+                "offset": offset,
+                "chunk_size": len(chunk),
+                "next_offset": (
+                    offset + len(chunk) if offset + len(chunk) < len(observations) else None
+                ),
+            }
+            if dry_run:
+                return _json_response(response)
+            sql_store.initialize_schema()
+            write = sql_store.persist(chunk)
+            response["inserted"] = write.inserted_count
+            response["duplicates"] = write.duplicate_count
+            if include_dropped:
+                inserted, duplicates = sql_store.persist_dropped(dropped)
+                response["dropped_inserted"] = inserted
+                response["dropped_duplicates"] = duplicates
+            return _json_response(response)
+    except Exception as error:
+        logger.error("admin_sql_migrate failed: %s", error, exc_info=True)
+        return _json_response({"error": type(error).__name__}, 500)
+    finally:
+        sql_store.close()
+
+
 # ============================================================================
 # TIMER-TRIGGERED FUNCTIONS: Scheduled odds capture with concurrency control
 # ============================================================================
