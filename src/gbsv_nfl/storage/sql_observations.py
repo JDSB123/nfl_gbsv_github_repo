@@ -115,6 +115,12 @@ class SqlObservationStore:
         
         return self._connection
 
+    def ensure_typed_columns(self) -> bool:
+        """Out-of-band typed-column/index migration (long-running; not on connect)."""
+        ok = self._ensure_typed_columns(self._get_connection().cursor())
+        self._has_typed_columns = ok
+        return ok
+
     def _ensure_typed_columns(self, cursor: Any) -> bool:
         """Typed PERSISTED columns + index ordered for latest-per-book reads.
 
@@ -224,7 +230,10 @@ class SqlObservationStore:
             ON odds_observations(game_id, provider_timestamp_date)
         """)
         self._has_game_id_column = True
-        self._has_typed_columns = self._ensure_typed_columns(cursor)
+        # Typed-column backfill is a multi-minute size-of-data ALTER; running it on
+        # every connect hung request paths (230s timeouts kill and roll it back).
+        # It must be applied out-of-band via ensure_typed_columns(); the fast board
+        # path activates only once the columns and index exist.
 
         # Dropped quotes table
         cursor.execute("""
