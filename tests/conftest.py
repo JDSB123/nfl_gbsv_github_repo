@@ -41,4 +41,4 @@ def _reset_function_app_caches() -> None:
     fa = sys.modules.get("function_app")
     if fa is not None:
         fa._picks_cache.clear()
-        fa._last_hydrate_monotonic = None
+        setattr(fa, "_last_hydrate_monotonic", None)  # noqa: B010
