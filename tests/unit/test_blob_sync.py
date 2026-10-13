@@ -210,3 +210,18 @@ def test_etag_mismatch_raises_error(tmp_path: Path) -> None:
                 "concurrent modification" in error_msg.lower()
                 or "upload failed" in error_msg.lower()
             )
+
+
+def test_hydrate_data_dir_skips_backups_and_historical(tmp_path: Path) -> None:
+    container = MemoryContainer(
+        {
+            LATEST_BOARD_BLOB: b"{}",
+            "backups/2026-10-11/x.sqlite3": b"big",
+            "silver/backups/h.sqlite3": b"big",
+            "silver/historical_odds_observations.sqlite3": b"huge",
+            "locks/a.lock": b"",
+        }
+    )
+    assert hydrate_data_dir(tmp_path, container=container) == 1
+    assert (tmp_path / LATEST_BOARD_BLOB).exists()
+    assert not (tmp_path / "silver" / "historical_odds_observations.sqlite3").exists()
