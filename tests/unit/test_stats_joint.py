@@ -269,3 +269,17 @@ def test_qb_out_override_uses_depth_backup() -> None:
     assert j["qb_overrides"] == ["AAA: AAA Qb OUT -> Joe Backup"]
     assert j["features"]["qb_h"] == 1.0
     assert hurt[0]["ensemble"]["home_margin"] < base[0]["ensemble"]["home_margin"]
+
+
+def test_calibrated_probabilities_are_shrunk() -> None:
+    from gbsv_nfl.models.stats_ensemble import attach_market_comparison
+
+    hist, eff, qb, units = _league()
+    tgt = [GameRow("t1", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")]
+    p = predict(tgt, hist, sims=500, team_eff=eff, qb_eff=qb, joint=JointInputs(units=units))[0]
+    c = attach_market_comparison(p, -1.0, 40.0)["market_comparison"]
+    raw, cal = c["home_cover_prob"], c["calibrated"]["home_cover_prob"]
+    assert raw > 0.6 and 0.5 < cal < raw  # edge is large; calibration shrinks toward 50%
+    assert 0.4 < c["calibrated"]["over_prob"] < 0.6
+    q = predict(tgt, hist, sims=200, team_eff=eff, qb_eff=qb)[0]
+    assert "calibrated" not in attach_market_comparison(q, -1.0, 40.0)["market_comparison"]

@@ -68,3 +68,11 @@ TOTAL_V3 = {
     "qb_epa_s": 10.010556,
     "cont_s": 1.694669,
 }
+
+# Platt calibration of cover/over probabilities: p = 1/(1+exp(-(a*edge/sd + b))), edge in points
+# (model minus line). Fit on 2018-2022 walk-forward OOF; chosen over isotonic/none by
+# leave-one-season-out log loss (cover 0.6921 vs raw 0.7040; over 0.6935 vs 0.7054).
+# 2023-25 test log loss: cover
+# 0.7137 -> 0.6954, over 0.7049 -> 0.6949. Lines are used only here (never as score-model inputs).
+CAL_COVER = {"a": 0.253445, "b": -0.080333, "sd": 11.75}
+CAL_OVER = {"a": 0.070749, "b": -0.102817, "sd": 13.5}

@@ -657,6 +657,10 @@ def predict(
     return out
 
 
+def _platt(edge: float, c: dict[str, float]) -> float:
+    return 1 / (1 + math.exp(-(c["a"] * edge / c["sd"] + c["b"])))
+
+
 def attach_market_comparison(
     pred: dict[str, Any], home_spread: float | None, total: float | None
 ) -> dict[str, Any]:
@@ -684,6 +688,14 @@ def attach_market_comparison(
             total_edge_pts=round(pred["ensemble"]["total"] - total, 2),
             total_lean="OVER" if over > under else "UNDER",
         )
+    if pred.get("components", {}).get("joint") is not None:
+        cal = cmp.setdefault("calibrated", {"method": "platt_2018_2022_walk_forward"})
+        if "spread_edge_pts" in cmp:
+            cal["home_cover_prob"] = round(
+                _platt(cmp["spread_edge_pts"], stats_joint_coefs.CAL_COVER), 4
+            )
+        if "total_edge_pts" in cmp:
+            cal["over_prob"] = round(_platt(cmp["total_edge_pts"], stats_joint_coefs.CAL_OVER), 4)
     pred["market_comparison"] = cmp
     pred["staking_policy"] = "PASS_GATE_NOT_MET"
     return pred
