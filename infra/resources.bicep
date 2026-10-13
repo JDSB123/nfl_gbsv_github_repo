@@ -265,7 +265,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         KEY_VAULT_NAME: keyVault.name
         THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
         VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
-        STORE_BACKEND: 'dual'  // sqlite | dual | sql (sql after board perf verified)
+        STORE_BACKEND: 'sql'  // sqlite | dual | sql (verified 2026-10-13: SQL board 51s)
         SQL_SERVER_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-server-name/)'
         SQL_DATABASE_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-database-name/)'
       }
