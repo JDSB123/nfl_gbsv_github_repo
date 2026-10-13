@@ -48,7 +48,7 @@ from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp import NflversePlayByPlay, PeriodBoxScore
 from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.storage.weather import WeatherStore
 
@@ -357,7 +357,7 @@ def build_dataset(
         raise ValueError("dataset as_of_utc must be timezone-aware")
     dataset_as_of = (as_of_utc or datetime.now(UTC)).astimezone(UTC)
     raw_store = RawObjectStore(data_dir)
-    observation_store = ObservationStore(data_dir)
+    observation_store = create_observation_store(data_dir)
 
     observations = observation_store.all()
     

@@ -45,7 +45,7 @@ from gbsv_nfl.pipeline.model_artifacts import (
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.storage.weather import WeatherStore
 
@@ -55,7 +55,7 @@ ODDS_FRESHNESS_HOURS = 4
 
 
 def check_odds_freshness(
-    obs_store: ObservationStore,
+    obs_store: ObservationStoreProtocol,
     now_utc: datetime,
     freshness_hours: int = ODDS_FRESHNESS_HOURS,
 ) -> bool:
@@ -124,7 +124,7 @@ def run_model_pipeline(
             "Live observation store was not hydrated from blob; "
             "freshness check and market lines use local disk only"
         )
-    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    obs_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
 
     # 1) Schedule (required)
     schedule = NflverseSchedules(raw_store).fetch(season)

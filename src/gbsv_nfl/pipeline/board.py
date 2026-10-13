@@ -31,7 +31,7 @@ from gbsv_nfl.providers.nflverse_qb_context import NflverseQbContext
 from gbsv_nfl.providers.nflverse_snap_counts import NflverseSnapCounts, team_availability
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 
@@ -81,7 +81,7 @@ def run_prediction_board(
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    observation_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    observation_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
     schedule = NflverseSchedules(raw_store).fetch(season)
     capture: dict[str, Any] | None = None
     if (

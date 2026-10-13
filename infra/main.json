@@ -1,0 +1,831 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.48.1.52935",
+      "templateHash": "13988073291740339260"
+    }
+  },
+  "parameters": {
+    "environmentName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "metadata": {
+        "description": "Stable azd environment name used for deterministic resource names."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "centralus",
+      "allowedValues": [
+        "centralus",
+        "eastus",
+        "eastus2",
+        "southcentralus"
+      ],
+      "metadata": {
+        "description": "Subscription-policy-compliant Azure region."
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "nfl_gbsv_v1.26_az_rg",
+      "allowedValues": [
+        "nfl_gbsv_v1.26_az_rg"
+      ],
+      "metadata": {
+        "description": "Dedicated resource group for all resource-group-capable workload assets. Restricted to live production RG."
+      }
+    },
+    "resourceToken": {
+      "type": "string",
+      "defaultValue": "w4mvyt43ca5us",
+      "metadata": {
+        "description": "Override for the name suffix to pin resource names to the live production stack."
+      }
+    },
+    "alertActionGroupId": {
+      "type": "string",
+      "defaultValue": "/subscriptions/3a1a4a94-45a5-4f7c-8ada-97978221052c/resourceGroups/dashboard-gbsv-main-rg/providers/Microsoft.Insights/actionGroups/FrontDoor-OnCall",
+      "metadata": {
+        "description": "Existing action group resource ID for alert notifications. If empty, a new one is created."
+      }
+    },
+    "costCenter": {
+      "type": "string",
+      "defaultValue": "gbsv",
+      "metadata": {
+        "description": "Governance tag values required by subscription policy."
+      }
+    },
+    "workload": {
+      "type": "string",
+      "defaultValue": "nfl-predictions"
+    },
+    "owner": {
+      "type": "string",
+      "defaultValue": "jb@greenbiercapital.com"
+    },
+    "environment": {
+      "type": "string",
+      "defaultValue": "dev"
+    }
+  },
+  "variables": {
+    "tags": {
+      "costCenter": "[parameters('costCenter')]",
+      "workload": "[parameters('workload')]",
+      "owner": "[parameters('owner')]",
+      "environment": "[parameters('environment')]",
+      "application": "gbsv-nfl",
+      "version": "1.26",
+      "managed-by": "azd-bicep",
+      "repository": "nfl_gbsv_AZDO",
+      "data-classification": "confidential",
+      "azd-env-name": "[parameters('environmentName')]"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('resourceGroupName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('nfl-gbsv-{0}', parameters('resourceToken'))]",
+      "resourceGroup": "[parameters('resourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          },
+          "resourceToken": {
+            "value": "[parameters('resourceToken')]"
+          },
+          "alertActionGroupId": {
+            "value": "[parameters('alertActionGroupId')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.48.1.52935",
+              "templateHash": "1805319390877198822"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure region for the contained workload."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "metadata": {
+                "description": "Governance and workload tags inherited from the resource group deployment."
+              }
+            },
+            "resourceToken": {
+              "type": "string",
+              "metadata": {
+                "description": "Pinned resource token to prevent creating duplicate resources."
+              }
+            },
+            "alertActionGroupId": {
+              "type": "string",
+              "metadata": {
+                "description": "Existing action group resource ID for alert notifications."
+              }
+            }
+          },
+          "variables": {
+            "functionAppName": "[format('azfn{0}', parameters('resourceToken'))]",
+            "deploymentContainerName": "[format('app-package-{0}', parameters('resourceToken'))]",
+            "storageBlobDataOwnerRoleId": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b",
+            "storageQueueDataContributorRoleId": "974c5e8b-45b9-4653-ba55-5f855dd0fb88",
+            "storageTableDataContributorRoleId": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
+            "monitoringMetricsPublisherRoleId": "3913510d-42f4-4e42-8a64-420c390055eb",
+            "keyVaultSecretsUserRoleId": "4633458b-17de-408a-b874-0445c86b69e6"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', format('azst{0}', parameters('resourceToken')), 'default', variables('deploymentContainerName'))]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('azst{0}', parameters('resourceToken')), 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', format('azst{0}', parameters('resourceToken')), 'default', 'gbsv-nfl-data')]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('azst{0}', parameters('resourceToken')), 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', format('azst{0}', parameters('resourceToken')), 'default')]",
+              "properties": {
+                "deleteRetentionPolicy": {
+                  "enabled": true,
+                  "days": 7
+                },
+                "isVersioningEnabled": true
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}/{1}', variables('functionAppName'), 'appsettings')]",
+              "properties": "[union(list(format('{0}/config/appsettings', resourceId('Microsoft.Web/sites', variables('functionAppName'))), '2024-04-01').properties, createObject('AzureWebJobsStorage__accountName', format('azst{0}', parameters('resourceToken')), 'AzureWebJobsStorage__credential', 'managedidentity', 'AzureWebJobsStorage__clientId', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId, 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', format('ClientId={0};Authorization=AAD', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId), 'APPLICATIONINSIGHTS_CONNECTION_STRING', reference(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), '2020-02-02').ConnectionString, 'PYTHONPATH', '/home/site/wwwroot/src', 'GBSV_NFL_ENV', parameters('tags').environment, 'GBSV_NFL_DATA_DIR', '/tmp/gbsv-nfl-data', 'GBSV_NFL_BLOB_CONTAINER', 'gbsv-nfl-data', 'GBSV_NFL_ENABLE_BOARD_TIMER', 'false', 'GBSV_NFL_ENABLE_DATA_UPLOAD', 'false', 'HOSTED_PICKS_MIN_FULL_15_GROUPS', '0', 'HOSTED_PICKS_REQUIRED_1Q_TARGETS', 'home_win_1q,home_cover_1q', 'HOSTED_PICKS_REQUIRED_1H_TARGETS', 'home_win_1h,home_cover_1h', 'KEY_VAULT_NAME', format('azkv{0}', parameters('resourceToken')), 'THE_ODDS_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/the-odds-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'VIRTUAL_CROSSING_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/virtual-crossing-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'STORE_BACKEND', 'sqlite', 'SQL_SERVER_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-server-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'SQL_DATABASE_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-database-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri)))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces",
+              "apiVersion": "2023-09-01",
+              "name": "[format('azlog{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "retentionInDays": 30,
+                "features": {
+                  "searchVersion": 1
+                },
+                "sku": {
+                  "name": "PerGB2018"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Insights/components",
+              "apiVersion": "2020-02-02",
+              "name": "[format('azai{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "kind": "web",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "Application_Type": "web",
+                "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('azlog{0}', parameters('resourceToken')))]",
+                "DisableLocalAuth": true
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces', format('azlog{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "name": "[format('azst{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "kind": "StorageV2",
+              "sku": {
+                "name": "Standard_LRS"
+              },
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "accessTier": "Hot",
+                "allowBlobPublicAccess": false,
+                "allowSharedKeyAccess": false,
+                "defaultToOAuthAuthentication": true,
+                "dnsEndpointType": "Standard",
+                "minimumTlsVersion": "TLS1_2",
+                "networkAcls": {
+                  "bypass": "AzureServices",
+                  "defaultAction": "Allow"
+                },
+                "publicNetworkAccess": "Enabled"
+              }
+            },
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[format('azid{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults",
+              "apiVersion": "2023-07-01",
+              "name": "[format('azkv{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "tenantId": "[tenant().tenantId]",
+                "sku": {
+                  "family": "A",
+                  "name": "standard"
+                },
+                "enableRbacAuthorization": true,
+                "enablePurgeProtection": true,
+                "enableSoftDelete": true,
+                "publicNetworkAccess": "Enabled",
+                "networkAcls": {
+                  "bypass": "AzureServices",
+                  "defaultAction": "Allow"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageBlobDataOwnerRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageBlobDataOwnerRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageQueueDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageQueueDataContributorRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageTableDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageTableDataContributorRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('monitoringMetricsPublisherRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('monitoringMetricsPublisherRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('keyVaultSecretsUserRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/serverfarms",
+              "apiVersion": "2024-04-01",
+              "name": "[format('azpln{0}', parameters('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "kind": "functionapp",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "tier": "FlexConsumption",
+                "name": "FC1"
+              },
+              "properties": {
+                "reserved": true
+              }
+            },
+            {
+              "type": "Microsoft.Web/sites",
+              "apiVersion": "2024-04-01",
+              "name": "[variables('functionAppName')]",
+              "location": "[parameters('location')]",
+              "kind": "functionapp,linux",
+              "tags": "[union(parameters('tags'), createObject('azd-service-name', 'api'))]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))))]": {}
+                }
+              },
+              "properties": {
+                "keyVaultReferenceIdentity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', format('azpln{0}', parameters('resourceToken')))]",
+                "httpsOnly": true,
+                "siteConfig": {
+                  "minTlsVersion": "1.2",
+                  "ftpsState": "Disabled"
+                },
+                "functionAppConfig": {
+                  "deployment": {
+                    "storage": {
+                      "type": "blobContainer",
+                      "value": "[format('{0}{1}', reference(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), '2023-05-01').primaryEndpoints.blob, variables('deploymentContainerName'))]",
+                      "authentication": {
+                        "type": "UserAssignedIdentity",
+                        "userAssignedIdentityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]"
+                      }
+                    }
+                  },
+                  "scaleAndConcurrency": {
+                    "maximumInstanceCount": 40,
+                    "instanceMemoryMB": 2048
+                  },
+                  "runtime": {
+                    "name": "python",
+                    "version": "3.14"
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Web/serverfarms', format('azpln{0}', parameters('resourceToken')))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageBlobDataOwnerRoleId')))]",
+                "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('keyVaultSecretsUserRoleId')))]",
+                "[extensionResourceId(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('monitoringMetricsPublisherRoleId')))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageQueueDataContributorRoleId')))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageTableDataContributorRoleId')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
+              "name": "[format('azdiag{0}', parameters('resourceToken'))]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('azlog{0}', parameters('resourceToken')))]",
+                "logs": [
+                  {
+                    "categoryGroup": "allLogs",
+                    "enabled": true
+                  }
+                ],
+                "metrics": [
+                  {
+                    "category": "AllMetrics",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', format('azlog{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[format('nfl-gbsv-alerts-{0}', parameters('resourceToken'))]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "applicationInsightsId": {
+                    "value": "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]"
+                  },
+                  "functionAppId": {
+                    "value": "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
+                  },
+                  "actionGroupId": {
+                    "value": "[parameters('alertActionGroupId')]"
+                  },
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.48.1.52935",
+                      "templateHash": "5496794932447440469"
+                    }
+                  },
+                  "parameters": {
+                    "applicationInsightsId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Application Insights resource ID for metric alert scoping"
+                      }
+                    },
+                    "functionAppId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Function App resource ID for metric alert scoping"
+                      }
+                    },
+                    "actionGroupId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Action Group resource ID for alert notifications"
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Azure region for alert resources"
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "metadata": {
+                        "description": "Resource tags inherited from main deployment"
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Insights/metricAlerts",
+                      "apiVersion": "2018-03-01",
+                      "name": "nfl-gbsv-failed-requests",
+                      "location": "global",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "description": "Triggers when HTTP 5xx responses exceed threshold",
+                        "severity": 2,
+                        "enabled": true,
+                        "scopes": [
+                          "[parameters('functionAppId')]"
+                        ],
+                        "evaluationFrequency": "PT5M",
+                        "windowSize": "PT15M",
+                        "criteria": {
+                          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+                          "allOf": [
+                            {
+                              "name": "FailedRequestsCondition",
+                              "metricName": "Http5xx",
+                              "metricNamespace": "Microsoft.Web/sites",
+                              "operator": "GreaterThan",
+                              "threshold": 5,
+                              "timeAggregation": "Total",
+                              "criterionType": "StaticThresholdCriterion"
+                            }
+                          ]
+                        },
+                        "actions": [
+                          {
+                            "actionGroupId": "[parameters('actionGroupId')]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Insights/metricAlerts",
+                      "apiVersion": "2018-03-01",
+                      "name": "nfl-gbsv-exception-spike",
+                      "location": "global",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "description": "Triggers when unhandled exceptions exceed threshold",
+                        "severity": 2,
+                        "enabled": true,
+                        "scopes": [
+                          "[parameters('applicationInsightsId')]"
+                        ],
+                        "evaluationFrequency": "PT5M",
+                        "windowSize": "PT15M",
+                        "criteria": {
+                          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+                          "allOf": [
+                            {
+                              "name": "ExceptionCondition",
+                              "metricName": "exceptions/count",
+                              "metricNamespace": "microsoft.insights/components",
+                              "operator": "GreaterThan",
+                              "threshold": 10,
+                              "timeAggregation": "Count",
+                              "criterionType": "StaticThresholdCriterion"
+                            }
+                          ]
+                        },
+                        "actions": [
+                          {
+                            "actionGroupId": "[parameters('actionGroupId')]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Insights/scheduledQueryRules",
+                      "apiVersion": "2023-03-15-preview",
+                      "name": "nfl-gbsv-function-failures",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "displayName": "NFL GBSV Function Execution Failures",
+                        "description": "Triggers when function requests fail (HTTP 5xx or exceptions)",
+                        "severity": 2,
+                        "enabled": true,
+                        "evaluationFrequency": "PT5M",
+                        "scopes": [
+                          "[parameters('applicationInsightsId')]"
+                        ],
+                        "windowSize": "PT15M",
+                        "criteria": {
+                          "allOf": [
+                            {
+                              "query": "            union requests, exceptions\n            | where timestamp > ago(15m)\n            | where success == false or isnotempty(outerMessage)\n            | summarize FailureCount = count()\n            ",
+                              "timeAggregation": "Count",
+                              "operator": "GreaterThan",
+                              "threshold": 5,
+                              "failingPeriods": {
+                                "numberOfEvaluationPeriods": 1,
+                                "minFailingPeriodsToAlert": 1
+                              }
+                            }
+                          ]
+                        },
+                        "actions": {
+                          "actionGroups": [
+                            "[parameters('actionGroupId')]"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Insights/scheduledQueryRules",
+                      "apiVersion": "2023-03-15-preview",
+                      "name": "nfl-gbsv-stale-odds",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "displayName": "NFL GBSV Stale Odds Alert",
+                        "description": "Triggers when odds observations are older than 24 hours",
+                        "severity": 3,
+                        "enabled": true,
+                        "evaluationFrequency": "PT1H",
+                        "scopes": [
+                          "[parameters('applicationInsightsId')]"
+                        ],
+                        "windowSize": "PT1H",
+                        "criteria": {
+                          "allOf": [
+                            {
+                              "query": "            traces\n            | where message contains \"HTTP dependency\" and message contains \"the-odds-api\"\n            | summarize LastObservation = max(timestamp)\n            | extend HoursSinceLastOdds = datetime_diff('hour', now(), LastObservation)\n            | where HoursSinceLastOdds > 24\n            ",
+                              "timeAggregation": "Count",
+                              "operator": "GreaterThan",
+                              "threshold": 0,
+                              "failingPeriods": {
+                                "numberOfEvaluationPeriods": 1,
+                                "minFailingPeriodsToAlert": 1
+                              }
+                            }
+                          ]
+                        },
+                        "actions": {
+                          "actionGroups": [
+                            "[parameters('actionGroupId')]"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Insights/scheduledQueryRules",
+                      "apiVersion": "2023-03-15-preview",
+                      "name": "nfl-gbsv-low-quota",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "displayName": "NFL GBSV Low Quota Alert",
+                        "description": "Triggers when The Odds API requests remaining falls below threshold",
+                        "severity": 3,
+                        "enabled": true,
+                        "evaluationFrequency": "PT15M",
+                        "scopes": [
+                          "[parameters('applicationInsightsId')]"
+                        ],
+                        "windowSize": "PT15M",
+                        "criteria": {
+                          "allOf": [
+                            {
+                              "query": "            traces\n            | where message contains \"quota_metric\"\n            | where customDimensions.provider == \"the_odds_api\"\n            | where customDimensions.metric == \"requests_remaining\"\n            | extend remaining = toint(customDimensions.value)\n            | summarize MinRemaining = min(remaining)\n            | where MinRemaining < 500\n            ",
+                              "timeAggregation": "Count",
+                              "operator": "GreaterThan",
+                              "threshold": 0,
+                              "failingPeriods": {
+                                "numberOfEvaluationPeriods": 1,
+                                "minFailingPeriodsToAlert": 1
+                              }
+                            }
+                          ]
+                        },
+                        "actions": {
+                          "actionGroups": [
+                            "[parameters('actionGroupId')]"
+                          ]
+                        }
+                      }
+                    }
+                  ],
+                  "outputs": {
+                    "failedRequestsAlertId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Insights/metricAlerts', 'nfl-gbsv-failed-requests')]"
+                    },
+                    "exceptionSpikeAlertId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Insights/metricAlerts', 'nfl-gbsv-exception-spike')]"
+                    },
+                    "functionFailuresAlertId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Insights/scheduledQueryRules', 'nfl-gbsv-function-failures')]"
+                    },
+                    "staleOddsAlertId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Insights/scheduledQueryRules', 'nfl-gbsv-stale-odds')]"
+                    },
+                    "lowQuotaAlertId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Insights/scheduledQueryRules', 'nfl-gbsv-low-quota')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "functionAppName": {
+              "type": "string",
+              "value": "[variables('functionAppName')]"
+            },
+            "keyVaultName": {
+              "type": "string",
+              "value": "[format('azkv{0}', parameters('resourceToken'))]"
+            },
+            "applicationInsightsName": {
+              "type": "string",
+              "value": "[format('azai{0}', parameters('resourceToken'))]"
+            },
+            "managedIdentityName": {
+              "type": "string",
+              "value": "[format('azid{0}', parameters('resourceToken'))]"
+            },
+            "storageAccountName": {
+              "type": "string",
+              "value": "[format('azst{0}', parameters('resourceToken'))]"
+            },
+            "actionGroupId": {
+              "type": "string",
+              "value": "[parameters('alertActionGroupId')]"
+            },
+            "sqlServerName": {
+              "type": "string",
+              "value": "azsqlw4mvyt43ca5us"
+            },
+            "sqlDatabaseName": {
+              "type": "string",
+              "value": "gbsv-nfl-observations"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('resourceGroupName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "AZURE_LOCATION": {
+      "type": "string",
+      "value": "[parameters('location')]"
+    },
+    "AZURE_RESOURCE_GROUP": {
+      "type": "string",
+      "value": "[parameters('resourceGroupName')]"
+    },
+    "AZURE_SUBSCRIPTION_ID": {
+      "type": "string",
+      "value": "[subscription().subscriptionId]"
+    },
+    "AZURE_TENANT_ID": {
+      "type": "string",
+      "value": "[tenant().tenantId]"
+    },
+    "SERVICE_API_NAME": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', format('nfl-gbsv-{0}', parameters('resourceToken'))), '2025-04-01').outputs.functionAppName.value]"
+    },
+    "AZURE_FUNCTION_NAME": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', format('nfl-gbsv-{0}', parameters('resourceToken'))), '2025-04-01').outputs.functionAppName.value]"
+    },
+    "KEY_VAULT_NAME": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', format('nfl-gbsv-{0}', parameters('resourceToken'))), '2025-04-01').outputs.keyVaultName.value]"
+    },
+    "APPLICATIONINSIGHTS_NAME": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', format('nfl-gbsv-{0}', parameters('resourceToken'))), '2025-04-01').outputs.applicationInsightsName.value]"
+    }
+  }
+}

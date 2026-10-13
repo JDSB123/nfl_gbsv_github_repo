@@ -29,7 +29,7 @@ from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi, validate_regions
 from gbsv_nfl.settings import Settings, get_settings
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 app = typer.Typer(no_args_is_help=True)
@@ -193,7 +193,7 @@ def ingest_odds_snapshot(
     result = capture_upcoming_odds_snapshots(
         adapter,
         schedule.records,
-        ObservationStore(settings.gbsv_nfl_data_dir),
+        create_observation_store(settings.gbsv_nfl_data_dir, settings=settings),
         region=settings.the_odds_api_regions,
         max_events=max_events,
         detail_event_limit=detail_event_limit,
@@ -249,7 +249,7 @@ def ingest_odds_history_backfill(
         raise typer.BadParameter("end-date must be on or after start-date")
 
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    observation_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    observation_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
     schedule = NflverseSchedules(raw_store).fetch(season)
     adapter = TheOddsApi(settings.the_odds_api_key.get_secret_value(), raw_store)
 
@@ -375,7 +375,8 @@ def coverage_report(
     except ValueError as error:
         raise typer.BadParameter("date must use YYYY-MM-DD") from error
     settings = get_settings()
-    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
+    store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
+    observations = store.for_provider_timestamp_date(
         observation_date.isoformat()
     )
     result = coverage_by_event_book_date(observations)
@@ -527,7 +528,8 @@ def freshness_report(
         raise typer.BadParameter("date must use YYYY-MM-DD") from error
 
     settings = get_settings()
-    observations = ObservationStore(settings.gbsv_nfl_data_dir).for_provider_timestamp_date(
+    store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
+    observations = store.for_provider_timestamp_date(
         observation_date.isoformat()
     )
 
@@ -935,7 +937,6 @@ def weekly_dry_run(
     from gbsv_nfl.providers.the_odds_api import TheOddsApi
     from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
     from gbsv_nfl.settings import get_settings
-    from gbsv_nfl.storage.observations import ObservationStore
     from gbsv_nfl.storage.raw import RawObjectStore
     from gbsv_nfl.storage.weather import WeatherStore
 
@@ -948,7 +949,7 @@ def weekly_dry_run(
         raise typer.BadParameter("--train-min-season must be <= --season")
     settings = get_settings()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    obs_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
     weather_store = WeatherStore(settings.gbsv_nfl_data_dir)
     run_started_utc = datetime.now(UTC)
     ingestion_errors: list[dict[str, str]] = []
@@ -1260,7 +1261,7 @@ def _enrich_predictions_with_clv(
 
         features = json.loads((run_dir / "features.json").read_text())
         game_meta = _game_meta_from_feature_rows(features)
-        observations = ObservationStore(settings.gbsv_nfl_data_dir).all()
+        observations = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings).all()
         outcomes = per_prediction_clv(predictions, game_meta, observations)
         for prediction in predictions:
             key = (str(prediction.get("game_id")), str(prediction.get("target")))
@@ -1359,7 +1360,7 @@ def _build_clv_report_payload(settings: Settings, run_dir: Path) -> dict[str, ob
     features = json.loads((run_dir / "features.json").read_text())
     game_meta = _game_meta_from_feature_rows(features)
 
-    observations = ObservationStore(data_dir).all()
+    observations = create_observation_store(data_dir).all()
     report = build_clv_report(predictions, game_meta, observations)
     return {
         "pipeline_dir": str(run_dir),

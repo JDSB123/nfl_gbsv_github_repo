@@ -6,7 +6,7 @@ from pathlib import Path
 
 from gbsv_nfl.domain.models import GameStatus
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.tracking.closing import attach_closing_lines
 from gbsv_nfl.tracking.grading import grade_game_bets
@@ -31,7 +31,7 @@ def enrich_completed_games(
         Dictionary with enrichment counts
     """
     raw_store = RawObjectStore(data_dir)
-    obs_store = ObservationStore(data_dir)
+    obs_store = create_observation_store(data_dir)
     
     schedule = NflverseSchedules(raw_store).fetch(season)
     now = datetime.now(UTC)

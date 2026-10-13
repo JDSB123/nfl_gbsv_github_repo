@@ -6,10 +6,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "azure-functions>=1.24,<2",
+    "azure-identity>=1.19,<2",
     "azure-storage-blob>=12.24,<13",
     "httpx>=0.28.1,<0.29",
     "opencensus-ext-azure>=1.1,<2",
     "pandas>=2.2,<3",
+    "pyodbc>=5.2,<6",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.10,<3",
     "scikit-learn>=1.5,<2",
@@ -59,7 +61,7 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["azure.*", "pandas.*"]
+module = ["azure.*", "pandas.*", "pyodbc.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

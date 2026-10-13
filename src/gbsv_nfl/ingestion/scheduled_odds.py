@@ -15,7 +15,7 @@ from gbsv_nfl.ingestion.odds_snapshot import (
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 
@@ -199,7 +199,7 @@ def run_scheduled_ingestion(
         captured = capture_next_odds_snapshots_enhanced(
             adapter,
             schedule.records,
-            ObservationStore(settings.gbsv_nfl_data_dir),
+            create_observation_store(settings.gbsv_nfl_data_dir, settings=settings),
             region=config.regions,
             max_events=config.max_events_per_run,
             now_utc=now,
@@ -212,7 +212,7 @@ def run_scheduled_ingestion(
         captured = capture_next_odds_snapshots(
             adapter,
             schedule.records,
-            ObservationStore(settings.gbsv_nfl_data_dir),
+            create_observation_store(settings.gbsv_nfl_data_dir, settings=settings),
             region=config.regions,
             max_events=config.max_events_per_run,
             now_utc=now,

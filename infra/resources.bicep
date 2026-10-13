@@ -265,6 +265,9 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         KEY_VAULT_NAME: keyVault.name
         THE_ODDS_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/the-odds-api-key/)'
         VIRTUAL_CROSSING_API_KEY: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/virtual-crossing-api-key/)'
+        STORE_BACKEND: 'sqlite'  // sqlite | dual | sql (flag-gated migration)
+        SQL_SERVER_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-server-name/)'
+        SQL_DATABASE_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-database-name/)'
       }
     )
   }
@@ -309,9 +312,39 @@ module alerts 'alerts.bicep' = {
   }
 }
 
+// SQL Database for observation store migration (ALREADY DEPLOYED)
+// Server: azsqlw4mvyt43ca5us, DB: gbsv-nfl-observations
+// Entra admin: jb@greenbiercapital.com
+// Function App connects as user-assigned identity azidw4mvyt43ca5us
+// Key Vault secrets: sql-server-name, sql-database-name
+
+// Reference existing SQL server (no changes to deployed resources)
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' existing = {
+  name: 'azsqlw4mvyt43ca5us'
+}
+
+// Reference existing SQL database (no changes to deployed resources)
+resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01-preview' existing = {
+  parent: sqlServer
+  name: 'gbsv-nfl-observations'
+}
+
+// Key Vault secrets for SQL connection (already deployed, included for reference)
+resource sqlServerNameSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
+  parent: keyVault
+  name: 'sql-server-name'
+}
+
+resource sqlDatabaseNameSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
+  parent: keyVault
+  name: 'sql-database-name'
+}
+
 output functionAppName string = functionApp.name
 output keyVaultName string = keyVault.name
 output applicationInsightsName string = applicationInsights.name
 output managedIdentityName string = identity.name
 output storageAccountName string = storage.name
 output actionGroupId string = alertActionGroupId
+output sqlServerName string = sqlServer.name
+output sqlDatabaseName string = sqlDatabase.name

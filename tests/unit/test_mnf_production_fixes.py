@@ -157,7 +157,7 @@ def test_run_model_pipeline_hydrates_odds_and_refreshes_board(tmp_path: Path) ->
             return_value=True,
         ) as hydrate,
         patch("gbsv_nfl.pipeline.model_pipeline.NflverseSchedules") as schedules,
-        patch("gbsv_nfl.pipeline.model_pipeline.ObservationStore"),
+        patch("gbsv_nfl.pipeline.model_pipeline.create_observation_store"),
         patch("gbsv_nfl.pipeline.model_pipeline.check_odds_freshness", return_value=True),
         patch("gbsv_nfl.pipeline.model_pipeline.build_dataset") as mock_dataset,
         patch(

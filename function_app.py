@@ -51,7 +51,7 @@ from gbsv_nfl.storage.blob_sync import (
     open_container,
     persist_data_dir,
 )
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 
 install_log_redaction()
 
@@ -625,7 +625,8 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
             {"game_id": game_id, "ready": False, "blockers": ["serving window invalid"]},
             status_code=503,
         )
-    observations = ObservationStore(settings.gbsv_nfl_data_dir).between_utc(
+    store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
+    observations = store.between_utc(
         datetime.fromisoformat(start_raw),
         datetime.fromisoformat(end_raw),
     )

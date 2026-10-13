@@ -63,7 +63,11 @@ class DistributedLock:
         """
         self.blob_client = blob_client
         self.lock_scope = lock_scope
-        self.duration = max(15, min(60, duration_seconds))
+        # Azure supports 15-60 seconds or -1 (infinite)
+        if duration_seconds == -1:
+            self.duration = -1
+        else:
+            self.duration = max(15, min(60, duration_seconds))
         self.create_if_missing = create_if_missing
         self.lease_client: BlobLeaseClient | None = None
         self._acquired = False

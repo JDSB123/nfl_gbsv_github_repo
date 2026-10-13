@@ -21,7 +21,8 @@ from gbsv_nfl.providers.the_odds_api import (
     TheOddsApi,
     validate_regions,
 )
-from gbsv_nfl.storage.observations import ObservationStore, ObservationWriteResult
+from gbsv_nfl.storage.observation_store import ObservationStoreProtocol
+from gbsv_nfl.storage.observations import ObservationWriteResult
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ class OddsSnapshotBatchIngestion:
 def capture_next_odds_snapshot(
     adapter: TheOddsApi,
     schedule_records: tuple[NflverseScheduleRecord, ...],
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str = "us",
     now_utc: datetime | None = None,
@@ -226,7 +227,7 @@ def capture_next_odds_snapshot(
 def capture_next_odds_snapshots(
     adapter: TheOddsApi,
     schedule_records: tuple[NflverseScheduleRecord, ...],
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str = "us",
     max_events: int,
@@ -285,7 +286,7 @@ def capture_next_odds_snapshots(
 def capture_next_odds_snapshots_enhanced(
     adapter: TheOddsApi,
     schedule_records: tuple[NflverseScheduleRecord, ...],
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str = "us",
     max_events: int,
@@ -351,7 +352,7 @@ def _capture_event(
     adapter: TheOddsApi,
     provider_event_id: str,
     record: NflverseScheduleRecord,
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str,
     now: datetime,
@@ -393,7 +394,7 @@ def capture_event_with_precheck_and_batching(
     adapter: TheOddsApi,
     provider_event_id: str,
     record: NflverseScheduleRecord,
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str,
     now: datetime,
@@ -557,7 +558,7 @@ def _capture_event_legacy(
     adapter: TheOddsApi,
     provider_event_id: str,
     record: NflverseScheduleRecord,
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str,
     now: datetime,
@@ -598,7 +599,7 @@ def _capture_event_legacy(
 def capture_upcoming_odds_snapshots(
     adapter: TheOddsApi,
     schedule_records: tuple[NflverseScheduleRecord, ...],
-    observation_store: ObservationStore,
+    observation_store: ObservationStoreProtocol,
     *,
     region: str = "us",
     max_events: int | None = None,

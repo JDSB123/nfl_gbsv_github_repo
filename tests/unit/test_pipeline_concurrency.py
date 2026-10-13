@@ -233,7 +233,7 @@ def test_bootstrap_training_when_no_artifact_exists(tmp_path: Path) -> None:
 
     with (
         patch("gbsv_nfl.pipeline.model_pipeline.NflverseSchedules"),
-        patch("gbsv_nfl.pipeline.model_pipeline.ObservationStore"),
+        patch("gbsv_nfl.pipeline.model_pipeline.create_observation_store"),
         patch(
             "gbsv_nfl.storage.blob_sync.hydrate_live_observation_store",
             return_value=True,

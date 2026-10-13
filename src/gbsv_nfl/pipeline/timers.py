@@ -34,7 +34,7 @@ from gbsv_nfl.storage.blob_sync import (
     persist_data_dir,
     publish_artifacts,
 )
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 logger = logging.getLogger(__name__)
@@ -179,7 +179,7 @@ def run_odds_capture_with_idempotency(
     )
 
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
-    obs_store = ObservationStore(settings.gbsv_nfl_data_dir)
+    obs_store = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings)
     schedule = NflverseSchedules(raw_store).fetch(season)
 
     if not settings.the_odds_api_key or not settings.the_odds_api_key.get_secret_value():
