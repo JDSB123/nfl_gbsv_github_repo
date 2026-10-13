@@ -115,52 +115,105 @@ class SqlObservationStore:
         
         return self._connection
 
-    def ensure_typed_columns(self) -> bool:
-        """Out-of-band typed-column/index migration (long-running; not on connect)."""
-        ok = self._ensure_typed_columns(self._get_connection().cursor())
-        self._has_typed_columns = ok
-        return ok
+    _TYPED_SET = (
+        "bookmaker = CAST(JSON_VALUE(observation_json, '$.bookmaker') AS NVARCHAR(100)), "
+        "segment = CAST(JSON_VALUE(observation_json, '$.segment') AS NVARCHAR(16)), "
+        "market = CAST(JSON_VALUE(observation_json, '$.market') AS NVARCHAR(40)), "
+        "side = CAST(JSON_VALUE(observation_json, '$.side') AS NVARCHAR(200)), "
+        "is_live = CAST(JSON_VALUE(observation_json, '$.is_live') AS NVARCHAR(5)), "
+        "quote_ts = TRY_CONVERT(datetimeoffset(7), "
+        "JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127)"
+    )
 
-    def _ensure_typed_columns(self, cursor: Any) -> bool:
-        """Typed PERSISTED columns + index ordered for latest-per-book reads.
+    def _typed_columns_added(self, cursor: Any) -> bool:
+        row = cursor.execute("SELECT COL_LENGTH('odds_observations', 'quote_ts')").fetchone()
+        return bool(row and row[0] is not None)
 
-        Idempotent; adding PERSISTED computed columns backfills existing rows.
-        Best-effort: failure only disables the fast board path.
+    def typed_backfill_step(
+        self, *, after: str = "", batch: int = 5000, max_seconds: float = 150.0
+    ) -> dict[str, Any]:
+        """One time-bounded step of the typed-column migration.
+
+        Plain nullable columns (metadata-only ADD), keyset-batched UPDATEs with
+        a commit per batch (short locks; never on the connect path), then an
+        ONLINE index build once every row is filled. Idempotent and resumable
+        via ``after`` -> ``next_after``.
         """
-        try:
-            cursor.execute("""
-                IF COL_LENGTH('odds_observations', 'quote_ts') IS NULL
-                ALTER TABLE odds_observations ADD
-                    bookmaker AS CAST(JSON_VALUE(observation_json, '$.bookmaker')
-                        AS NVARCHAR(100)) PERSISTED,
-                    segment AS CAST(JSON_VALUE(observation_json, '$.segment')
-                        AS NVARCHAR(16)) PERSISTED,
-                    market AS CAST(JSON_VALUE(observation_json, '$.market')
-                        AS NVARCHAR(40)) PERSISTED,
-                    side AS CAST(JSON_VALUE(observation_json, '$.side')
-                        AS NVARCHAR(200)) PERSISTED,
-                    is_live AS CAST(JSON_VALUE(observation_json, '$.is_live')
-                        AS NVARCHAR(5)) PERSISTED,
-                    quote_ts AS CONVERT(datetimeoffset(7),
-                        JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127) PERSISTED
-            """)
-            cursor.execute("""
-                IF NOT EXISTS (
-                    SELECT * FROM sys.indexes
-                    WHERE name = 'IX_odds_observations_latest'
-                    AND object_id = OBJECT_ID('odds_observations')
-                )
-                CREATE INDEX IX_odds_observations_latest
-                ON odds_observations(game_id, bookmaker, segment, market, side, quote_ts DESC)
-                INCLUDE (is_live)
-            """)
-            cursor.connection.commit()
-            return True
-        except Exception:
-            logger.exception("Typed observation columns unavailable; fast board path disabled")
-            with contextlib.suppress(Exception):
-                cursor.connection.rollback()
-            return False
+        import time
+
+        started = time.monotonic()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if not self._typed_columns_added(cursor):
+            cursor.execute(
+                "ALTER TABLE odds_observations ADD bookmaker NVARCHAR(100) NULL, "
+                "segment NVARCHAR(16) NULL, market NVARCHAR(40) NULL, "
+                "side NVARCHAR(200) NULL, is_live NVARCHAR(5) NULL, "
+                "quote_ts datetimeoffset(7) NULL"
+            )
+            conn.commit()
+        updated = 0
+        cursor_key = after
+        while time.monotonic() - started < max_seconds:
+            row = cursor.execute(
+                "SELECT MAX(observation_id), COUNT(*) FROM (SELECT TOP (?) observation_id "
+                "FROM odds_observations WHERE observation_id > ? ORDER BY observation_id) t",
+                (batch, cursor_key),
+            ).fetchone()
+            if not row or not row[1]:
+                cursor_key = ""
+                break
+            upper = str(row[0])
+            cursor.execute(
+                f"UPDATE odds_observations SET {self._TYPED_SET} "
+                "WHERE observation_id > ? AND observation_id <= ? AND quote_ts IS NULL",
+                (cursor_key, upper),
+            )
+            updated += max(cursor.rowcount, 0)
+            conn.commit()
+            cursor_key = upper
+        result: dict[str, Any] = {
+            "action": "typed_backfill",
+            "after": after,
+            "updated": updated,
+            "next_after": cursor_key or None,
+            "elapsed_s": round(time.monotonic() - started, 1),
+        }
+        if cursor_key:
+            return result
+        # Keyset pass complete: fill rows inserted meanwhile, then build the index.
+        cursor.execute(
+            f"UPDATE odds_observations SET {self._TYPED_SET} WHERE quote_ts IS NULL"
+        )
+        result["late_filled"] = max(cursor.rowcount, 0)
+        conn.commit()
+        cursor.execute("""
+            IF NOT EXISTS (
+                SELECT * FROM sys.indexes
+                WHERE name = 'IX_odds_observations_latest'
+                AND object_id = OBJECT_ID('odds_observations')
+            )
+            CREATE INDEX IX_odds_observations_latest
+            ON odds_observations(game_id, bookmaker, segment, market, side, quote_ts DESC)
+            INCLUDE (is_live) WITH (ONLINE = ON)
+        """)
+        conn.commit()
+        result["index_ready"] = True
+        result["elapsed_s"] = round(time.monotonic() - started, 1)
+        self._has_typed_columns = None
+        return result
+
+    def _fill_typed_for_dates(self, cursor: Any, dates: Iterable[str]) -> None:
+        """Populate typed columns for freshly inserted rows (best-effort)."""
+        day_list = sorted(set(dates))
+        if not day_list or not self._typed_columns_added(cursor):
+            return
+        marks = ",".join("?" for _ in day_list)
+        cursor.execute(
+            f"UPDATE odds_observations SET {self._TYPED_SET} "
+            f"WHERE provider_timestamp_date IN ({marks}) AND quote_ts IS NULL",
+            tuple(day_list),
+        )
 
     def _typed_columns_exist(self, cursor: Any) -> bool:
         if self._has_typed_columns is None:
@@ -168,6 +221,7 @@ class SqlObservationStore:
                 "SELECT CASE WHEN COL_LENGTH('odds_observations', 'quote_ts') IS NOT NULL "
                 "AND EXISTS (SELECT 1 FROM sys.indexes WHERE name = "
                 "'IX_odds_observations_latest' AND object_id = OBJECT_ID('odds_observations')) "
+                "AND NOT EXISTS (SELECT 1 FROM odds_observations WHERE quote_ts IS NULL) "
                 "THEN 1 ELSE 0 END"
             ).fetchone()
             self._has_typed_columns = bool(row and row[0])
@@ -302,7 +356,17 @@ class SqlObservationStore:
                 duplicate_count += 1
         
         conn.commit()
-        
+        if inserted_count:
+            try:
+                self._fill_typed_for_dates(
+                    cursor, (o.provider_timestamp_utc.date().isoformat() for o in rows)
+                )
+                conn.commit()
+            except Exception:
+                logger.warning("typed-column fill after persist failed", exc_info=True)
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+
         return ObservationWriteResult(
             inserted_count=inserted_count,
             duplicate_count=duplicate_count,
