@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -133,11 +133,28 @@ class ObservationStore:
             connection.close()
         return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)
 
-    def between_utc(self, start_utc: datetime, end_utc: datetime) -> tuple[OddsObservation, ...]:
+    def between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> tuple[OddsObservation, ...]:
         """Observations with ``start_utc <= provider_timestamp_utc <= end_utc``.
 
         Both bounds are explicit; no date is inferred from the current clock.
+        ``game_ids`` (optional) restricts rows in SQL before JSON parsing.
         """
+        return tuple(self.iter_between_utc(start_utc, end_utc, game_ids=game_ids))
+
+    def iter_between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> Iterator[OddsObservation]:
+        """Streaming form of :meth:`between_utc` (one parsed row at a time)."""
         if start_utc.tzinfo is None or end_utc.tzinfo is None:
             raise ValueError("between_utc requires timezone-aware bounds")
         start = start_utc.astimezone(UTC)
@@ -145,25 +162,39 @@ class ObservationStore:
         if end < start:
             raise ValueError("between_utc requires start_utc <= end_utc")
         dates: list[str] = []
-        cursor = start.date()
-        while cursor <= end.date():
-            dates.append(cursor.isoformat())
-            cursor += timedelta(days=1)
+        day = start.date()
+        while day <= end.date():
+            dates.append(day.isoformat())
+            day += timedelta(days=1)
+        params: list[str] = list(dates)
+        game_filter = ""
+        if game_ids is not None:
+            ids = sorted(set(game_ids))
+            if not ids:
+                return
+            game_filter = (
+                " AND json_extract(observation_json, '$.game_id') IN ("
+                + ",".join("?" for _ in ids)
+                + ")"
+            )
+            params.extend(ids)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path)
         try:
             self._initialize(connection)
             placeholders = ",".join("?" for _ in dates)
-            rows = connection.execute(
+            result = connection.execute(
                 "SELECT observation_json FROM odds_observations "
-                f"WHERE provider_timestamp_date IN ({placeholders}) "
+                f"WHERE provider_timestamp_date IN ({placeholders}){game_filter} "
                 "ORDER BY provider_timestamp_date, observation_id",
-                tuple(dates),
-            ).fetchall()
+                tuple(params),
+            )
+            for row in result:
+                obs = OddsObservation.model_validate_json(row[0])
+                if start <= obs.provider_timestamp_utc <= end:
+                    yield obs
         finally:
             connection.close()
-        parsed = (OddsObservation.model_validate_json(row[0]) for row in rows)
-        return tuple(obs for obs in parsed if start <= obs.provider_timestamp_utc <= end)
 
     def all(self) -> tuple[OddsObservation, ...]:
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,12 @@ from zoneinfo import ZoneInfo
 
 from gbsv_nfl.dashboard.render import write_cells_csv, write_cells_html
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
-from gbsv_nfl.domain.models import CanonicalGame, GameStatus
+from gbsv_nfl.domain.models import (
+    CanonicalGame,
+    GameStatus,
+    OddsObservation,
+    is_pre_event_available,
+)
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.coverage_matrix import build_coverage_matrix, matrix_dict
 from gbsv_nfl.evaluation.grading import CellGrade, grade_board
@@ -55,6 +61,47 @@ def _select_games(
 
 
 _EASTERN = ZoneInfo("America/New_York")
+
+_KEEP_TIMESTAMPS_PER_KEY = 2
+
+
+def _board_observations(
+    stream: Iterable[OddsObservation],
+    kickoffs: dict[str, datetime],
+    now: datetime,
+) -> tuple[OddsObservation, ...]:
+    """Reduce a quote stream to what the board reads, without materializing it.
+
+    Board cells, sharp/square analysis and display all take the latest
+    pre-event-available quote per (game, book, segment, market, side); the
+    coverage matrix only needs >=2 distinct timestamps per book/cell. Keeping
+    every row at the two latest available timestamps per key is therefore
+    output-equivalent while bounding memory (hourly polling yields ~340k rows
+    for the upcoming slate, which OOMs the 2 GB Flex worker).
+    """
+    kept: dict[tuple[str, str, Any, Any, str], dict[datetime, list[OddsObservation]]] = {}
+    for obs in stream:
+        kickoff = kickoffs.get(obs.game_id)
+        if kickoff is None or not is_pre_event_available(obs, as_of_utc=now, kickoff_utc=kickoff):
+            continue
+        key = (obs.game_id, obs.bookmaker, obs.segment, obs.market, obs.side)
+        by_ts = kept.setdefault(key, {})
+        ts = obs.provider_timestamp_utc
+        if ts in by_ts:
+            by_ts[ts].append(obs)
+            continue
+        if len(by_ts) < _KEEP_TIMESTAMPS_PER_KEY:
+            by_ts[ts] = [obs]
+            continue
+        oldest = min(by_ts)
+        if ts > oldest:
+            del by_ts[oldest]
+            by_ts[ts] = [obs]
+    rows = [obs for by_ts in kept.values() for group in by_ts.values() for obs in group]
+    # Preserve the store's (date, observation_id) order: downstream max() keeps
+    # the first of equal-timestamp quotes, so order decides provenance ties.
+    rows.sort(key=lambda o: (o.provider_timestamp_utc.date().isoformat(), o.observation_id))
+    return tuple(rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +162,18 @@ def run_prediction_board(
 
     # Memory bound: the full store is >500k rows (multi-season history); the
     # board only needs recent quotes for upcoming games.
-    observations = observation_store.between_utc(
-        now - timedelta(days=BOARD_OBSERVATION_LOOKBACK_DAYS), now
-    )
+    # The window alone is not enough (live polling puts ~570k rows in 45 days),
+    # so also filter to the board's games in SQL before JSON parsing.
     selected = _select_games(schedule.records, now)
+    observations = _board_observations(
+        observation_store.iter_between_utc(
+            now - timedelta(days=BOARD_OBSERVATION_LOOKBACK_DAYS),
+            now,
+            game_ids=[record.game.game_id for record in selected],
+        ),
+        {record.game.game_id: record.game.scheduled_start_utc for record in selected},
+        now,
+    )
     stats_predictions = _stats_ensemble_predictions(
         raw_store, schedule.records, selected, season, now
     )

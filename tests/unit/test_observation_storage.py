@@ -101,3 +101,41 @@ def test_observation_store_between_utc_uses_explicit_bounds_across_dates(tmp_pat
             datetime(2026, 8, 15, tzinfo=UTC),
             datetime(2026, 8, 14, tzinfo=UTC),
         )
+
+
+def test_observation_store_between_utc_filters_game_ids(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path)
+    keep = _observation(observation_id="o-keep")
+    other = _observation(observation_id="o-other").model_copy(update={"game_id": "other-game"})
+    store.persist((keep, other))
+    start = datetime(2026, 8, 14, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 8, 14, 23, 0, tzinfo=UTC)
+
+    assert {o.observation_id for o in store.between_utc(start, end)} == {"o-keep", "o-other"}
+    only = store.between_utc(start, end, game_ids=[keep.game_id])
+    assert [o.observation_id for o in only] == ["o-keep"]
+    assert store.between_utc(start, end, game_ids=[]) == ()
+
+
+def test_board_observations_keeps_two_latest_available_per_key() -> None:
+    from datetime import timedelta
+
+    from gbsv_nfl.pipeline.board import _board_observations
+
+    base = _observation(observation_id="o-0")
+    ts0 = base.provider_timestamp_utc
+    rows = [
+        base.model_copy(
+            update={
+                "observation_id": f"o-{i}",
+                "provider_timestamp_utc": ts0 + timedelta(minutes=i),
+                "ingested_at_utc": ts0 + timedelta(minutes=i),
+            }
+        )
+        for i in range(4)
+    ]
+    other = base.model_copy(update={"observation_id": "o-x", "game_id": "unselected"})
+    kickoff = ts0 + timedelta(days=1)
+    now = ts0 + timedelta(hours=1)
+    kept = _board_observations([*rows, other], {base.game_id: kickoff}, now)
+    assert [o.observation_id for o in kept] == ["o-2", "o-3"]

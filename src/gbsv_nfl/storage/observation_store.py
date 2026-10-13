@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -40,8 +40,20 @@ class ObservationStoreProtocol(Protocol):
     def for_provider_timestamp_date(self, observation_date: str) -> tuple[OddsObservation, ...]: ...
 
     def between_utc(
-        self, start_utc: datetime, end_utc: datetime
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
     ) -> tuple[OddsObservation, ...]: ...
+
+    def iter_between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> Iterator[OddsObservation]: ...
 
     def all(self) -> tuple[OddsObservation, ...]: ...
 
@@ -123,8 +135,23 @@ class DualWriteObservationStore:
     def for_provider_timestamp_date(self, observation_date: str) -> tuple[OddsObservation, ...]:
         return self.sqlite_store.for_provider_timestamp_date(observation_date)
 
-    def between_utc(self, start_utc: datetime, end_utc: datetime) -> tuple[OddsObservation, ...]:
-        return self.sqlite_store.between_utc(start_utc, end_utc)
+    def between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> tuple[OddsObservation, ...]:
+        return self.sqlite_store.between_utc(start_utc, end_utc, game_ids=game_ids)
+
+    def iter_between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> Iterator[OddsObservation]:
+        return self.sqlite_store.iter_between_utc(start_utc, end_utc, game_ids=game_ids)
 
     def all(self) -> tuple[OddsObservation, ...]:
         return self.sqlite_store.all()
