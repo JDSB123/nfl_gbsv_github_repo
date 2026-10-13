@@ -71,7 +71,9 @@ def _pct(value: str | None) -> float:
 
 
 def parse_snap_counts_csv(payload: bytes) -> tuple[SnapShareRow, ...]:
-    reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig", errors="replace")))
+    reader = csv.DictReader(
+        io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8-sig", errors="replace", newline="")
+    )
     rows: list[SnapShareRow] = []
     for row in reader:
         try:

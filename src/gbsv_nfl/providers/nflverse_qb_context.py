@@ -11,7 +11,7 @@ import gzip
 import io
 import re
 from dataclasses import astuple, dataclass
-from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 
@@ -86,9 +86,12 @@ def _f(value: str | None) -> float | None:
         return None
 
 
-def _text(payload: bytes) -> io.StringIO:
-    raw = gzip.decompress(payload) if payload[:2] == b"\x1f\x8b" else payload
-    return io.StringIO(raw.decode("utf-8-sig", errors="replace"))
+def _text(payload: bytes) -> io.TextIOWrapper:
+    """Stream-decode (depth charts are ~60 MB of text per season)."""
+    raw: Any = io.BytesIO(payload)
+    if payload[:2] == b"\x1f\x8b":
+        raw = gzip.GzipFile(fileobj=raw)
+    return io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
 
 
 def parse_qbr_csv(payload: bytes, *, min_season: int = 0) -> tuple[QbrWeekRow, ...]:
@@ -152,7 +155,7 @@ class NflverseQbContext:
     def _get(self, url: str, provider: str) -> bytes:
         response = self._client.get(url)
         response.raise_for_status()
-        self._raw_store.persist_bytes(provider, response.content, datetime.now(UTC), suffix=".gz")
+        # Raw files are not persisted (depth is ~12 MB gz); only small aggregates are cached.
         return response.content
 
     def qbr(self, min_season: int) -> tuple[QbrWeekRow, ...]:

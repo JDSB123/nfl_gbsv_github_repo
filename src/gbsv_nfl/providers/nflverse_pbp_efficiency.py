@@ -9,7 +9,6 @@ import csv
 import gzip
 import io
 from dataclasses import astuple, dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -113,8 +112,11 @@ def aggregate_pbp_all(
     tuple[TeamGameEfficiency, ...], tuple[QbGameEfficiency, ...], tuple[UnitGameEfficiency, ...]
 ]:
     """One pass over a pbp CSV: team EPA/SR, QB dropback EPA, and unit matchup rates."""
-    text = gzip.decompress(payload) if payload[:2] == b"\x1f\x8b" else payload
-    reader = csv.DictReader(io.StringIO(text.decode("utf-8", errors="replace")))
+    # Stream-decompress: a season of pbp is ~150 MB of text; never materialise it (Flex memory).
+    raw: Any = io.BytesIO(payload)
+    if payload[:2] == b"\x1f\x8b":
+        raw = gzip.GzipFile(fileobj=raw)
+    reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline=""))
     teams: dict[tuple[int, int, str, str], list[float]] = {}
     qbs: dict[tuple[int, int, str, str], list[float]] = {}
     # scrimmage accumulators: [sum, count] per metric
@@ -249,12 +251,11 @@ class NflversePbpEfficiency:
         """Aggregates for ``season`` (memory -> blob ``cache/stats_joint`` -> download)."""
 
         def build() -> list[list[list[Any]]]:
+            # Raw pbp (~20-30 MB/season) is not persisted: only the small aggregate is cached.
             response = self._client.get(PBP_RELEASE_URL.format(season=season))
             response.raise_for_status()
-            self._raw_store.persist_bytes(
-                PROVIDER, response.content, datetime.now(UTC), suffix=".gz"
-            )
             t, q, u = aggregate_pbp_all(response.content)
+            del response
             return [[list(astuple(r)) for r in rows] for rows in (t, q, u)]
 
         data = cached_aggregate("pbp_units_v1", season, build, ttl_seconds=_CURRENT_TTL_SECONDS)
