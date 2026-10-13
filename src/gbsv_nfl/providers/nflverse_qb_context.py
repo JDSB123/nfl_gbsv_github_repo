@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import json
 import re
 from dataclasses import astuple, dataclass
 from typing import Any
@@ -127,8 +128,31 @@ def parse_ngs_csv(payload: bytes, *, min_season: int = 0) -> tuple[NgsWeekRow, .
 
 
 def parse_depth_csv(payload: bytes) -> tuple[DepthStarters, ...]:
+    return parse_depth_all(payload)[0]
+
+
+def parse_depth_all(
+    payload: bytes,
+) -> tuple[tuple[DepthStarters, ...], dict[str, tuple[str, ...]]]:
+    """Offensive starters per snapshot date, and each team's QB order (latest snapshot)."""
     by: dict[tuple[str, str], set[str]] = {}
+    qbs: dict[str, tuple[str, dict[int, str]]] = {}
     for row in csv.DictReader(_text(payload)):
+        if (row.get("pos_abb") or "").strip() == "QB":
+            qt = (row.get("team") or "").strip()
+            qt = _ALIASES.get(qt, qt)
+            qdt = (row.get("dt") or "").strip()
+            name = (row.get("player_name") or "").strip()
+            try:
+                rank = int(float(row.get("pos_rank") or ""))
+            except ValueError:
+                rank = 0
+            if qt and qdt and name and rank > 0:
+                cur = qbs.get(qt)
+                if cur is None or qdt > cur[0]:
+                    qbs[qt] = (qdt, {rank: name})
+                elif qdt == cur[0]:
+                    cur[1].setdefault(rank, name)
         if (row.get("pos_rank") or "").strip() not in {"1", "1.0"}:
             continue
         if (row.get("pos_grp") or "").strip() not in OFFENSE_GROUPS:
@@ -139,7 +163,38 @@ def parse_depth_csv(payload: bytes) -> tuple[DepthStarters, ...]:
         if not pid or len(dt) < 10 or not team:
             continue
         by.setdefault((dt[:10], _ALIASES.get(team, team)), set()).add(pid)
-    return tuple(DepthStarters(d, t, tuple(sorted(p))) for (d, t), p in sorted(by.items()))
+    starters = tuple(DepthStarters(d, t, tuple(sorted(p))) for (d, t), p in sorted(by.items()))
+    order = {t: tuple(n for _, n in sorted(r.items())) for t, (_, r) in qbs.items()}
+    return starters, order
+
+
+ESPN_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries"
+QB_OUT_STATUSES = frozenset({"Out", "Doubtful", "Injured Reserve"})
+_ESPN_TEAMS = {"WSH": "WAS", "LAR": "LA"}
+_NAME_SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
+
+
+def qb_name_key(name: str | None) -> str:
+    """Full-name key for injury/depth matching (suffix stripped, letters only)."""
+    return re.sub(r"[^a-z]", "", _NAME_SUFFIX.sub("", (name or "").strip()).lower())
+
+
+def parse_espn_qb_injuries(payload: bytes) -> dict[str, list[str]]:
+    doc = json.loads(payload)
+    out: dict[str, set[str]] = {}
+    for team in doc.get("injuries", []):
+        for inj in team.get("injuries", []):
+            athlete = inj.get("athlete") or {}
+            if (athlete.get("position") or {}).get("abbreviation") != "QB":
+                continue
+            if inj.get("status") not in QB_OUT_STATUSES:
+                continue
+            abbr = ((athlete.get("team") or {}).get("abbreviation") or "").strip()
+            abbr = _ESPN_TEAMS.get(abbr, abbr)
+            key = qb_name_key(athlete.get("displayName"))
+            if abbr and key:
+                out.setdefault(abbr, set()).add(key)
+    return {t: sorted(v) for t, v in out.items()}
 
 
 class NflverseQbContext:
@@ -184,16 +239,32 @@ class NflverseQbContext:
         )
         return tuple(NgsWeekRow(*r) for r in data)
 
+    def _depth(self, season: int) -> Any:
+        def build() -> dict[str, Any]:
+            starters, qbs = parse_depth_all(
+                self._get(DEPTH_URL.format(season=season), "nflverse_depth")
+            )
+            return {
+                "starters": [[r.date, r.team, list(r.players)] for r in starters],
+                "qbs": {t: list(v) for t, v in qbs.items()},
+            }
+
+        return cached_aggregate("depth_v2", season, build, ttl_seconds=_TTL)
+
     def depth(self, season: int) -> tuple[DepthStarters, ...]:
+        return tuple(DepthStarters(d, t, tuple(p)) for d, t, p in self._depth(season)["starters"])
+
+    def depth_qbs(self, season: int) -> dict[str, tuple[str, ...]]:
+        """Team -> QB names in depth-chart order (latest snapshot)."""
+        return {t: tuple(v) for t, v in self._depth(season)["qbs"].items()}
+
+    def espn_qb_out(self) -> dict[str, frozenset[str]]:
+        """Team -> normalized names of QBs ESPN lists as Out/Doubtful/Injured Reserve."""
         data = cached_aggregate(
-            "depth_offense_v1",
-            season,
-            lambda: [
-                [r.date, r.team, list(r.players)]
-                for r in parse_depth_csv(
-                    self._get(DEPTH_URL.format(season=season), "nflverse_depth")
-                )
-            ],
-            ttl_seconds=_TTL,
+            "espn_qb_injuries_v1",
+            None,
+            lambda: parse_espn_qb_injuries(self._get(ESPN_INJURIES_URL, "espn_injuries")),
+            ttl_seconds=3600,
+            final=False,
         )
-        return tuple(DepthStarters(d, t, tuple(p)) for d, t, p in data)
+        return {t: frozenset(v) for t, v in data.items()}

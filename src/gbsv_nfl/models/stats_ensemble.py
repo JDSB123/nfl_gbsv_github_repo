@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -329,17 +329,37 @@ def _joint_context(
     units = stats_joint.unit_matchups(joint.units, wi, now, teams)
     if units is None:
         return None
-    target_flags, hist_flags = stats_joint.qb_change_flags(hist, targets)
-    ratings = stats_joint.elo_with_qb(hist, hist_flags, k=ELO_K, hfa=ELO_HFA, revert=ELO_REVERT)
-    last_season = hist[-1].season if hist else season
-    if last_season < season:
-        ratings = {t: 1505 + (v - 1505) * (1 - ELO_REVERT) for t, v in ratings.items()}
     last_qb: dict[str, str] = {}
     for g in hist:
         if g.home_qb:
             last_qb[_t(g.home)] = g.home_qb
         if g.away_qb:
             last_qb[_t(g.away)] = g.away_qb
+    names: dict[str, tuple[str | None, str | None]] = {}
+    overrides: dict[str, list[str]] = {}
+    eff_targets: list[GameRow] = []
+    for g in targets:
+        pair = []
+        for team, sched in ((g.home, g.home_qb), (g.away, g.away_qb)):
+            qb, replaced = stats_joint.resolve_qb(
+                team, sched or last_qb.get(_t(team)), joint.qb_out, joint.depth_qbs
+            )
+            pair.append(qb)
+            if replaced:
+                overrides.setdefault(g.game_id, []).append(f"{_t(team)}: {replaced} OUT -> {qb}")
+        names[g.game_id] = (pair[0], pair[1])
+        eff_targets.append(
+            replace(
+                g,
+                home_qb=pair[0] if g.home_qb or pair[0] != last_qb.get(_t(g.home)) else None,
+                away_qb=pair[1] if g.away_qb or pair[1] != last_qb.get(_t(g.away)) else None,
+            )
+        )
+    target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets)
+    ratings = stats_joint.elo_with_qb(hist, hist_flags, k=ELO_K, hfa=ELO_HFA, revert=ELO_REVERT)
+    last_season = hist[-1].season if hist else season
+    if last_season < season:
+        ratings = {t: 1505 + (v - 1505) * (1 - ELO_REVERT) for t, v in ratings.items()}
     first_gameday: dict[tuple[int, int], str] = {}
     for g in [*hist, *targets]:
         if g.gameday:
@@ -350,6 +370,8 @@ def _joint_context(
         "qb_flags": target_flags,
         "elo": ratings,
         "last_qb": last_qb,
+        "names": names,
+        "overrides": overrides,
         "qb_epa": stats_joint.qb_epa_by_name(list(qb_eff or []), wi, now),
         "qbr": stats_joint.qbr_trailing(joint.qbr, wi, now),
         "ttt": stats_joint.ngs_ttt(joint.ngs, wi, now),
@@ -457,10 +479,7 @@ def predict(
             qb_d = qbr.get(h, 0.0) - qbr.get(a, 0.0)
             qb_names: tuple[str | None, str | None] = (None, None)
             if jctx is not None:
-                qb_names = (
-                    g.home_qb or jctx["last_qb"].get(h),
-                    g.away_qb or jctx["last_qb"].get(a),
-                )
+                qb_names = jctx["names"][g.game_id]
                 qb_vals = (jctx["qb_epa"](qb_names[0]), jctx["qb_epa"](qb_names[1]))
                 qb_d = qb_vals[0] - qb_vals[1]
             sp = STACK_MARGIN_PBP
@@ -558,6 +577,7 @@ def predict(
                     "stacked_margin": round(spread, 3),
                     "v3_total": round(mu_t, 2),
                     "qb_names": list(qb_names),
+                    "qb_overrides": jctx["overrides"].get(g.game_id, []),
                     "missing_sources": list(jctx["missing"]),
                     "features": {k: round(v, 5) for k, v in sorted(feats.items())},
                 }

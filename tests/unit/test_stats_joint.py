@@ -183,3 +183,89 @@ def test_aggregate_cache_memory_and_blob(monkeypatch: pytest.MonkeyPatch) -> Non
         3,
     ]
     assert len(calls) == 2  # stale -> rebuilt
+
+
+def test_qb_out_override_uses_depth_backup() -> None:
+    from dataclasses import dataclass
+
+    from gbsv_nfl.models.stats_joint import nflverse_qb_out, resolve_qb
+    from gbsv_nfl.providers.nflverse_qb_context import parse_depth_all, parse_espn_qb_injuries
+
+    @dataclass(frozen=True)
+    class Inj:
+        season: int
+        week: int
+        team_id: str
+        position: str
+        report_status: str
+        full_name: str
+
+    rows = [
+        Inj(2026, 4, "BAL", "QB", "Out", "Lamar Jackson"),
+        Inj(2026, 5, "BAL", "QB", "Out", "Lamar Jackson"),
+        Inj(2026, 5, "CHI", "QB", "Questionable", "Caleb Williams"),
+        Inj(2026, 7, "BAL", "QB", "Out", "Future Guy"),
+    ]
+    out = nflverse_qb_out(rows, season=2026, week=6)
+    assert out == {"BAL": frozenset({"lamarjackson"})}
+    espn = parse_espn_qb_injuries(
+        json.dumps(
+            {
+                "injuries": [
+                    {
+                        "injuries": [
+                            {
+                                "status": "Doubtful",
+                                "athlete": {
+                                    "displayName": "Jayden Daniels",
+                                    "position": {"abbreviation": "QB"},
+                                    "team": {"abbreviation": "WSH"},
+                                },
+                            },
+                            {
+                                "status": "Out",
+                                "athlete": {
+                                    "displayName": "A Back",
+                                    "position": {"abbreviation": "RB"},
+                                    "team": {"abbreviation": "WSH"},
+                                },
+                            },
+                        ]
+                    }
+                ]
+            }
+        ).encode()
+    )
+    assert espn == {"WAS": ["jaydendaniels"]}
+    depth_csv = (
+        "dt,team,gsis_id,pos_grp,pos_abb,player_name,pos_rank\n"
+        "2026-10-01T00:00:00Z,BAL,x,3WR 1TE,QB,Old Order,1\n"
+        "2026-10-12T00:00:00Z,BAL,a,3WR 1TE,QB,Lamar Jackson,1\n"
+        "2026-10-12T00:00:00Z,BAL,b,3WR 1TE,QB,Tyler Huntley,2\n"
+    )
+    _, qbs = parse_depth_all(depth_csv.encode())
+    assert qbs["BAL"] == ("Lamar Jackson", "Tyler Huntley")
+    assert resolve_qb("BAL", "Lamar Jackson", out, qbs) == ("Tyler Huntley", "Lamar Jackson")
+    assert resolve_qb("CLE", "Deshaun Watson", out, qbs) == ("Deshaun Watson", None)
+
+    hist, eff, qb, units = _league()
+    tgt = [GameRow("t1", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")]
+    qb.extend(QbGameEfficiency(2026, w, "AAA", "X.Backup", -8.0, 35) for w in range(1, 30))
+    base = predict(tgt, hist, sims=200, team_eff=eff, qb_eff=qb, joint=JointInputs(units=units))
+    hurt = predict(
+        tgt,
+        hist,
+        sims=200,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=JointInputs(
+            units=units,
+            qb_out={"AAA": frozenset({"aaaqb"})},
+            depth_qbs={"AAA": ("AAA Qb", "Joe Backup")},
+        ),
+    )
+    j = hurt[0]["components"]["joint"]
+    assert j["qb_names"][0] == "Joe Backup"
+    assert j["qb_overrides"] == ["AAA: AAA Qb OUT -> Joe Backup"]
+    assert j["features"]["qb_h"] == 1.0
+    assert hurt[0]["ensemble"]["home_margin"] < base[0]["ensemble"]["home_margin"]

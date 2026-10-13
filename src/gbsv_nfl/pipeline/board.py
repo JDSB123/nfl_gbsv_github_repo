@@ -20,10 +20,10 @@ from gbsv_nfl.evaluation.grading import CellGrade, grade_board
 from gbsv_nfl.evaluation.policy import MODEL_VERSION
 from gbsv_nfl.evaluation.predictions import PredictionCell, build_prediction_cells
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
-from gbsv_nfl.models.stats_ensemble import MODEL_ID as STATS_MODEL_ID
+from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID as STATS_MODEL_ID
 from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
-from gbsv_nfl.models.stats_joint import JointInputs
+from gbsv_nfl.models.stats_joint import JointInputs, nflverse_qb_out
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -296,7 +296,33 @@ def _stats_ensemble_predictions(
         except Exception:
             missing.append("depth_charts")
         timings["qb_context"] = time.monotonic() - t0
-        joint = JointInputs(units=units, qbr=qbr, ngs=ngs, depth=depth, missing=tuple(missing))
+        depth_qbs: dict[str, tuple[str, ...]] = {}
+        try:
+            depth_qbs = ctx.depth_qbs(season)
+        except Exception:
+            missing.append("depth_qbs")
+        qb_out: dict[str, set[str]] = {}
+        try:
+            for team, names in ctx.espn_qb_out().items():
+                qb_out.setdefault(team, set()).update(names)
+        except Exception:
+            missing.append("espn_injuries")
+        try:
+            last_week = max((t.week for t in targets if t.season == season), default=0)
+            nfl_inj = NflverseInjuries(raw_store).fetch(season)
+            for team, names in nflverse_qb_out(nfl_inj, season=season, week=last_week).items():
+                qb_out.setdefault(team, set()).update(names)
+        except Exception:
+            missing.append("nflverse_injuries")
+        joint = JointInputs(
+            units=units,
+            qbr=qbr,
+            ngs=ngs,
+            depth=depth,
+            missing=tuple(missing),
+            qb_out={t: frozenset(v) for t, v in qb_out.items()},
+            depth_qbs=depth_qbs,
+        )
         availability: dict[tuple[str, str], tuple[float, float]] = {}
         t0 = time.monotonic()
         try:  # injuries + snap continuity are optional; ensemble falls back to v3 stack

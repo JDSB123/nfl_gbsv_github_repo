@@ -46,6 +46,9 @@ class JointInputs:
     ngs: Sequence[Any] = ()
     depth: Sequence[Any] = ()
     missing: tuple[str, ...] = field(default=())
+    # Team -> normalized names (``qb_name_key``) of QBs listed Out/Doubtful; team -> depth QBs.
+    qb_out: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    depth_qbs: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 _SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
@@ -266,3 +269,42 @@ def v3_total(features: Mapping[str, float]) -> float:
     return TOTAL_V3["intercept"] + sum(
         c * features.get(name, 0.0) for name, c in TOTAL_V3.items() if name != "intercept"
     )
+
+
+def qb_name_key(name: str | None) -> str:
+    return re.sub(r"[^a-z]", "", _SUFFIX.sub("", (name or "").strip()).lower())
+
+
+def nflverse_qb_out(
+    injuries: Iterable[Any], *, season: int, week: int
+) -> dict[str, frozenset[str]]:
+    """Team -> QBs Out/Doubtful on the team's latest report at or before ``week``."""
+    latest: dict[str, int] = {}
+    rows = [r for r in injuries if r.season == season and r.week <= week]
+    for r in rows:
+        team = _t(str(getattr(r, "team_id", None) or getattr(r, "team", "")))
+        latest[team] = max(latest.get(team, 0), r.week)
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        team = _t(str(getattr(r, "team_id", None) or getattr(r, "team", "")))
+        if r.week == latest[team] and r.position == "QB" and r.report_status in {"Out", "Doubtful"}:
+            out.setdefault(team, set()).add(qb_name_key(getattr(r, "full_name", None)))
+    return {t: frozenset(v) for t, v in out.items()}
+
+
+def resolve_qb(
+    team: str,
+    scheduled: str | None,
+    qb_out: Mapping[str, frozenset[str]],
+    depth_qbs: Mapping[str, Sequence[str]],
+) -> tuple[str | None, str | None]:
+    """Return (effective QB, replaced QB or None). A starter listed Out/Doubtful is replaced
+    by the highest depth-chart QB not also listed out."""
+    team = _t(team)
+    out = qb_out.get(team, frozenset())
+    if not scheduled or qb_name_key(scheduled) not in out:
+        return scheduled, None
+    for name in depth_qbs.get(team, ()):
+        if qb_name_key(name) not in out and qb_name_key(name) != qb_name_key(scheduled):
+            return name, scheduled
+    return scheduled, None
