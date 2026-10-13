@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -315,36 +315,62 @@ class SqlObservationStore:
         rows = cursor.fetchall()
         return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)
 
-    def between_utc(self, start_utc: datetime, end_utc: datetime) -> tuple[OddsObservation, ...]:
+    def between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> tuple[OddsObservation, ...]:
         """Observations with ``start_utc <= provider_timestamp_utc <= end_utc``."""
+        return tuple(self.iter_between_utc(start_utc, end_utc, game_ids=game_ids))
+
+    def iter_between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+    ) -> Iterator[OddsObservation]:
+        """Streaming form of :meth:`between_utc`."""
         if start_utc.tzinfo is None or end_utc.tzinfo is None:
             raise ValueError("between_utc requires timezone-aware bounds")
         start = start_utc.astimezone(UTC)
         end = end_utc.astimezone(UTC)
         if end < start:
             raise ValueError("between_utc requires start_utc <= end_utc")
-        
-        # Build list of dates to query
+
         dates: list[str] = []
         cursor_date = start.date()
         while cursor_date <= end.date():
             dates.append(cursor_date.isoformat())
             cursor_date += timedelta(days=1)
-        
+        params: list[str] = list(dates)
+        game_filter = ""
+        if game_ids is not None:
+            ids = sorted(set(game_ids))
+            if not ids:
+                return
+            game_filter = (
+                " AND JSON_VALUE(observation_json, '$.game_id') IN ("
+                + ",".join("?" for _ in ids)
+                + ")"
+            )
+            params.extend(ids)
+
         conn = self._get_connection()
         cursor = conn.cursor()
-        
         placeholders = ",".join("?" for _ in dates)
         cursor.execute(
             f"SELECT observation_json FROM odds_observations "
-            f"WHERE provider_timestamp_date IN ({placeholders}) "
+            f"WHERE provider_timestamp_date IN ({placeholders}){game_filter} "
             f"ORDER BY provider_timestamp_date, observation_id",
-            tuple(dates),
+            tuple(params),
         )
-        
-        rows = cursor.fetchall()
-        parsed = (OddsObservation.model_validate_json(row[0]) for row in rows)
-        return tuple(obs for obs in parsed if start <= obs.provider_timestamp_utc <= end)
+        for row in cursor:
+            obs = OddsObservation.model_validate_json(row[0])
+            if start <= obs.provider_timestamp_utc <= end:
+                yield obs
 
     def all(self) -> tuple[OddsObservation, ...]:
         """Retrieve all observations (use with caution for large datasets)."""
