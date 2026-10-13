@@ -14,24 +14,26 @@ from gbsv_nfl.settings import Settings
 logger = logging.getLogger(__name__)
 
 
-def odds_timer_handler(settings: Settings | None = None) -> dict[str, Any]:
+def odds_timer_handler(
+    settings: Settings | None = None, *, force_reason: str | None = None
+) -> dict[str, Any]:
     """Timer-triggered odds ingestion handler for Azure Functions.
-    
+
     Returns a JSON-serializable dict suitable for logging and monitoring.
     Idempotent: multiple calls in the same minute produce identical captures.
     """
     settings = settings or Settings()
     now = datetime.now(UTC)
     season = now.year if now.month >= 8 else now.year - 1
-    
+
     logger.info(
         "Scheduled odds ingestion triggered at %s for season %d",
         now.isoformat(),
         season,
     )
-    
-    result = run_scheduled_ingestion(settings, season, now_utc=now)
-    
+
+    result = run_scheduled_ingestion(settings, season, now_utc=now, force_reason=force_reason)
+
     if result.captured:
         logger.info(
             "Captured %d events (%d inserted, %d duplicates) with regions=%s",
@@ -42,7 +44,7 @@ def odds_timer_handler(settings: Settings | None = None) -> dict[str, Any]:
         )
     elif result.skipped_reason:
         logger.info("Scheduled ingestion skipped: %s", result.skipped_reason)
-    
+
     return {
         "run_at_utc": result.run_at_utc.isoformat(),
         "season": result.season,
