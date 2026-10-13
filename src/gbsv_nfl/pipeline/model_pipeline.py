@@ -17,6 +17,7 @@ OPERATIONAL DESIGN:
 
 import json
 import logging
+import shutil
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -243,6 +244,7 @@ def run_model_pipeline(
     quality_by_target: dict[str, dict[str, object]] = {}
     fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
     dataset_row_count = 0
+    feature_frame: Any = None
     source_gaps: list[dict[str, str]] = []
     training_data_hash = ""
     
@@ -261,6 +263,7 @@ def run_model_pipeline(
             raise RuntimeError("Dataset is empty; refusing to write empty pipeline artifacts")
         
         dataset_row_count = len(df)
+        feature_frame = df
         source_gaps = list(df.attrs.get("source_gaps", []))
         training_data_hash = compute_training_data_hash(df)
         
@@ -380,6 +383,23 @@ def run_model_pipeline(
     
     with open(out_dir / "predictions.json", "w", encoding="utf-8") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
+
+    # Picks/readiness require features.json beside predictions.json (dropped by
+    # d7d3b9a, leaving every run "artifact missing"). Training runs write the
+    # fresh frame; predict-only runs carry forward the latest trained frame.
+    features_path = out_dir / "features.json"
+    if train_models and feature_frame is not None:
+        feature_frame.to_json(features_path, orient="records", indent=2)
+    else:
+        prior = sorted(
+            p
+            for p in (settings.gbsv_nfl_data_dir / "pipeline").glob("*/features.json")
+            if p.parent != out_dir
+        )
+        if prior:
+            shutil.copyfile(prior[-1], features_path)
+        else:
+            logger.warning("No features.json available to carry forward into %s", out_dir)
     
     fg_quality = quality_by_target.get("home_win", {})
     model_quality_summary = str(fg_quality.get("model_quality", "unknown"))
