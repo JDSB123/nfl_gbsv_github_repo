@@ -796,3 +796,22 @@ def test_picks_today_unlock_staking_propagates_to_builder(
     assert body["picks"][0]["decision"] == "BET"
     assert mock_card.call_args.kwargs["unlock_staking"] is True
     mock_hydrate.assert_called_once()
+
+
+def test_dashboard_picks_response_is_cached_single_flight() -> None:
+    import function_app as fa
+
+    fa._picks_cache.clear()
+    request = func.HttpRequest(method="GET", url="/api/api/nfl/fetch", body=b"", params={})
+    calls: list[int] = []
+
+    def fake(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
+        calls.append(1)
+        return func.HttpResponse(body=b"{}", status_code=200, mimetype="application/json")
+
+    with patch("function_app._picks_response_uncached", side_effect=fake):
+        first = fa._picks_response(request, dashboard_safe=True)
+        second = fa._picks_response(request, dashboard_safe=True)
+    assert first.get_body() == second.get_body() == b"{}"
+    assert len(calls) == 1
+    fa._picks_cache.clear()
