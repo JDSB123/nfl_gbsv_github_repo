@@ -1,11 +1,15 @@
 """Production 15-cell board. Capture is optional. Decision stays PASS by default."""
 
+import contextlib
 import hashlib
 import json
+import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from gbsv_nfl.dashboard.render import write_cells_csv, write_cells_html
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
@@ -16,7 +20,15 @@ from gbsv_nfl.evaluation.grading import CellGrade, grade_board
 from gbsv_nfl.evaluation.policy import MODEL_VERSION
 from gbsv_nfl.evaluation.predictions import PredictionCell, build_prediction_cells
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
+from gbsv_nfl.models.stats_ensemble import MODEL_ID as STATS_MODEL_ID
+from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
+from gbsv_nfl.models.stats_ensemble import predict as stats_predict
+from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
+from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
+from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
+from gbsv_nfl.providers.nflverse_qb_context import NflverseQbContext
+from gbsv_nfl.providers.nflverse_snap_counts import NflverseSnapCounts, team_availability
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observations import ObservationStore
@@ -38,6 +50,9 @@ def _select_games(
         if record.game.status is GameStatus.SCHEDULED and record.game.scheduled_start_utc >= now
     )
     return upcoming[:32]
+
+
+_EASTERN = ZoneInfo("America/New_York")
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +111,9 @@ def run_prediction_board(
 
     observations = observation_store.all()
     selected = _select_games(schedule.records, now)
+    stats_predictions = _stats_ensemble_predictions(
+        raw_store, schedule.records, selected, season, now
+    )
     games: list[CanonicalGame] = []
     prediction_rows: list[tuple[CanonicalGame, tuple[PredictionCell, ...]]] = []
     state_rows = []
@@ -126,12 +144,14 @@ def run_prediction_board(
                     "status": game.status.value,
                 },
                 "cells": [cell.model_dump(mode="json") for cell in cells],
-                "quoted_cell_count": sum(
-                    cell.availability.value == "AVAILABLE" for cell in cells
-                ),
+                "quoted_cell_count": sum(cell.availability.value == "AVAILABLE" for cell in cells),
+                # Primary output: stats-only ensemble. Market cells above are comparison only.
+                "prediction": stats_predictions.get(game.game_id),
             }
         )
     payload = {
+        "primary_output": STATS_MODEL_ID,
+        "market_role": "COMPARISON_ONLY",
         "run_id": run_id,
         "model_version": MODEL_VERSION,
         "season": season,
@@ -139,9 +159,7 @@ def run_prediction_board(
         "staking_policy": "PASS",
         "staking_override_requested": unlock_staking,
         "staking_override_status": (
-            "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE"
-            if unlock_staking
-            else "NOT_REQUESTED"
+            "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE" if unlock_staking else "NOT_REQUESTED"
         ),
         "game_count": len(prediction_rows),
         "games": games_payload,
@@ -160,20 +178,23 @@ def run_prediction_board(
     )
     latest = settings.gbsv_nfl_data_dir / "predictions" / "latest.json"
     latest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    
+
     from gbsv_nfl.tracking.publisher import publish_board_to_ledger
+
     try:
         inserted, duplicate = publish_board_to_ledger(
             payload, settings.gbsv_nfl_data_dir, now_utc=now
         )
         import logging
+
         logging.getLogger(__name__).info(
             "Published board to ledger: inserted=%d, duplicate=%d", inserted, duplicate
         )
     except Exception as error:
         import logging
+
         logging.getLogger(__name__).warning("Failed to publish board to ledger: %s", error)
-    
+
     full_15_union = sum(
         sum(cell.availability.value == "AVAILABLE" for cell in cells) == 15
         for _, cells in prediction_rows
@@ -195,6 +216,129 @@ def run_prediction_board(
         output_dir=str(out_dir),
         board_sha256=digest,
     )
+
+
+def _to_rows(records: Any) -> list[GameRow]:
+    rows = []
+    for r in records:
+        g = r.game
+        rows.append(
+            GameRow(
+                game_id=g.game_id,
+                season=g.season,
+                week=g.week or 0,
+                home=g.home_team_id,
+                away=g.away_team_id,
+                home_score=r.home_score,
+                away_score=r.away_score,
+                home_rest=r.home_rest,
+                away_rest=r.away_rest,
+                neutral=r.is_neutral_site,
+                roof=str(getattr(getattr(r.venue_observation, "roof", None), "value", "") or "")
+                or None,
+                temp=r.temp,
+                wind=r.wind,
+                home_qb=getattr(r, "home_qb_name", None),
+                away_qb=getattr(r, "away_qb_name", None),
+                div_game=bool(getattr(r, "div_game", False)),
+                gameday=g.scheduled_start_utc.astimezone(_EASTERN).date().isoformat(),
+            )
+        )
+    return rows
+
+
+def _stats_ensemble_predictions(
+    raw_store: RawObjectStore, records: Any, selected: Any, season: int, now: datetime
+) -> dict[str, dict[str, Any]]:
+    """Stats-only predictions keyed by game_id. Never raises; market lines are not inputs."""
+    try:
+        current = _to_rows(records)
+        prior: list[GameRow] = []
+        for yr in (season - 2, season - 1):
+            with contextlib.suppress(Exception):  # prior seasons are priors, not required
+                prior.extend(_to_rows(NflverseSchedules(raw_store).fetch(yr).records))
+        played = [
+            row
+            for row, rec in zip(current, records, strict=True)
+            if row.completed and rec.game.scheduled_start_utc < now
+        ]
+        targets = _to_rows(selected)
+        team_eff: list[Any] = []
+        qb_eff: list[Any] = []
+        units: list[Any] = []
+        missing: list[str] = []
+        timings: dict[str, float] = {}
+        t0 = time.monotonic()
+        for yr in (season - 2, season - 1, season):
+            try:
+                t_rows, q_rows, u_rows = NflversePbpEfficiency(raw_store).fetch_all(yr)
+                team_eff.extend(t_rows)
+                qb_eff.extend(q_rows)
+                units.extend(u_rows)
+            except Exception:  # pbp is optional; ensemble falls back to v2 stack
+                missing.append(f"pbp_{yr}")
+        timings["pbp"] = time.monotonic() - t0
+        ctx = NflverseQbContext(raw_store)
+        qbr: tuple[Any, ...] = ()
+        ngs: tuple[Any, ...] = ()
+        depth: tuple[Any, ...] = ()
+        t0 = time.monotonic()
+        try:
+            qbr = ctx.qbr(season - 2)
+        except Exception:
+            missing.append("qbr")
+        try:
+            ngs = ctx.ngs(season - 2)
+        except Exception:
+            missing.append("ngs")
+        try:
+            depth = ctx.depth(season)
+        except Exception:
+            missing.append("depth_charts")
+        timings["qb_context"] = time.monotonic() - t0
+        joint = JointInputs(units=units, qbr=qbr, ngs=ngs, depth=depth, missing=tuple(missing))
+        availability: dict[tuple[str, str], tuple[float, float]] = {}
+        t0 = time.monotonic()
+        try:  # injuries + snap continuity are optional; ensemble falls back to v3 stack
+            snaps = [
+                *NflverseSnapCounts(raw_store).fetch(season - 1),
+                *NflverseSnapCounts(raw_store).fetch(season),
+            ]
+            injuries = NflverseInjuries(raw_store).fetch(season)
+            for tgt in targets:
+                for team in (tgt.home, tgt.away):
+                    availability[(tgt.game_id, team)] = team_availability(
+                        snaps, injuries, team=team, season=tgt.season, week=tgt.week
+                    )
+        except Exception:
+            availability = {}
+        timings["availability"] = time.monotonic() - t0
+        t0 = time.monotonic()
+        out: dict[str, dict[str, Any]] = {}
+        for pred, rec in zip(
+            stats_predict(
+                targets,
+                prior + played,
+                team_eff=team_eff,
+                qb_eff=qb_eff,
+                availability=availability,
+                joint=joint,
+            ),
+            selected,
+            strict=False,
+        ):
+            home_spread = -rec.spread_line if rec.spread_line is not None else None
+            out[pred["game_id"]] = attach_market_comparison(pred, home_spread, rec.total_line)
+        timings["predict"] = time.monotonic() - t0
+        logging.getLogger(__name__).info(
+            "stats ensemble timings_s=%s missing=%s",
+            {k: round(v, 2) for k, v in timings.items()},
+            missing,
+        )
+        return out
+    except Exception as error:  # board must still render market comparison
+        logging.getLogger(__name__).warning("stats ensemble failed: %s", error)
+        return {}
 
 
 def grade_prediction_board(
@@ -325,10 +469,11 @@ def public_board_view(
         game = game_obj if isinstance(game_obj, dict) else {}
         game_id = game.get("game_id")
         is_captured = isinstance(game_id, str) and game_id in captured_game_ids
-        include = quoted > 0 or is_captured
+        include = quoted > 0 or is_captured or isinstance(entry.get("prediction"), dict)
         if not include:
             continue
         summary: dict[str, Any] = {
+            "prediction": entry.get("prediction"),
             "game_id": game_id,
             "week": game.get("week"),
             "kickoff_utc": game.get("kickoff_utc"),
@@ -360,6 +505,8 @@ def public_board_view(
         "board_age_seconds": board_age_seconds,
         "max_board_age_hours": max_board_age_hours,
         "staking_policy": payload.get("staking_policy", "PASS"),
+        "primary_output": payload.get("primary_output"),
+        "market_role": payload.get("market_role"),
         "model_version": payload.get("model_version"),
         "run_id": payload.get("run_id"),
         "season": payload.get("season"),
