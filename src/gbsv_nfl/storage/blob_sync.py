@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
@@ -318,20 +319,87 @@ def hydrate_latest_board(data_dir: Path, container: BlobContainer | None = None)
     return True
 
 
+# Never hydrated into the request-serving data dir: backups and the ~9 GB
+# historical store (multi-GB) plus coordination blobs. Pulling these into memory
+# per request OOM'd the 2 GB Flex worker (api/nfl/fetch, exit 137).
+_HYDRATE_SKIP_PREFIXES = ("backups/", "silver/backups/", "locks/", "idempotency/")
+_HYDRATE_SKIP_NAMES = frozenset({"silver/historical_odds_observations.sqlite3"})
+_STREAM_SUFFIXES = (".sqlite3", ".sqlite", ".db", ".parquet")
+_hydrated_etags: dict[tuple[str, str], str] = {}
+_HYDRATE_WORKERS = 16
+_STREAM_MIN_BYTES = 4 * 1024 * 1024
+
+
+def _hydrate_wanted(name: str) -> bool:
+    return name not in _HYDRATE_SKIP_NAMES and not name.startswith(_HYDRATE_SKIP_PREFIXES)
+
+
+def _list_blob_etags(client: BlobContainer) -> list[tuple[str, str | None, int]]:
+    """(name, etag, size); etag None/size 0 when the client cannot list properties."""
+    container_client = getattr(client, "container_client", None)
+    list_fn = getattr(container_client, "list_blobs", None)
+    if callable(list_fn):
+        try:
+            return [
+                (str(b.name), str(b.etag) if b.etag else None, int(b.size or 0))
+                for b in list_fn()
+            ]
+        except Exception:  # pragma: no cover - fall back to names only
+            logger.warning("blob property listing failed; hydrating by name", exc_info=True)
+    return [(name, None, 0) for name in client.list_blobs()]
+
+
 def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> int:
+    """Mirror request-relevant blobs into ``data_dir``.
+
+    Skips backups/historical/coordination blobs, skips blobs whose ETag matches
+    the copy already on local disk, and streams database files to disk instead
+    of holding them in memory. Returns the number of blobs present locally.
+    """
     client = container if container is not None else open_container()
     if client is None:
         return 0
     count = 0
-    for name in client.list_blobs():
+    small: list[tuple[str, str | None]] = []
+    downloaded = 0
+    for name, etag, size in _list_blob_etags(client):
+        if not _hydrate_wanted(name):
+            continue
+        path = data_dir / name
+        cache_key = (str(data_dir), name)
+        if etag is not None and path.exists() and _hydrated_etags.get(cache_key) == etag:
+            count += 1
+            continue
+        if not name.endswith(_STREAM_SUFFIXES) and size < _STREAM_MIN_BYTES:
+            small.append((name, etag))
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        result = client.download_blob_with_etag_streaming(name, path)
+        if result is None:
+            continue
+        _hydrated_etags[cache_key] = etag or result[0] or ""
+        count += 1
+        downloaded += 1
+
+    def _fetch_small(item: tuple[str, str | None]) -> bool:
+        name, etag = item
         payload = client.download_blob(name)
         if payload is None:
-            continue
+            return False
         path = data_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
-        count += 1
-    logger.info("hydrated %d blobs into %s", count, data_dir)
+        if etag is not None:
+            _hydrated_etags[(str(data_dir), name)] = etag
+        return True
+
+    # Thousands of small JSON blobs: parallel I/O, each held in memory only briefly.
+    with ThreadPoolExecutor(max_workers=_HYDRATE_WORKERS) as pool:
+        for ok in pool.map(_fetch_small, small):
+            if ok:
+                count += 1
+                downloaded += 1
+    logger.info("hydrated %d blobs into %s (%d downloaded)", count, data_dir, downloaded)
     return count
 
 
