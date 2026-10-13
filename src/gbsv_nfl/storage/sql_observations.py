@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 from gbsv_nfl.storage.observations import ObservationWriteResult, SilverWriteResult
@@ -41,6 +41,7 @@ class SqlObservationStore:
         self.database = database
         self.client_id = client_id
         self._connection: pyodbc.Connection | None = None
+        self._has_game_id_column: bool | None = None
 
     def _get_connection(self) -> pyodbc.Connection:
         """Get or create authenticated SQL connection using Managed Identity."""
@@ -112,6 +113,14 @@ class SqlObservationStore:
         
         return self._connection
 
+    def _game_id_column_exists(self, cursor: Any) -> bool:
+        if self._has_game_id_column is None:
+            row = cursor.execute(
+                "SELECT COL_LENGTH('odds_observations', 'game_id')"
+            ).fetchone()
+            self._has_game_id_column = bool(row and row[0] is not None)
+        return self._has_game_id_column
+
     def close(self) -> None:
         """Close SQL connection."""
         if self._connection is not None:
@@ -144,6 +153,24 @@ class SqlObservationStore:
             ON odds_observations(provider_timestamp_date)
         """)
         
+        # Persisted game_id (idempotent; adding a PERSISTED computed column
+        # backfills existing rows) + index so per-game reads avoid a JSON scan.
+        cursor.execute("""
+            IF COL_LENGTH('odds_observations', 'game_id') IS NULL
+            ALTER TABLE odds_observations ADD game_id AS
+                CAST(JSON_VALUE(observation_json, '$.game_id') AS NVARCHAR(100)) PERSISTED
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (
+                SELECT * FROM sys.indexes
+                WHERE name = 'IX_odds_observations_game_date'
+                AND object_id = OBJECT_ID('odds_observations')
+            )
+            CREATE INDEX IX_odds_observations_game_date
+            ON odds_observations(game_id, provider_timestamp_date)
+        """)
+        self._has_game_id_column = True
+
         # Dropped quotes table
         cursor.execute("""
             IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'dropped_quotes')
@@ -331,8 +358,15 @@ class SqlObservationStore:
         end_utc: datetime,
         *,
         game_ids: Collection[str] | None = None,
+        latest_timestamps_per_key: int | None = None,
     ) -> Iterator[OddsObservation]:
-        """Streaming form of :meth:`between_utc`."""
+        """Streaming form of :meth:`between_utc`.
+
+        ``latest_timestamps_per_key`` (with ``game_ids``) pushes the board's
+        reduction into SQL: only non-live rows at the N latest provider
+        timestamps per (game, book, segment, market, side) are returned.
+        Callers must still apply their exact availability filter.
+        """
         if start_utc.tzinfo is None or end_utc.tzinfo is None:
             raise ValueError("between_utc requires timezone-aware bounds")
         start = start_utc.astimezone(UTC)
@@ -345,28 +379,55 @@ class SqlObservationStore:
         while cursor_date <= end.date():
             dates.append(cursor_date.isoformat())
             cursor_date += timedelta(days=1)
-        params: list[str] = list(dates)
+        params: list[object] = list(dates)
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        use_column = game_ids is not None and self._game_id_column_exists(cursor)
+        game_expr = "game_id" if use_column else "JSON_VALUE(observation_json, '$.game_id')"
         game_filter = ""
         if game_ids is not None:
             ids = sorted(set(game_ids))
             if not ids:
                 return
-            game_filter = (
-                " AND JSON_VALUE(observation_json, '$.game_id') IN ("
-                + ",".join("?" for _ in ids)
-                + ")"
-            )
+            game_filter = f" AND {game_expr} IN (" + ",".join("?" for _ in ids) + ")"
             params.extend(ids)
-
-        conn = self._get_connection()
-        cursor = conn.cursor()
         placeholders = ",".join("?" for _ in dates)
-        cursor.execute(
-            f"SELECT observation_json FROM odds_observations "
-            f"WHERE provider_timestamp_date IN ({placeholders}){game_filter} "
-            f"ORDER BY provider_timestamp_date, observation_id",
-            tuple(params),
-        )
+        where = f"WHERE provider_timestamp_date IN ({placeholders}){game_filter}"
+        reduced = latest_timestamps_per_key is not None and use_column
+        if reduced:
+            params.append(end.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            params.append(latest_timestamps_per_key)
+            sql = (
+                "WITH c AS (SELECT observation_id, provider_timestamp_date, observation_json, "
+                "game_id AS g, "
+                "JSON_VALUE(observation_json, '$.bookmaker') AS b, "
+                "JSON_VALUE(observation_json, '$.segment') AS s, "
+                "JSON_VALUE(observation_json, '$.market') AS m, "
+                "JSON_VALUE(observation_json, '$.side') AS sd, "
+                "TRY_CONVERT(datetimeoffset, "
+                "JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127) AS ts "
+                f"FROM odds_observations {where} "
+                "AND ISNULL(JSON_VALUE(observation_json, '$.is_live'), 'false') <> 'true'), "
+                "r AS (SELECT *, DENSE_RANK() OVER (PARTITION BY g, b, s, m, sd "
+                "ORDER BY ts DESC) AS rk FROM c "
+                "WHERE ts IS NULL OR ts <= TRY_CONVERT(datetimeoffset, ?, 127)) "
+                "SELECT observation_json FROM r WHERE rk <= ? OR ts IS NULL "
+                "ORDER BY provider_timestamp_date, observation_id"
+            )
+        else:
+            sql = (
+                f"SELECT observation_json FROM odds_observations {where} "
+                "ORDER BY provider_timestamp_date, observation_id"
+            )
+        try:
+            cursor.execute(sql, tuple(params))
+        except Exception:
+            if not reduced:
+                raise
+            # Never fail a board on the optimized path; fall back to the plain read.
+            logger.exception("Reduced SQL observation query failed; using full read")
+            yield from self.iter_between_utc(start_utc, end_utc, game_ids=game_ids)
+            return
         for row in cursor:
             obs = OddsObservation.model_validate_json(row[0])
             if start <= obs.provider_timestamp_utc <= end:

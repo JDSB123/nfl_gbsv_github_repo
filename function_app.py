@@ -12,6 +12,8 @@ import logging
 import os
 import re
 import sys
+import threading
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -835,7 +837,56 @@ def tracking_summary(req: func.HttpRequest) -> func.HttpResponse:
         )
 
 
+# Dashboard reads (api/nfl/fetch) are polled concurrently. Each uncached call
+# re-downloads every blob (incl. the ~550 MB odds SQLite) and loads the quote
+# window, so parallel polls exhausted the 2 GB Flex worker (exit 137) and ran
+# 100-300 s. Serve them single-flight with a short per-worker cache.
+_PICKS_CACHE_TTL_SECONDS = 120.0
+_HYDRATE_TTL_SECONDS = 300.0
+_picks_lock = threading.Lock()
+_picks_cache: dict[tuple[str, str], tuple[float, int, bytes, str]] = {}
+_hydrate_lock = threading.Lock()
+_last_hydrate_monotonic: float | None = None
+
+
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
+    if not dashboard_safe:
+        return _picks_response_uncached(req, dashboard_safe=False)
+    key = (req.params.get("season") or "", req.params.get("lookahead_hours") or "")
+    with _picks_lock:
+        cached = _picks_cache.get(key)
+        if cached is not None and time.monotonic() - cached[0] < _PICKS_CACHE_TTL_SECONDS:
+            _, status, body, mimetype = cached
+            return func.HttpResponse(body=body, status_code=status, mimetype=mimetype)
+        response = _picks_response_uncached(req, dashboard_safe=True)
+        if response.status_code == 200:
+            _picks_cache[key] = (
+                time.monotonic(),
+                response.status_code,
+                response.get_body(),
+                response.mimetype or "application/json",
+            )
+        return response
+
+
+def _hydrate_cloud_data_cached(settings: Settings) -> str | None:
+    global _last_hydrate_monotonic
+    with _hydrate_lock:
+        now = time.monotonic()
+        if (
+            _last_hydrate_monotonic is not None
+            and now - _last_hydrate_monotonic < _HYDRATE_TTL_SECONDS
+        ):
+            return None
+        error = _hydrate_cloud_data(settings)
+        if error is None:
+            _last_hydrate_monotonic = now
+        return error
+
+
+def _picks_response_uncached(
+    req: func.HttpRequest, *, dashboard_safe: bool
+) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)
     try:
@@ -843,7 +894,11 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
         lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
         return _json_response({"error": str(error)}, status_code=400)
-    hydration_error = _hydrate_cloud_data(settings)
+    hydration_error = (
+        _hydrate_cloud_data_cached(settings)
+        if dashboard_safe
+        else _hydrate_cloud_data(settings)
+    )
     if hydration_error is not None:
         status_code = 200 if dashboard_safe else 503
         return _json_response(

@@ -32,3 +32,13 @@ def _isolate_blob_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for name in _BLOB_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _reset_function_app_caches() -> None:
+    import sys
+
+    fa = sys.modules.get("function_app")
+    if fa is not None:
+        fa._picks_cache.clear()
+        fa._last_hydrate_monotonic = None

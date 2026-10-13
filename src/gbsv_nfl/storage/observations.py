@@ -153,8 +153,14 @@ class ObservationStore:
         end_utc: datetime,
         *,
         game_ids: Collection[str] | None = None,
+        latest_timestamps_per_key: int | None = None,
     ) -> Iterator[OddsObservation]:
-        """Streaming form of :meth:`between_utc` (one parsed row at a time)."""
+        """Streaming form of :meth:`between_utc` (one parsed row at a time).
+
+        ``latest_timestamps_per_key`` is a hint for remote stores; local SQLite
+        returns every row and the caller reduces.
+        """
+        del latest_timestamps_per_key
         if start_utc.tzinfo is None or end_utc.tzinfo is None:
             raise ValueError("between_utc requires timezone-aware bounds")
         start = start_utc.astimezone(UTC)

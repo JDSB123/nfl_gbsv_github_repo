@@ -170,6 +170,7 @@ def run_prediction_board(
             now - timedelta(days=BOARD_OBSERVATION_LOOKBACK_DAYS),
             now,
             game_ids=[record.game.game_id for record in selected],
+            latest_timestamps_per_key=_KEEP_TIMESTAMPS_PER_KEY,
         ),
         {record.game.game_id: record.game.scheduled_start_utc for record in selected},
         now,
