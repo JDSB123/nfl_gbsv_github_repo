@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Collection, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,7 @@ class SqlObservationStore:
         self.client_id = client_id
         self._connection: pyodbc.Connection | None = None
         self._has_game_id_column: bool | None = None
+        self._has_typed_columns: bool | None = None
 
     def _get_connection(self) -> pyodbc.Connection:
         """Get or create authenticated SQL connection using Managed Identity."""
@@ -113,6 +115,58 @@ class SqlObservationStore:
         
         return self._connection
 
+    def _ensure_typed_columns(self, cursor: Any) -> bool:
+        """Typed PERSISTED columns + index ordered for latest-per-book reads.
+
+        Idempotent; adding PERSISTED computed columns backfills existing rows.
+        Best-effort: failure only disables the fast board path.
+        """
+        try:
+            cursor.execute("""
+                IF COL_LENGTH('odds_observations', 'quote_ts') IS NULL
+                ALTER TABLE odds_observations ADD
+                    bookmaker AS CAST(JSON_VALUE(observation_json, '$.bookmaker')
+                        AS NVARCHAR(100)) PERSISTED,
+                    segment AS CAST(JSON_VALUE(observation_json, '$.segment')
+                        AS NVARCHAR(16)) PERSISTED,
+                    market AS CAST(JSON_VALUE(observation_json, '$.market')
+                        AS NVARCHAR(40)) PERSISTED,
+                    side AS CAST(JSON_VALUE(observation_json, '$.side')
+                        AS NVARCHAR(200)) PERSISTED,
+                    is_live AS CAST(JSON_VALUE(observation_json, '$.is_live')
+                        AS NVARCHAR(5)) PERSISTED,
+                    quote_ts AS CONVERT(datetimeoffset(7),
+                        JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127) PERSISTED
+            """)
+            cursor.execute("""
+                IF NOT EXISTS (
+                    SELECT * FROM sys.indexes
+                    WHERE name = 'IX_odds_observations_latest'
+                    AND object_id = OBJECT_ID('odds_observations')
+                )
+                CREATE INDEX IX_odds_observations_latest
+                ON odds_observations(game_id, bookmaker, segment, market, side, quote_ts DESC)
+                INCLUDE (is_live)
+            """)
+            cursor.connection.commit()
+            return True
+        except Exception:
+            logger.exception("Typed observation columns unavailable; fast board path disabled")
+            with contextlib.suppress(Exception):
+                cursor.connection.rollback()
+            return False
+
+    def _typed_columns_exist(self, cursor: Any) -> bool:
+        if self._has_typed_columns is None:
+            row = cursor.execute(
+                "SELECT CASE WHEN COL_LENGTH('odds_observations', 'quote_ts') IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM sys.indexes WHERE name = "
+                "'IX_odds_observations_latest' AND object_id = OBJECT_ID('odds_observations')) "
+                "THEN 1 ELSE 0 END"
+            ).fetchone()
+            self._has_typed_columns = bool(row and row[0])
+        return self._has_typed_columns
+
     def _game_id_column_exists(self, cursor: Any) -> bool:
         if self._has_game_id_column is None:
             row = cursor.execute(
@@ -170,6 +224,7 @@ class SqlObservationStore:
             ON odds_observations(game_id, provider_timestamp_date)
         """)
         self._has_game_id_column = True
+        self._has_typed_columns = self._ensure_typed_columns(cursor)
 
         # Dropped quotes table
         cursor.execute("""
@@ -393,26 +448,35 @@ class SqlObservationStore:
             params.extend(ids)
         placeholders = ",".join("?" for _ in dates)
         where = f"WHERE provider_timestamp_date IN ({placeholders}){game_filter}"
-        reduced = latest_timestamps_per_key is not None and use_column
+        reduced = (
+            latest_timestamps_per_key is not None
+            and use_column
+            and self._typed_columns_exist(cursor)
+        )
         if reduced:
-            params.append(end.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
-            params.append(latest_timestamps_per_key)
+            # Narrow index scan + window rank on typed columns, then key lookup
+            # of the JSON only for the kept rows.
+            ids_params = params[len(dates) :]
+            params = [
+                *ids_params,
+                start.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                end.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                latest_timestamps_per_key,
+            ]
+            id_marks = ",".join("?" for _ in ids_params)
             sql = (
-                "WITH c AS (SELECT observation_id, provider_timestamp_date, observation_json, "
-                "game_id AS g, "
-                "JSON_VALUE(observation_json, '$.bookmaker') AS b, "
-                "JSON_VALUE(observation_json, '$.segment') AS s, "
-                "JSON_VALUE(observation_json, '$.market') AS m, "
-                "JSON_VALUE(observation_json, '$.side') AS sd, "
-                "TRY_CONVERT(datetimeoffset, "
-                "JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127) AS ts "
-                f"FROM odds_observations {where} "
-                "AND ISNULL(JSON_VALUE(observation_json, '$.is_live'), 'false') <> 'true'), "
-                "r AS (SELECT *, DENSE_RANK() OVER (PARTITION BY g, b, s, m, sd "
-                "ORDER BY ts DESC) AS rk FROM c "
-                "WHERE ts IS NULL OR ts <= TRY_CONVERT(datetimeoffset, ?, 127)) "
-                "SELECT observation_json FROM r WHERE rk <= ? OR ts IS NULL "
-                "ORDER BY provider_timestamp_date, observation_id"
+                "WITH r AS (SELECT observation_id, DENSE_RANK() OVER ("
+                "PARTITION BY game_id, bookmaker, segment, market, side "
+                "ORDER BY quote_ts DESC) AS rk "
+                "FROM odds_observations WITH (INDEX(IX_odds_observations_latest)) "
+                f"WHERE game_id IN ({id_marks}) "
+                "AND quote_ts >= CONVERT(datetimeoffset(7), ?, 127) "
+                "AND quote_ts <= CONVERT(datetimeoffset(7), ?, 127) "
+                "AND ISNULL(is_live, 'false') <> 'true') "
+                "SELECT o.observation_json FROM r "
+                "JOIN odds_observations o ON o.observation_id = r.observation_id "
+                "WHERE r.rk <= ? "
+                "ORDER BY o.provider_timestamp_date, o.observation_id"
             )
         else:
             sql = (
