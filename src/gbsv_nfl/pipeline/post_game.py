@@ -11,6 +11,9 @@ from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.tracking.closing import attach_closing_lines
 from gbsv_nfl.tracking.grading import grade_game_bets
 
+# Season-long lines can be captured months before kickoff.
+CLOSING_LOOKBACK_DAYS = 400
+
 logger = logging.getLogger(__name__)
 
 
@@ -49,15 +52,24 @@ def enrich_completed_games(
         logger.info("No completed games in last %d days for season %d", lookback_days, season)
         return {"closing_lines_attached": 0, "bets_graded": 0, "games_processed": 0}
     
-    observations = obs_store.all()
+    # Read only each completed game's quotes. obs_store.all() materialised the
+    # whole SQL store and OOM'd the 2 GB Flex worker after training (exit 137).
     closing_count = 0
     grading_count = 0
     
     for record in completed:
         try:
+            kickoff = record.game.scheduled_start_utc
+            game_observations = tuple(
+                obs_store.iter_between_utc(
+                    kickoff - timedelta(days=CLOSING_LOOKBACK_DAYS),
+                    kickoff + timedelta(days=1),
+                    game_ids=[record.game.game_id],
+                )
+            )
             closing_count += attach_closing_lines(
                 data_dir,
-                observations,
+                game_observations,
                 game_id=record.game.game_id,
                 kickoff_utc=record.game.scheduled_start_utc,
                 home_team_id=record.game.home_team_id,
