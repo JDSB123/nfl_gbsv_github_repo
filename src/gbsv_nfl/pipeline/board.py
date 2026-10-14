@@ -30,6 +30,7 @@ from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID as STATS_MODEL_ID
 from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
 from gbsv_nfl.models.stats_joint import JointInputs, nflverse_qb_out
+from gbsv_nfl.pipeline.board_preview import build_game_preview
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -196,23 +197,24 @@ def run_prediction_board(
     out_dir.mkdir(parents=True, exist_ok=True)
     games_payload = []
     for game, cells in prediction_rows:
-        games_payload.append(
-            {
-                "game": {
-                    "game_id": game.game_id,
-                    "season": game.season,
-                    "week": game.week,
-                    "kickoff_utc": game.scheduled_start_utc.isoformat(),
-                    "home_team_id": game.home_team_id,
-                    "away_team_id": game.away_team_id,
-                    "status": game.status.value,
-                },
-                "cells": [cell.model_dump(mode="json") for cell in cells],
-                "quoted_cell_count": sum(cell.availability.value == "AVAILABLE" for cell in cells),
-                # Primary output: stats-only ensemble. Market cells above are comparison only.
-                "prediction": stats_predictions.get(game.game_id),
-            }
-        )
+        entry: dict[str, Any] = {
+            "game": {
+                "game_id": game.game_id,
+                "season": game.season,
+                "week": game.week,
+                "kickoff_utc": game.scheduled_start_utc.isoformat(),
+                "home_team_id": game.home_team_id,
+                "away_team_id": game.away_team_id,
+                "status": game.status.value,
+            },
+            "cells": [cell.model_dump(mode="json") for cell in cells],
+            "quoted_cell_count": sum(cell.availability.value == "AVAILABLE" for cell in cells),
+            # Primary output: stats-only ensemble. Market cells above are comparison only.
+            "prediction": stats_predictions.get(game.game_id),
+        }
+        # Flat preview row: always present, even when staking is gated.
+        entry["preview"] = build_game_preview(entry["game"], entry["cells"], entry["prediction"])
+        games_payload.append(entry)
     payload = {
         "primary_output": STATS_MODEL_ID,
         "market_role": "COMPARISON_ONLY",
@@ -580,6 +582,7 @@ def public_board_view(
             continue
         summary: dict[str, Any] = {
             "prediction": entry.get("prediction"),
+            "preview": entry.get("preview"),
             "game_id": game_id,
             "week": game.get("week"),
             "kickoff_utc": game.get("kickoff_utc"),
