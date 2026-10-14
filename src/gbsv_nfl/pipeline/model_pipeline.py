@@ -219,6 +219,15 @@ def run_model_pipeline(
                     "stage": "virtual_crossing",
                     "reason": f"fetch failed for game {record.game.game_id}",
                 })
+                if "429" in str(error):
+                    # Quota exhausted: every further venue burns ~1.7 min of
+                    # retries (seen: 30+ min per run). Stop for this run.
+                    ingestion_skips.append({
+                        "stage": "virtual_crossing",
+                        "reason": "rate limited (429); remaining weather fetches skipped",
+                    })
+                    logger.warning("Visual Crossing rate limited; skipping remaining venues")
+                    break
     else:
         ingestion_skips.append({
             "stage": "virtual_crossing",
