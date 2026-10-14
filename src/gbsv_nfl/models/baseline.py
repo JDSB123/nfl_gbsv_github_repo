@@ -50,12 +50,15 @@ from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import InjuryReportRow, NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp import NflversePlayByPlay, PeriodBoxScore
 from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
+from gbsv_nfl.storage.obs_cache import GameObservationCache
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.storage.weather import WeatherStore
 
 # Bound per-week reads; season-long lines can be captured months before kickoff.
 OBSERVATION_LOOKBACK_DAYS = 400
+# A game is cacheable once every pre-kickoff quote has landed.
+SETTLED_AFTER = timedelta(days=1)
 
 logger = logging.getLogger(__name__)
 
@@ -387,18 +390,42 @@ def build_dataset(
             merged_by_game[obs.game_id].append(obs)
         observations = None
 
+    obs_cache = GameObservationCache.from_environment()
+
     def _week_observations(records: Sequence[Any]) -> dict[str, list[OddsObservation]]:
         ids = {record.game.game_id for record in records}
         if merged_by_game is not None:
             return {gid: merged_by_game.get(gid, []) for gid in ids}
-        kickoffs = [record.game.scheduled_start_utc for record in records]
+        grouped: dict[str, list[OddsObservation]] = {gid: [] for gid in ids}
+        # Completed games: quotes are immutable after kickoff, so serve them from
+        # the per-game blob cache and only read SQL for the rest.
+        settled = {
+            record.game.game_id
+            for record in records
+            if record.game.scheduled_start_utc + SETTLED_AFTER <= dataset_as_of
+        }
+        pending = set(ids)
+        for gid in sorted(settled):
+            cached = obs_cache.get(gid)
+            if cached is not None:
+                grouped[gid] = cached
+                pending.discard(gid)
+        if not pending:
+            return grouped
+        kickoffs = [
+            record.game.scheduled_start_utc
+            for record in records
+            if record.game.game_id in pending
+        ]
         start = min(kickoffs) - timedelta(days=OBSERVATION_LOOKBACK_DAYS)
         end = min(max(kickoffs), dataset_as_of)
-        grouped: dict[str, list[OddsObservation]] = {gid: [] for gid in ids}
         if end < start:
             return grouped
-        for obs in observation_store.iter_between_utc(start, end, game_ids=ids):
+        for obs in observation_store.iter_between_utc(start, end, game_ids=pending):
             grouped[obs.game_id].append(obs)
+        for gid in sorted(pending & settled):
+            if grouped[gid]:
+                obs_cache.put(gid, grouped[gid])
         return grouped
     
     weather_observations = WeatherStore(data_dir).all()
@@ -721,6 +748,7 @@ def build_dataset(
         except Exception as e:
             _record_gap(season, "nflverse_schedule", e)
 
+    logger.info("observation cache: hits=%d writes=%d", obs_cache.hits, obs_cache.writes)
     df = pd.DataFrame(rows)
     enriched = _attach_contextual_enrichment(df, tuple(all_injuries))
     enriched.attrs["source_gaps"] = source_gaps
