@@ -74,5 +74,12 @@ TOTAL_V3 = {
 # leave-one-season-out log loss (cover 0.6921 vs raw 0.7040; over 0.6935 vs 0.7054).
 # 2023-25 test log loss: cover
 # 0.7137 -> 0.6954, over 0.7049 -> 0.6949. Lines are used only here (never as score-model inputs).
-CAL_COVER = {"a": 0.253445, "b": -0.080333, "sd": 11.75}
-CAL_OVER = {"a": 0.070749, "b": -0.102817, "sd": 13.5}
+#
+# Intercept fixed at b=0 (2026-10-14). The free intercept (cover b=-0.080, over b=-0.103) encoded
+# the 2018-22 base rates (home covered 47.7%, overs 47.5%, pushes excluded) and pinned every
+# calibrated home-cover/over probability below 0.5 at zero edge. It did not hold out of sample:
+# 2023-25 home cover 50.8%, over 50.7%. Slope-only refit on the same 2018-22 OOF data improves
+# 2023-25 test log loss: cover 0.6954 -> 0.6944, over 0.6949 -> 0.6931 (mean p 0.50 vs actual
+# 0.51). Probabilities are P(home covers | no push) and P(over | no push).
+CAL_COVER = {"a": 0.31386, "b": 0.0, "sd": 11.75}
+CAL_OVER = {"a": 0.03268, "b": 0.0, "sd": 13.5}

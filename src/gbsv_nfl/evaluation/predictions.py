@@ -65,6 +65,43 @@ class PredictionCell(FrozenModel):
     sharp_square_price_delta: int | None = None
     sharp_book_count: int = 0
     square_book_count: int = 0
+    # Same book's complementary side (away / under) at the same line, for two-way no-vig.
+    opposite_american_price: int | None = None
+
+
+_OPPOSITE = {"home": "away", "over": "under"}
+
+
+def _opposite_price(
+    quote: OddsObservation | None,
+    quotes: Sequence[OddsObservation],
+    primary_side: str | None,
+    game: CanonicalGame,
+) -> int | None:
+    """Latest same-book complementary-side price at the same line, else None."""
+    if quote is None or primary_side is None:
+        return None
+    want = _OPPOSITE[primary_side]
+    best: OddsObservation | None = None
+    for other in quotes:
+        if other.bookmaker != quote.bookmaker:
+            continue
+        side = classify_quote_side(
+            other, home_team_id=game.home_team_id, away_team_id=game.away_team_id
+        )
+        if side != want:
+            continue
+        if (quote.line is None) != (other.line is None):
+            continue
+        if (
+            quote.line is not None
+            and other.line is not None
+            and abs(abs(other.line) - abs(quote.line)) > 1e-9
+        ):
+            continue
+        if best is None or other.provider_timestamp_utc > best.provider_timestamp_utc:
+            best = other
+    return best.american_price if best is not None else None
 
 
 def _two_print_count(
@@ -128,10 +165,10 @@ def build_prediction_cells(
             "home"
             if state.market in {Market.SPREAD, Market.MONEYLINE}
             else "over"
-            if state.market
-            in {Market.TOTAL, Market.HOME_TEAM_TOTAL, Market.AWAY_TEAM_TOTAL}
+            if state.market in {Market.TOTAL, Market.HOME_TEAM_TOTAL, Market.AWAY_TEAM_TOTAL}
             else None
         )
+        all_quotes = tuple(quotes)
         if primary_side is not None:
             primary_quotes = tuple(
                 quote
@@ -147,6 +184,7 @@ def build_prediction_cells(
                 quotes = primary_quotes
         analysis = analyze_quotes(quotes)
         quote = analysis.display
+        opposite_price = _opposite_price(quote, all_quotes, primary_side, game)
         prints = _two_print_count(
             observations,
             game.game_id,
@@ -208,14 +246,11 @@ def build_prediction_cells(
                 provenance=state.provenance,
                 sharp_bookmaker=analysis.sharp.bookmaker if analysis.sharp else None,
                 sharp_line=analysis.sharp.line if analysis.sharp else None,
-                sharp_american_price=(
-                    analysis.sharp.american_price if analysis.sharp else None
-                ),
+                sharp_american_price=(analysis.sharp.american_price if analysis.sharp else None),
                 square_bookmaker=analysis.square.bookmaker if analysis.square else None,
                 square_line=analysis.square.line if analysis.square else None,
-                square_american_price=(
-                    analysis.square.american_price if analysis.square else None
-                ),
+                opposite_american_price=opposite_price,
+                square_american_price=(analysis.square.american_price if analysis.square else None),
                 sharp_square_status=analysis.status,
                 sharp_square_line_delta=analysis.line_delta,
                 sharp_square_price_delta=analysis.price_delta,

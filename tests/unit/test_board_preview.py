@@ -1,6 +1,8 @@
 from typing import Any
 
-from gbsv_nfl.pipeline.board_preview import build_game_preview, fire_rating
+import pytest
+
+from gbsv_nfl.pipeline.board_preview import build_game_preview, fire_rating, no_vig
 
 GAME = {
     "game_id": "g1",
@@ -11,33 +13,26 @@ GAME = {
 }
 
 
-def _cell(market: str, line: float | None, price: int) -> dict[str, Any]:
+def _cell(market: str, line: float | None, price: int, opp: int | None) -> dict[str, Any]:
     return {
         "segment": "FG",
         "market": market,
         "line": line,
         "american_price": price,
+        "opposite_american_price": opp,
         "bookmaker": "pinnacle",
     }
 
 
-CELLS = [_cell("spread", 2.5, -103), _cell("total", 40.5, -114), _cell("moneyline", None, 124)]
+CELLS = [
+    _cell("spread", 2.5, -103, -107),
+    _cell("total", 40.5, -114, 104),
+    _cell("moneyline", None, 124, -134),
+]
 
 
-def test_fire_thresholds() -> None:
-    assert [fire_rating(x) for x in (None, -0.1, 0.0099, 0.01, 0.025, 0.04, 0.06)] == [
-        1,
-        1,
-        1,
-        2,
-        3,
-        4,
-        5,
-    ]
-
-
-def test_preview_with_calibrated_probs() -> None:
-    pred = {
+def _pred(push: float = 0.0, spread_edge: float = 1.62, total_edge: float = 2.9) -> dict[str, Any]:
+    return {
         "model_id": "stats_ensemble_v5_joint",
         "ensemble": {
             "home_points": 21.2,
@@ -50,20 +45,46 @@ def test_preview_with_calibrated_probs() -> None:
         "market_comparison": {
             "home_spread": 2.5,
             "total": 40.5,
-            "spread_edge_pts": 1.62,
-            "total_edge_pts": 2.9,
-            "push_prob": 0.0,
-            "calibrated": {"method": "platt", "home_cover_prob": 0.4887, "over_prob": 0.4781},
+            "spread_edge_pts": spread_edge,
+            "total_edge_pts": total_edge,
+            "push_prob": push,
+            "home_cover_prob": 0.55,
+            "over_prob": 0.58,
+            "under_prob": 0.41,
         },
         "staking_policy": "PASS_GATE_NOT_MET",
     }
-    row = build_game_preview(GAME, CELLS, pred)
-    assert row["status"] == "preview"
-    assert row["away_cover_prob"] == 0.5113 and row["under_prob"] == 0.5219
-    assert row["market_home_spread"] == 2.5 and row["market_home_ml"] == 124
-    assert row["probs_calibrated"] is True
-    assert 1 <= row["fire_rating"] <= 5
-    assert row["best_edge_side"] in {"home_cover", "away_cover", "over", "under"}
+
+
+def test_fire_thresholds() -> None:
+    got = [fire_rating(x) for x in (None, -0.1, 0.0089, 0.009, 0.016, 0.025, 0.037)]
+    assert got == [1, 1, 1, 2, 3, 4, 5]
+
+
+def test_two_way_no_vig_and_fallback() -> None:
+    p, method = no_vig(-110, -110)
+    assert method == "two_way" and p == pytest.approx(0.5)
+    p, method = no_vig(-114, 104)
+    assert method == "two_way" and p is not None and 0.5 < p < 0.535
+    p, method = no_vig(-110, None)
+    assert method == "one_sided_approx" and p == pytest.approx(110 / 210 - 0.0125)
+
+
+def test_symmetric_probs_with_push() -> None:
+    row = build_game_preview(GAME, CELLS, _pred(push=0.06))
+    assert row["home_cover_prob"] + row["away_cover_prob"] + row["push_prob"] == pytest.approx(
+        1.0, abs=2e-4
+    )
+    assert row["over_prob"] + row["under_prob"] + row["total_push_prob"] == pytest.approx(
+        1.0, abs=2e-4
+    )
+    assert row["market_devig_method"] == "two_way"
+
+
+def test_zero_edge_is_coin_flip() -> None:
+    row = build_game_preview(GAME, CELLS, _pred(spread_edge=0.0, total_edge=0.0))
+    assert row["home_cover_prob"] == pytest.approx(0.5)
+    assert row["over_prob"] == pytest.approx(row["under_prob"] + 0.0, abs=0.011)
 
 
 def test_preview_without_prediction_or_market() -> None:

@@ -689,7 +689,7 @@ def attach_market_comparison(
             total_lean="OVER" if over > under else "UNDER",
         )
     if pred.get("components", {}).get("joint") is not None:
-        cal = cmp.setdefault("calibrated", {"method": "platt_2018_2022_walk_forward"})
+        cal = cmp.setdefault("calibrated", {"method": "platt_2018_2022_walk_forward_b0"})
         if "spread_edge_pts" in cmp:
             cal["home_cover_prob"] = round(
                 _platt(cmp["spread_edge_pts"], stats_joint_coefs.CAL_COVER), 4
