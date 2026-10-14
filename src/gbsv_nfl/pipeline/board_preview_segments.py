@@ -77,17 +77,23 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
 # Fire thresholds (5, 4, 3, 2) = 95th/85th/65th/40th percentiles of |calibrated P - market P|
 # over 2023-25 per segment/market (5 ~ top 5%, 4 ~ top 15%). None = no model skill
 # (recalibrated slope 0): fire is always 1.
+# Team totals and 1H/1Q moneyline cutoffs use real two-way no-vig main-book prices from
+# the 2026 observation cache (79 games, latest quote <= 30 min pre-kickoff, edges vs the
+# quoted juice), because no older historical prices exist for those markets.
+# Markets whose recalibrated slope is < LOW_SKILL_SLOPE are capped at LOW_SKILL_MAX_FIRE.
+LOW_SKILL_SLOPE = 0.15
+LOW_SKILL_MAX_FIRE = 3
 SEGMENT_FIRE_THRESHOLDS: dict[tuple[str, str], tuple[float, float, float, float] | None] = {
-    ("1h", "moneyline"): (0.0507, 0.0322, 0.0198, 0.0098),
+    ("1h", "moneyline"): (0.1905, 0.1648, 0.0954, 0.0822),
     ("1h", "spread"): (0.0507, 0.0322, 0.0198, 0.0098),
-    ("1h", "team_total"): (0.0287, 0.0207, 0.0135, 0.0077),
+    ("1h", "team_total"): (0.0764, 0.0573, 0.0384, 0.0268),
     ("1h", "total"): (0.101, 0.0738, 0.0491, 0.0279),
-    ("1q", "moneyline"): (0.1141, 0.0929, 0.0647, 0.038),
+    ("1q", "moneyline"): (0.1646, 0.1258, 0.0767, 0.0473),
     ("1q", "spread"): (0.1141, 0.0929, 0.0647, 0.038),
     ("1q", "team_total"): None,
     ("1q", "total"): (0.0947, 0.0728, 0.0538, 0.0352),
     ("fg", "moneyline"): (0.1622, 0.1073, 0.0676, 0.0375),
-    ("fg", "team_total"): (0.018, 0.0128, 0.0083, 0.0045),
+    ("fg", "team_total"): (0.035, 0.0231, 0.0124, 0.0082),
 }
 
 
@@ -226,9 +232,12 @@ def segment_fire_rating(seg: str, name: str, edge: float | None) -> int:
     cuts = SEGMENT_FIRE_THRESHOLDS.get((seg, _cal_key(name)))
     if edge is None or cuts is None:
         return 1
+    cap = 5
+    if SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))[0] < LOW_SKILL_SLOPE:
+        cap = LOW_SKILL_MAX_FIRE
     for cut, rating in zip(cuts, (5, 4, 3, 2), strict=True):
         if edge >= cut:
-            return rating
+            return min(rating, cap)
     return 1
 
 

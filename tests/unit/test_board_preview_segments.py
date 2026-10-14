@@ -132,7 +132,9 @@ def test_dashboard_shape() -> None:
 def test_segment_fire_thresholds_and_calibration() -> None:
     from gbsv_nfl.pipeline.board_preview_segments import calibrate, segment_fire_rating
 
-    assert segment_fire_rating("1h", "spread", 0.06) == 5
+    assert segment_fire_rating("1h", "spread", 0.06) == 3  # low-skill cap
+    assert segment_fire_rating("1h", "total", 0.2) == 5
+    assert segment_fire_rating("fg", "home_team_total", 0.5) == 3
     assert segment_fire_rating("1h", "spread", 0.0) == 1
     assert segment_fire_rating("1q", "home_team_total", 0.5) == 1  # no-skill market
     assert segment_fire_rating("fg", "moneyline", None) == 1
