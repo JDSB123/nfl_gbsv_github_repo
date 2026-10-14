@@ -1257,7 +1257,12 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             force,
             now.isoformat(),
         )
-        if not hydrate_live_observation_store(settings.gbsv_nfl_data_dir, container):
+        # SQL backend reads quotes from Azure SQL; the 550 MB SQLite download
+        # (~8s) is only needed for sqlite/dual reads.
+        needs_sqlite = settings.store_backend.lower() != "sql"
+        if needs_sqlite and not hydrate_live_observation_store(
+            settings.gbsv_nfl_data_dir, container
+        ):
             return _json_response(
                 {"error": "Failed to hydrate live odds store"},
                 status_code=503,
