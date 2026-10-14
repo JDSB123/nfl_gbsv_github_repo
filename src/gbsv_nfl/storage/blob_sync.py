@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -64,10 +65,31 @@ def blob_persistence_configured() -> bool:
     return bool(account and container)
 
 
+_container_cache: dict[tuple[str | None, ...], AzureBlobContainer] = {}
+_container_cache_lock = threading.Lock()
+
+
 def open_container() -> BlobContainer | None:
+    """Return a per-process client so the MI token is reused across requests.
+
+    Building DefaultAzureCredential per call re-probes the credential chain and
+    re-acquires a token, which dominated /api/nfl latency (~5 s server-side).
+    Azure SDK clients are thread-safe.
+    """
     if not blob_persistence_configured():
         return None
-    return AzureBlobContainer()
+    key = (
+        _first_env("GBSV_NFL_BLOB_ACCOUNT", "AzureWebJobsStorage__accountName",
+                   "AZUREWEBJOBSSTORAGE__ACCOUNTNAME"),
+        _first_env("GBSV_NFL_BLOB_CONTAINER"),
+        _first_env("AzureWebJobsStorage__clientId", "AZUREWEBJOBSSTORAGE__CLIENTID"),
+    )
+    with _container_cache_lock:
+        client = _container_cache.get(key)
+        if client is None:
+            client = AzureBlobContainer()
+            _container_cache[key] = client
+        return client
 
 
 def publish_persistence_configured() -> bool:
