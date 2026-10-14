@@ -119,8 +119,11 @@ def run_model_pipeline(
     # 0) Hydrate live odds store from blob (ephemeral /tmp on Flex Consumption)
     from gbsv_nfl.storage.blob_sync import hydrate_live_observation_store
 
-    hydrated_odds = hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
-    if not hydrated_odds:
+    # SQL backend reads quotes from Azure SQL; skip the ~550 MB SQLite download,
+    # which competes for the 2 GB instance memory during training.
+    needs_sqlite = settings.store_backend.lower() != "sql"
+    hydrated_odds = needs_sqlite and hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+    if needs_sqlite and not hydrated_odds:
         logger.warning(
             "Live observation store was not hydrated from blob; "
             "freshness check and market lines use local disk only"

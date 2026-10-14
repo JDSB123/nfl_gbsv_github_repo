@@ -1,8 +1,10 @@
 import json
 import logging
 import math
+from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +53,9 @@ from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.storage.weather import WeatherStore
+
+# Bound per-week reads; season-long lines can be captured months before kickoff.
+OBSERVATION_LOOKBACK_DAYS = 400
 
 logger = logging.getLogger(__name__)
 
@@ -359,18 +364,42 @@ def build_dataset(
     raw_store = RawObjectStore(data_dir)
     observation_store = create_observation_store(data_dir)
 
-    observations = observation_store.all()
-    
+    # Without the historical store, observations are streamed per week of games
+    # (see _week_observations) instead of materialising the whole store, which
+    # exceeded the 2 GB Flex instance and scanned every row once per game.
+    observations: tuple[OddsObservation, ...] | None = None
+
     # Optionally merge historical observations for training to avoid train/serve skew
     if use_historical_store:
         from gbsv_nfl.storage.observations import HistoricalObservationStore
         historical_store = HistoricalObservationStore(data_dir)
         historical_observations = historical_store.all()
+        observations = observation_store.all()
         # Merge: prefer historical observations, fallback to live observations
         historical_ids = {h.observation_id for h in historical_observations}
         observations = (*historical_observations, *(
             obs for obs in observations if obs.observation_id not in historical_ids
         ))
+    merged_by_game: dict[str, list[OddsObservation]] | None = None
+    if observations is not None:
+        merged_by_game = defaultdict(list)
+        for obs in observations:
+            merged_by_game[obs.game_id].append(obs)
+        observations = None
+
+    def _week_observations(records: Sequence[Any]) -> dict[str, list[OddsObservation]]:
+        ids = {record.game.game_id for record in records}
+        if merged_by_game is not None:
+            return {gid: merged_by_game.get(gid, []) for gid in ids}
+        kickoffs = [record.game.scheduled_start_utc for record in records]
+        start = min(kickoffs) - timedelta(days=OBSERVATION_LOOKBACK_DAYS)
+        end = min(max(kickoffs), dataset_as_of)
+        grouped: dict[str, list[OddsObservation]] = {gid: [] for gid in ids}
+        if end < start:
+            return grouped
+        for obs in observation_store.iter_between_utc(start, end, game_ids=ids):
+            grouped[obs.game_id].append(obs)
+        return grouped
     
     weather_observations = WeatherStore(data_dir).all()
 
@@ -432,253 +461,263 @@ def build_dataset(
                 (box.season, box.week, box.home_team_id, box.away_team_id): box
                 for box in period_boxes
             }
+            records_by_week: dict[Any, list[Any]] = defaultdict(list)
             for record in ingestion.records:
-                # For features, we just use empty observations for now unless they exist
-                # In this phase, we rely on the builder working perfectly with empty lists
-                # for missing observations, generating None for odds/weather.
-                # The model will use the `schedule` lines instead if available for naive baseline
+                records_by_week[record.game.week].append(record)
+            for week_records in records_by_week.values():
+                week_obs = _week_observations(week_records)
+                for record in week_records:
+                    game_observations = tuple(week_obs.get(record.game.game_id, ()))
+                    # For features, we just use empty observations for now unless they exist
+                    # In this phase, we rely on the builder working perfectly with empty lists
+                    # for missing observations, generating None for odds/weather.
+                    # The model uses `schedule` lines instead when available (naive baseline)
 
-                # To make it a robust baseline, we'll use rest diff and div game, and schedule odds.
-                feature_as_of = min(record.game.scheduled_start_utc, dataset_as_of)
-                features = build_game_feature_row(
-                    record,
-                    observations,
-                    weather_observations,
-                    team_stats,
-                    injuries,
-                    as_of_utc=feature_as_of,
-                )
-                open_ml_decimal, close_ml_decimal = _home_moneyline_open_close_decimal(
-                    record,
-                    observations,
-                    as_of_utc=feature_as_of,
-                )
-
-                open_ml_decimal_1h, close_ml_decimal_1h = _home_moneyline_open_close_decimal(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    as_of_utc=feature_as_of,
-                )
-                open_ml_decimal_1q, close_ml_decimal_1q = _home_moneyline_open_close_decimal(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    as_of_utc=feature_as_of,
-                )
-                consensus_home_ml_1h, consensus_away_ml_1h = _segment_moneyline_consensus(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_HALF,
-                    as_of_utc=feature_as_of,
-                )
-                consensus_home_ml_1q, consensus_away_ml_1q = _segment_moneyline_consensus(
-                    record,
-                    observations,
-                    segment=Segment.FIRST_QUARTER,
-                    as_of_utc=feature_as_of,
-                )
-
-                period_box = _resolve_period_box(
-                    record,
-                    period_by_provider_id,
-                    period_by_key,
-                )
-
-                home_score_1q = period_box.home_score_1q if period_box else None
-                away_score_1q = period_box.away_score_1q if period_box else None
-                home_score_1h = period_box.home_score_1h if period_box else None
-                away_score_1h = period_box.away_score_1h if period_box else None
-                home_score_q2 = (
-                    home_score_1h - home_score_1q
-                    if home_score_1h is not None and home_score_1q is not None
-                    else None
-                )
-                away_score_q2 = (
-                    away_score_1h - away_score_1q
-                    if away_score_1h is not None and away_score_1q is not None
-                    else None
-                )
-
-                line_specs = {
-                    "market_spread_home_handicap": (Segment.FULL_GAME, Market.SPREAD),
-                    "market_total": (Segment.FULL_GAME, Market.TOTAL),
-                    "spread_line_1h": (Segment.FIRST_HALF, Market.SPREAD),
-                    "total_line_1h": (Segment.FIRST_HALF, Market.TOTAL),
-                    "spread_line_1q": (Segment.FIRST_QUARTER, Market.SPREAD),
-                    "total_line_1q": (Segment.FIRST_QUARTER, Market.TOTAL),
-                    "away_team_total_line_fg": (Segment.FULL_GAME, Market.AWAY_TEAM_TOTAL),
-                    "home_team_total_line_fg": (Segment.FULL_GAME, Market.HOME_TEAM_TOTAL),
-                    "away_team_total_line_1h": (Segment.FIRST_HALF, Market.AWAY_TEAM_TOTAL),
-                    "home_team_total_line_1h": (Segment.FIRST_HALF, Market.HOME_TEAM_TOTAL),
-                    "away_team_total_line_1q": (Segment.FIRST_QUARTER, Market.AWAY_TEAM_TOTAL),
-                    "home_team_total_line_1q": (Segment.FIRST_QUARTER, Market.HOME_TEAM_TOTAL),
-                }
-                line_selections = {
-                    column: _segment_close_line(
+                    # Robust baseline: rest diff, div game and schedule odds.
+                    feature_as_of = min(record.game.scheduled_start_utc, dataset_as_of)
+                    features = build_game_feature_row(
                         record,
-                        observations,
-                        segment=segment,
-                        market=market,
+                        game_observations,
+                        weather_observations,
+                        team_stats,
+                        injuries,
                         as_of_utc=feature_as_of,
                     )
-                    for column, (segment, market) in line_specs.items()
-                }
-                line_values = {
-                    column: selection.line for column, selection in line_selections.items()
-                }
-
-                # Label formulation.
-                # nflverse `spread_line` is the expected HOME MARGIN (positive = home
-                # favoured). `_binary_cover` expects the HOME HANDICAP (sportsbook sign:
-                # negative = home favoured), so the schedule line is negated explicitly.
-                home_spread_handicap = (
-                    -record.spread_line if record.spread_line is not None else None
-                )
-                home_win_fg = _binary_home_win(record.home_score, record.away_score)
-                home_cover_fg = _binary_cover(
-                    record.home_score,
-                    record.away_score,
-                    home_spread_handicap,
-                )
-                over_fg = _binary_over(record.home_score, record.away_score, record.total_line)
-
-                home_win_1h = _binary_home_win(home_score_1h, away_score_1h)
-                home_cover_1h = _binary_cover(
-                    home_score_1h,
-                    away_score_1h,
-                    line_values["spread_line_1h"],
-                )
-                over_1h = _binary_over(
-                    home_score_1h,
-                    away_score_1h,
-                    line_values["total_line_1h"],
-                )
-
-                home_win_1q = _binary_home_win(home_score_1q, away_score_1q)
-                home_cover_1q = _binary_cover(
-                    home_score_1q,
-                    away_score_1q,
-                    line_values["spread_line_1q"],
-                )
-                over_1q = _binary_over(
-                    home_score_1q,
-                    away_score_1q,
-                    line_values["total_line_1q"],
-                )
-
-                row_dict: dict[str, Any] = {
-                    "game_id": record.game.game_id,
-                    "season": record.game.season,
-                    "week": record.game.week,
-                    "kickoff_utc": record.game.scheduled_start_utc.isoformat(),
-                    "feature_as_of_utc": feature_as_of.isoformat(),
-                    "home_score": record.home_score,
-                    "away_score": record.away_score,
-                    "home_score_1h": home_score_1h,
-                    "away_score_1h": away_score_1h,
-                    "home_score_1q": home_score_1q,
-                    "away_score_1q": away_score_1q,
-                    "home_score_q2": home_score_q2,
-                    "away_score_q2": away_score_q2,
-                    "home_moneyline": record.home_moneyline,
-                    "away_moneyline": record.away_moneyline,
-                    "spread_line": record.spread_line,
-                    "spread_line_convention": "nflverse_home_margin",
-                    "home_spread_handicap": home_spread_handicap,
-                    "total_line": record.total_line,
-                    **line_values,
-                    # Legacy FG labels retained for compatibility in tests and ad hoc calls.
-                    "home_win": home_win_fg,
-                    "home_cover": home_cover_fg,
-                    "over": over_fg,
-                    "home_win_fg": home_win_fg,
-                    "home_cover_fg": home_cover_fg,
-                    "over_fg": over_fg,
-                    "home_win_1h": home_win_1h,
-                    "home_cover_1h": home_cover_1h,
-                    "over_1h": over_1h,
-                    "home_win_1q": home_win_1q,
-                    "home_cover_1q": home_cover_1q,
-                    "over_1q": over_1q,
-                    "home_ml_open_decimal": open_ml_decimal,
-                    "home_ml_close_decimal": close_ml_decimal,
-                    "home_ml_open_decimal_1h": open_ml_decimal_1h,
-                    "home_ml_close_decimal_1h": close_ml_decimal_1h,
-                    "home_ml_open_decimal_1q": open_ml_decimal_1q,
-                    "home_ml_close_decimal_1q": close_ml_decimal_1q,
-                    "is_neutral_site": record.is_neutral_site,
-                    "source_timezone": record.source_timezone,
-                    "referee": record.referee,
-                    "home_qb_id": record.home_qb_id,
-                    "away_qb_id": record.away_qb_id,
-                    "home_qb_name": record.home_qb_name,
-                    "away_qb_name": record.away_qb_name,
-                    "home_coach": record.home_coach,
-                    "away_coach": record.away_coach,
-                    "home_h2h_win_pct_prior": _home_h2h_win_pct_prior(
+                    open_ml_decimal, close_ml_decimal = _home_moneyline_open_close_decimal(
                         record,
-                        tuple(schedule_history),
-                    ),
-                    "home_h2h_games_prior": _h2h_games_prior(record, tuple(schedule_history)),
-                    **_pbp_efficiency_count_columns(period_box),
-                }
-                import dataclasses
-
-                for k, v in dataclasses.asdict(features).items():
-                    row_dict[k] = v
-                # nflverse schedule odds are historical close anchors only. Upcoming
-                # schedule rows have no timestamped quote provenance, so their values do
-                # not enter a live prediction when direct observations are unavailable.
-                has_historical_result = (
-                    record.home_score is not None and record.away_score is not None
-                )
-                row_dict.update(
-                    market_anchor_columns(
-                        consensus_spread=line_values["market_spread_home_handicap"],
-                        consensus_total=line_values["market_total"],
-                        consensus_home_ml=features.consensus_home_ml,
-                        consensus_away_ml=features.consensus_away_ml,
-                        schedule_spread_line=(
-                            record.spread_line if has_historical_result else None
-                        ),
-                        schedule_total_line=(record.total_line if has_historical_result else None),
-                        schedule_home_moneyline=(
-                            record.home_moneyline if has_historical_result else None
-                        ),
-                        schedule_away_moneyline=(
-                            record.away_moneyline if has_historical_result else None
-                        ),
+                        game_observations,
+                        as_of_utc=feature_as_of,
                     )
-                )
-                row_dict.update(
-                    {
-                        "market_home_prob_novig_1h": consensus_home_ml_1h,
-                        "market_ml_source_1h": (
-                            MARKET_ANCHOR_SOURCE_CONSENSUS
-                            if consensus_home_ml_1h is not None and consensus_away_ml_1h is not None
-                            else None
-                        ),
-                        "market_home_prob_novig_1q": consensus_home_ml_1q,
-                        "market_ml_source_1q": (
-                            MARKET_ANCHOR_SOURCE_CONSENSUS
-                            if consensus_home_ml_1q is not None and consensus_away_ml_1q is not None
-                            else None
-                        ),
+
+                    open_ml_decimal_1h, close_ml_decimal_1h = _home_moneyline_open_close_decimal(
+                        record,
+                        game_observations,
+                        segment=Segment.FIRST_HALF,
+                        as_of_utc=feature_as_of,
+                    )
+                    open_ml_decimal_1q, close_ml_decimal_1q = _home_moneyline_open_close_decimal(
+                        record,
+                        game_observations,
+                        segment=Segment.FIRST_QUARTER,
+                        as_of_utc=feature_as_of,
+                    )
+                    consensus_home_ml_1h, consensus_away_ml_1h = _segment_moneyline_consensus(
+                        record,
+                        game_observations,
+                        segment=Segment.FIRST_HALF,
+                        as_of_utc=feature_as_of,
+                    )
+                    consensus_home_ml_1q, consensus_away_ml_1q = _segment_moneyline_consensus(
+                        record,
+                        game_observations,
+                        segment=Segment.FIRST_QUARTER,
+                        as_of_utc=feature_as_of,
+                    )
+
+                    period_box = _resolve_period_box(
+                        record,
+                        period_by_provider_id,
+                        period_by_key,
+                    )
+
+                    home_score_1q = period_box.home_score_1q if period_box else None
+                    away_score_1q = period_box.away_score_1q if period_box else None
+                    home_score_1h = period_box.home_score_1h if period_box else None
+                    away_score_1h = period_box.away_score_1h if period_box else None
+                    home_score_q2 = (
+                        home_score_1h - home_score_1q
+                        if home_score_1h is not None and home_score_1q is not None
+                        else None
+                    )
+                    away_score_q2 = (
+                        away_score_1h - away_score_1q
+                        if away_score_1h is not None and away_score_1q is not None
+                        else None
+                    )
+
+                    line_specs = {
+                        "market_spread_home_handicap": (Segment.FULL_GAME, Market.SPREAD),
+                        "market_total": (Segment.FULL_GAME, Market.TOTAL),
+                        "spread_line_1h": (Segment.FIRST_HALF, Market.SPREAD),
+                        "total_line_1h": (Segment.FIRST_HALF, Market.TOTAL),
+                        "spread_line_1q": (Segment.FIRST_QUARTER, Market.SPREAD),
+                        "total_line_1q": (Segment.FIRST_QUARTER, Market.TOTAL),
+                        "away_team_total_line_fg": (Segment.FULL_GAME, Market.AWAY_TEAM_TOTAL),
+                        "home_team_total_line_fg": (Segment.FULL_GAME, Market.HOME_TEAM_TOTAL),
+                        "away_team_total_line_1h": (Segment.FIRST_HALF, Market.AWAY_TEAM_TOTAL),
+                        "home_team_total_line_1h": (Segment.FIRST_HALF, Market.HOME_TEAM_TOTAL),
+                        "away_team_total_line_1q": (Segment.FIRST_QUARTER, Market.AWAY_TEAM_TOTAL),
+                        "home_team_total_line_1q": (Segment.FIRST_QUARTER, Market.HOME_TEAM_TOTAL),
                     }
-                )
-                for column, selection in line_selections.items():
+                    line_selections = {
+                        column: _segment_close_line(
+                            record,
+                            game_observations,
+                            segment=segment,
+                            market=market,
+                            as_of_utc=feature_as_of,
+                        )
+                        for column, (segment, market) in line_specs.items()
+                    }
+                    line_values = {
+                        column: selection.line for column, selection in line_selections.items()
+                    }
+
+                    # Label formulation.
+                    # nflverse `spread_line` is the expected HOME MARGIN (positive = home
+                    # favoured). `_binary_cover` expects the HOME HANDICAP (sportsbook sign:
+                    # negative = home favoured), so the schedule line is negated explicitly.
+                    home_spread_handicap = (
+                        -record.spread_line if record.spread_line is not None else None
+                    )
+                    home_win_fg = _binary_home_win(record.home_score, record.away_score)
+                    home_cover_fg = _binary_cover(
+                        record.home_score,
+                        record.away_score,
+                        home_spread_handicap,
+                    )
+                    over_fg = _binary_over(record.home_score, record.away_score, record.total_line)
+
+                    home_win_1h = _binary_home_win(home_score_1h, away_score_1h)
+                    home_cover_1h = _binary_cover(
+                        home_score_1h,
+                        away_score_1h,
+                        line_values["spread_line_1h"],
+                    )
+                    over_1h = _binary_over(
+                        home_score_1h,
+                        away_score_1h,
+                        line_values["total_line_1h"],
+                    )
+
+                    home_win_1q = _binary_home_win(home_score_1q, away_score_1q)
+                    home_cover_1q = _binary_cover(
+                        home_score_1q,
+                        away_score_1q,
+                        line_values["spread_line_1q"],
+                    )
+                    over_1q = _binary_over(
+                        home_score_1q,
+                        away_score_1q,
+                        line_values["total_line_1q"],
+                    )
+
+                    row_dict: dict[str, Any] = {
+                        "game_id": record.game.game_id,
+                        "season": record.game.season,
+                        "week": record.game.week,
+                        "kickoff_utc": record.game.scheduled_start_utc.isoformat(),
+                        "feature_as_of_utc": feature_as_of.isoformat(),
+                        "home_score": record.home_score,
+                        "away_score": record.away_score,
+                        "home_score_1h": home_score_1h,
+                        "away_score_1h": away_score_1h,
+                        "home_score_1q": home_score_1q,
+                        "away_score_1q": away_score_1q,
+                        "home_score_q2": home_score_q2,
+                        "away_score_q2": away_score_q2,
+                        "home_moneyline": record.home_moneyline,
+                        "away_moneyline": record.away_moneyline,
+                        "spread_line": record.spread_line,
+                        "spread_line_convention": "nflverse_home_margin",
+                        "home_spread_handicap": home_spread_handicap,
+                        "total_line": record.total_line,
+                        **line_values,
+                        # Legacy FG labels retained for compatibility in tests and ad hoc calls.
+                        "home_win": home_win_fg,
+                        "home_cover": home_cover_fg,
+                        "over": over_fg,
+                        "home_win_fg": home_win_fg,
+                        "home_cover_fg": home_cover_fg,
+                        "over_fg": over_fg,
+                        "home_win_1h": home_win_1h,
+                        "home_cover_1h": home_cover_1h,
+                        "over_1h": over_1h,
+                        "home_win_1q": home_win_1q,
+                        "home_cover_1q": home_cover_1q,
+                        "over_1q": over_1q,
+                        "home_ml_open_decimal": open_ml_decimal,
+                        "home_ml_close_decimal": close_ml_decimal,
+                        "home_ml_open_decimal_1h": open_ml_decimal_1h,
+                        "home_ml_close_decimal_1h": close_ml_decimal_1h,
+                        "home_ml_open_decimal_1q": open_ml_decimal_1q,
+                        "home_ml_close_decimal_1q": close_ml_decimal_1q,
+                        "is_neutral_site": record.is_neutral_site,
+                        "source_timezone": record.source_timezone,
+                        "referee": record.referee,
+                        "home_qb_id": record.home_qb_id,
+                        "away_qb_id": record.away_qb_id,
+                        "home_qb_name": record.home_qb_name,
+                        "away_qb_name": record.away_qb_name,
+                        "home_coach": record.home_coach,
+                        "away_coach": record.away_coach,
+                        "home_h2h_win_pct_prior": _home_h2h_win_pct_prior(
+                            record,
+                            tuple(schedule_history),
+                        ),
+                        "home_h2h_games_prior": _h2h_games_prior(record, tuple(schedule_history)),
+                        **_pbp_efficiency_count_columns(period_box),
+                    }
+                    import dataclasses
+
+                    for k, v in dataclasses.asdict(features).items():
+                        row_dict[k] = v
+                    # nflverse schedule odds are historical close anchors only. Upcoming
+                    # schedule rows have no timestamped quote provenance, so their values do
+                    # not enter a live prediction when direct observations are unavailable.
+                    has_historical_result = (
+                        record.home_score is not None and record.away_score is not None
+                    )
                     row_dict.update(
-                        _line_selection_columns(
-                            column,
-                            selection,
-                            # The unified FG total anchor already holds the authoritative
-                            # direct-or-schedule source. Avoid replacing a schedule-close
-                            # tag with None when no direct total quote exists.
-                            include_source=column != "market_total",
+                        market_anchor_columns(
+                            consensus_spread=line_values["market_spread_home_handicap"],
+                            consensus_total=line_values["market_total"],
+                            consensus_home_ml=features.consensus_home_ml,
+                            consensus_away_ml=features.consensus_away_ml,
+                            schedule_spread_line=(
+                                record.spread_line if has_historical_result else None
+                            ),
+                            schedule_total_line=(
+                            record.total_line if has_historical_result else None
+                        ),
+                            schedule_home_moneyline=(
+                                record.home_moneyline if has_historical_result else None
+                            ),
+                            schedule_away_moneyline=(
+                                record.away_moneyline if has_historical_result else None
+                            ),
                         )
                     )
-                rows.append(row_dict)
+                    row_dict.update(
+                        {
+                            "market_home_prob_novig_1h": consensus_home_ml_1h,
+                            "market_ml_source_1h": (
+                                MARKET_ANCHOR_SOURCE_CONSENSUS
+                                if consensus_home_ml_1h is not None
+                                and consensus_away_ml_1h is not None
+                                else None
+                            ),
+                            "market_home_prob_novig_1q": consensus_home_ml_1q,
+                            "market_ml_source_1q": (
+                                MARKET_ANCHOR_SOURCE_CONSENSUS
+                                if consensus_home_ml_1q is not None
+                                and consensus_away_ml_1q is not None
+                                else None
+                            ),
+                        }
+                    )
+                    for column, selection in line_selections.items():
+                        row_dict.update(
+                            _line_selection_columns(
+                                column,
+                                selection,
+                                # The unified FG total anchor already holds the authoritative
+                                # direct-or-schedule source. Avoid replacing a schedule-close
+                                # tag with None when no direct total quote exists.
+                                include_source=column != "market_total",
+                            )
+                        )
+                    rows.append(row_dict)
         except Exception as e:
             _record_gap(season, "nflverse_schedule", e)
 
