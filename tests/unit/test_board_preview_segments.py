@@ -9,7 +9,9 @@ KICK = NOW + timedelta(days=4)
 GAME = {"game_id": "g1", "home_team_id": "GB", "away_team_id": "CHI"}
 
 
-def _obs(book, seg, mkt, side, line, price, i):
+def _obs(
+    book: str, seg: Segment, mkt: Market, side: str, line: float | None, price: int, i: int
+) -> OddsObservation:
     dec = 1 + (price / 100 if price > 0 else 100 / -price)
     return OddsObservation(
         observation_id=f"o{i}",
@@ -32,7 +34,7 @@ def _obs(book, seg, mkt, side, line, price, i):
     )
 
 
-def test_segments_filled_two_way_no_vig_and_pass():
+def test_segments_filled_two_way_no_vig_and_pass() -> None:
     obs = [
         _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Green Bay Packers", -1.5, -110, 1),
         _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Chicago Bears", 1.5, -110, 2),
@@ -69,7 +71,7 @@ def test_segments_filled_two_way_no_vig_and_pass():
     assert set(out) == {"1h", "1q", "fg"}
 
 
-def test_no_prediction_still_fills_market():
+def test_no_prediction_still_fills_market() -> None:
     cells = [
         {
             "segment": "1H",
