@@ -31,6 +31,7 @@ from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
 from gbsv_nfl.models.stats_joint import JointInputs, nflverse_qb_out
 from gbsv_nfl.pipeline.board_preview import build_game_preview
+from gbsv_nfl.pipeline.board_preview_segments import build_preview_segments
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -196,6 +197,9 @@ def run_prediction_board(
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     games_payload = []
+    obs_by_game: dict[str, list[Any]] = {}
+    for obs in observations:
+        obs_by_game.setdefault(obs.game_id, []).append(obs)
     for game, cells in prediction_rows:
         entry: dict[str, Any] = {
             "game": {
@@ -214,6 +218,17 @@ def run_prediction_board(
         }
         # Flat preview row: always present, even when staking is gated.
         entry["preview"] = build_game_preview(entry["game"], entry["cells"], entry["prediction"])
+        try:  # additive 1H/1Q/FG-extra blocks; must never break the board
+            entry["preview_segments"] = build_preview_segments(
+                entry["game"],
+                entry["cells"],
+                entry["prediction"],
+                obs_by_game.get(game.game_id, []),
+                now,
+                game.scheduled_start_utc,
+            )
+        except Exception as error:
+            entry["preview_segments"] = {"error": type(error).__name__}
         games_payload.append(entry)
     payload = {
         "primary_output": STATS_MODEL_ID,
@@ -583,6 +598,7 @@ def public_board_view(
         summary: dict[str, Any] = {
             "prediction": entry.get("prediction"),
             "preview": entry.get("preview"),
+            "preview_segments": entry.get("preview_segments"),
             "game_id": game_id,
             "week": game.get("week"),
             "kickoff_utc": game.get("kickoff_utc"),
