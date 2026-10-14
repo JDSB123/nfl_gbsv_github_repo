@@ -348,6 +348,25 @@ _HYDRATE_SKIP_PREFIXES = ("backups/", "silver/backups/", "locks/", "idempotency/
 _HYDRATE_SKIP_NAMES = frozenset({"silver/historical_odds_observations.sqlite3"})
 _STREAM_SUFFIXES = (".sqlite3", ".sqlite", ".db", ".parquet")
 _hydrated_etags: dict[tuple[str, str], str] = {}
+# (size, mtime_ns) of local files known to equal their blob (hydrated or already persisted).
+# persist_data_dir skips these so a cold hydrate is not re-uploaded wholesale (~10k blobs).
+_synced_stats: dict[str, tuple[int, int]] = {}
+
+
+def _mark_synced(path: Path) -> None:
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    _synced_stats[str(path)] = (st.st_size, st.st_mtime_ns)
+
+
+def _is_synced(path: Path) -> bool:
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return _synced_stats.get(str(path)) == (st.st_size, st.st_mtime_ns)
 _HYDRATE_WORKERS = 16
 _STREAM_MIN_BYTES = 4 * 1024 * 1024
 
@@ -400,6 +419,7 @@ def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         if result is None:
             continue
         _hydrated_etags[cache_key] = etag or result[0] or ""
+        _mark_synced(path)
         count += 1
         downloaded += 1
 
@@ -411,6 +431,7 @@ def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         path = data_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
+        _mark_synced(path)
         if etag is not None:
             _hydrated_etags[(str(data_dir), name)] = etag
         return True
@@ -440,6 +461,7 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
     if not data_dir.exists():
         return 0
     count = 0
+    skipped = 0
     for path in sorted(data_dir.rglob("*")):
         if not path.is_file() or path.name.endswith(".tmp"):
             continue
@@ -456,9 +478,15 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         if relative.startswith("locks/") or relative.startswith("idempotency/"):
             continue
 
+        if _is_synced(path):
+            skipped += 1
+            continue
         client.upload_blob(relative, path.read_bytes())
+        _mark_synced(path)
         count += 1
-    logger.info("persisted %d files from %s to blob", count, data_dir)
+    logger.info(
+        "persisted %d files from %s to blob (%d unchanged skipped)", count, data_dir, skipped
+    )
     return count
 
 
