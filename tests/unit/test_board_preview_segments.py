@@ -1,0 +1,85 @@
+from datetime import UTC, datetime, timedelta
+
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import OddsObservation
+from gbsv_nfl.pipeline.board_preview_segments import build_preview_segments
+
+NOW = datetime(2026, 10, 14, 20, 0, tzinfo=UTC)
+KICK = NOW + timedelta(days=4)
+GAME = {"game_id": "g1", "home_team_id": "GB", "away_team_id": "CHI"}
+
+
+def _obs(book, seg, mkt, side, line, price, i):
+    dec = 1 + (price / 100 if price > 0 else 100 / -price)
+    return OddsObservation(
+        observation_id=f"o{i}",
+        game_id="g1",
+        provider="the_odds_api",
+        provider_event_id="e",
+        bookmaker=book,
+        segment=seg,
+        market=mkt,
+        side=side,
+        line=line,
+        american_price=price,
+        decimal_price=dec,
+        implied_probability_raw=1 / dec,
+        provider_timestamp_utc=NOW - timedelta(minutes=5),
+        ingested_at_utc=NOW - timedelta(minutes=4),
+        is_live=False,
+        raw_payload_ref="r",
+        available_at_utc=NOW - timedelta(minutes=4),
+    )
+
+
+def test_segments_filled_two_way_no_vig_and_pass():
+    obs = [
+        _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Green Bay Packers", -1.5, -110, 1),
+        _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Chicago Bears", 1.5, -110, 2),
+        _obs("draftkings", Segment.FIRST_QUARTER, Market.TOTAL, "Over", 9.5, -120, 3),
+        _obs("draftkings", Segment.FIRST_QUARTER, Market.TOTAL, "Under", 9.5, 100, 4),
+    ]
+    cells = [
+        {
+            "segment": "FG",
+            "market": "moneyline",
+            "american_price": -150,
+            "line": None,
+            "bookmaker": "fanduel",
+            "availability": "AVAILABLE",
+        }
+    ]
+    pred = {"ensemble": {"home_points": 24.0, "away_points": 20.0}}
+    out = build_preview_segments(GAME, cells, pred, obs, NOW, KICK)
+    sp = out["1h"]["spread"]
+    assert sp["market_home_spread"] == -1.5 and sp["market_home_cover_prob"] == 0.5
+    assert sp["market_probability_method"] == "two_way_no_vig_median_main_books"
+    assert 0 < sp["home_cover_prob"] < 1 and sp["best_edge_side"] in {"home_cover", "away_cover"}
+    assert sp["staking_policy"] == "PASS_GATE_NOT_MET" and 1 <= sp["fire_rating"] <= 5
+    tot = out["1q"]["total"]
+    assert tot["market_total"] == 9.5 and tot["over_prob"] is not None
+    assert abs(tot["market_over_prob"] + tot["market_under_prob"] - 1) < 1e-6
+    ml = out["fg"]["moneyline"]
+    assert (
+        ml["market_probability_method"] == "single_side_approx"
+        and ml["home_ml_edge_prob"] is not None
+    )
+    assert out["1q"]["home_team_total"]["market_total"] is None
+    assert out["1q"]["home_team_total"]["best_edge_prob"] is None
+    assert set(out) == {"1h", "1q", "fg"}
+
+
+def test_no_prediction_still_fills_market():
+    cells = [
+        {
+            "segment": "1H",
+            "market": "total",
+            "american_price": -110,
+            "line": 20.5,
+            "bookmaker": "pinnacle",
+            "availability": "AVAILABLE",
+        }
+    ]
+    out = build_preview_segments(GAME, cells, None, [], NOW, KICK)
+    t = out["1h"]["total"]
+    assert t["market_total"] == 20.5 and t["over_prob"] is None and t["fire_rating"] == 1
