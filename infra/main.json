@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "13988073291740339260"
+      "templateHash": "16629488227644890012"
     }
   },
   "parameters": {
@@ -127,7 +127,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.48.1.52935",
-              "templateHash": "1805319390877198822"
+              "templateHash": "17435644700211225170"
             }
           },
           "parameters": {
@@ -163,6 +163,7 @@
             "storageBlobDataOwnerRoleId": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b",
             "storageQueueDataContributorRoleId": "974c5e8b-45b9-4653-ba55-5f855dd0fb88",
             "storageTableDataContributorRoleId": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
+            "storageAccountContributorRoleId": "17d1049b-9a84-46fb-8f53-869881c3d3ab",
             "monitoringMetricsPublisherRoleId": "3913510d-42f4-4e42-8a64-420c390055eb",
             "keyVaultSecretsUserRoleId": "4633458b-17de-408a-b874-0445c86b69e6"
           },
@@ -208,7 +209,7 @@
               "type": "Microsoft.Web/sites/config",
               "apiVersion": "2024-04-01",
               "name": "[format('{0}/{1}', variables('functionAppName'), 'appsettings')]",
-              "properties": "[union(list(format('{0}/config/appsettings', resourceId('Microsoft.Web/sites', variables('functionAppName'))), '2024-04-01').properties, createObject('AzureWebJobsStorage__accountName', format('azst{0}', parameters('resourceToken')), 'AzureWebJobsStorage__credential', 'managedidentity', 'AzureWebJobsStorage__clientId', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId, 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', format('ClientId={0};Authorization=AAD', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId), 'APPLICATIONINSIGHTS_CONNECTION_STRING', reference(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), '2020-02-02').ConnectionString, 'PYTHONPATH', '/home/site/wwwroot/src', 'GBSV_NFL_ENV', parameters('tags').environment, 'GBSV_NFL_DATA_DIR', '/tmp/gbsv-nfl-data', 'GBSV_NFL_BLOB_CONTAINER', 'gbsv-nfl-data', 'GBSV_NFL_ENABLE_BOARD_TIMER', 'false', 'GBSV_NFL_ENABLE_DATA_UPLOAD', 'false', 'HOSTED_PICKS_MIN_FULL_15_GROUPS', '0', 'HOSTED_PICKS_REQUIRED_1Q_TARGETS', 'home_win_1q,home_cover_1q', 'HOSTED_PICKS_REQUIRED_1H_TARGETS', 'home_win_1h,home_cover_1h', 'KEY_VAULT_NAME', format('azkv{0}', parameters('resourceToken')), 'THE_ODDS_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/the-odds-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'VIRTUAL_CROSSING_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/virtual-crossing-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'STORE_BACKEND', 'sql', 'SQL_SERVER_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-server-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'SQL_DATABASE_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-database-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri)))]",
+              "properties": "[union(list(format('{0}/config/appsettings', resourceId('Microsoft.Web/sites', variables('functionAppName'))), '2024-04-01').properties, createObject('AzureWebJobsStorage__accountName', format('azst{0}', parameters('resourceToken')), 'AzureWebJobsStorage__credential', 'managedidentity', 'AzureWebJobsStorage__clientId', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId, 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', format('ClientId={0};Authorization=AAD', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').clientId), 'APPLICATIONINSIGHTS_CONNECTION_STRING', reference(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), '2020-02-02').ConnectionString, 'PYTHONPATH', '/home/site/wwwroot/src', 'GBSV_NFL_ENV', parameters('tags').environment, 'GBSV_NFL_DATA_DIR', '/tmp/gbsv-nfl-data', 'GBSV_NFL_BLOB_CONTAINER', 'gbsv-nfl-data', 'GBSV_NFL_ENABLE_BOARD_TIMER', 'false', 'GBSV_NFL_ENABLE_DATA_UPLOAD', 'false', 'SCHEDULED_ODDS_INGESTION_ENABLED', 'true', 'HOSTED_PICKS_MIN_FULL_15_GROUPS', '0', 'HOSTED_PICKS_REQUIRED_1Q_TARGETS', 'home_win_1q,home_cover_1q', 'HOSTED_PICKS_REQUIRED_1H_TARGETS', 'home_win_1h,home_cover_1h', 'KEY_VAULT_NAME', format('azkv{0}', parameters('resourceToken')), 'THE_ODDS_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/the-odds-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'VIRTUAL_CROSSING_API_KEY', format('@Microsoft.KeyVault(SecretUri={0}secrets/virtual-crossing-api-key/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'STORE_BACKEND', 'sql', 'SQL_SERVER_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-server-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri), 'SQL_DATABASE_NAME', format('@Microsoft.KeyVault(SecretUri={0}secrets/sql-database-name/)', reference(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), '2023-07-01').vaultUri)))]",
               "dependsOn": [
                 "[resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken')))]",
                 "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
@@ -336,6 +337,21 @@
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageAccountContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageAccountContributorRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken')))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]",
               "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageTableDataContributorRoleId'))]",
               "properties": {
                 "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageTableDataContributorRoleId'))]",
@@ -441,6 +457,7 @@
                 "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', format('azkv{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('keyVaultSecretsUserRoleId')))]",
                 "[extensionResourceId(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Insights/components', format('azai{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('monitoringMetricsPublisherRoleId')))]",
                 "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageQueueDataContributorRoleId')))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageAccountContributorRoleId')))]",
                 "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('azid{0}', parameters('resourceToken'))), variables('storageTableDataContributorRoleId')))]",
                 "[resourceId('Microsoft.Storage/storageAccounts', format('azst{0}', parameters('resourceToken')))]"
               ]
