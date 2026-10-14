@@ -42,3 +42,13 @@ def _reset_function_app_caches() -> None:
     if fa is not None:
         fa._picks_cache.clear()
         setattr(fa, "_last_hydrate_monotonic", None)  # noqa: B010
+
+
+@pytest.fixture(autouse=True)
+def _reset_function_app_snapshot_caches() -> None:
+    import sys
+
+    fa = sys.modules.get("function_app")
+    if fa is not None:
+        setattr(fa, "_board_cache", None)  # noqa: B010
+        setattr(fa, "_snapshot_cache", (float("inf"), None))  # noqa: B010

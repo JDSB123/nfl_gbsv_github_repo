@@ -356,7 +356,34 @@ def predictions(req: func.HttpRequest) -> func.HttpResponse:
 def nfl_api(req: func.HttpRequest) -> func.HttpResponse:
     """Dashboard-safe NFL board alias. Does not capture paid odds."""
     del req
-    return _prediction_board_response()
+    return _cached_board_response()
+
+
+_BOARD_CACHE_TTL_SECONDS = 60.0
+_board_cache_lock = threading.Lock()
+_board_cache: tuple[float, int, bytes, str] | None = None
+
+
+def _cached_board_response() -> func.HttpResponse:
+    """Serve the board from a short per-worker cache (latest.json changes ~hourly).
+
+    Each uncached call re-acquires an MI token, downloads ~1 MB and re-renders,
+    which showed up as multi-second /api/nfl latency under concurrent polling.
+    """
+    global _board_cache
+    with _board_cache_lock:
+        cached = _board_cache
+        if cached is not None and time.monotonic() - cached[0] < _BOARD_CACHE_TTL_SECONDS:
+            return func.HttpResponse(body=cached[2], status_code=cached[1], mimetype=cached[3])
+        response = _prediction_board_response()
+        if response.status_code == 200:
+            _board_cache = (
+                time.monotonic(),
+                response.status_code,
+                response.get_body(),
+                response.mimetype or "application/json",
+            )
+        return response
 
 
 def _prediction_board_response() -> func.HttpResponse:
@@ -853,6 +880,10 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
     if not dashboard_safe:
         return _picks_response_uncached(req, dashboard_safe=False)
     key = (req.params.get("season") or "", req.params.get("lookahead_hours") or "")
+    if key == ("", ""):
+        snapshot = _load_picks_snapshot()
+        if snapshot is not None:
+            return func.HttpResponse(body=snapshot, status_code=200, mimetype="application/json")
     with _picks_lock:
         cached = _picks_cache.get(key)
         if cached is not None and time.monotonic() - cached[0] < _PICKS_CACHE_TTL_SECONDS:
@@ -1178,6 +1209,70 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
         return _json_response({"error": type(error).__name__}, 500)
     finally:
         sql_store.close()
+
+
+_PICKS_SNAPSHOT_BLOB = "predictions/picks_snapshot.json"
+_PICKS_SNAPSHOT_MAX_AGE_SECONDS = 45 * 60
+_PICKS_SNAPSHOT_LOCAL_TTL_SECONDS = 60.0
+_snapshot_lock = threading.Lock()
+_snapshot_cache: tuple[float, bytes | None] | None = None
+
+
+def _load_picks_snapshot() -> bytes | None:
+    """Precomputed dashboard pick card (written by picks_snapshot_timer), if fresh."""
+    global _snapshot_cache
+    with _snapshot_lock:
+        cached = _snapshot_cache
+        if cached is not None and time.monotonic() - cached[0] < _PICKS_SNAPSHOT_LOCAL_TTL_SECONDS:
+            return cached[1]
+        body: bytes | None = None
+        try:
+            container = open_container()
+            raw = container.download_blob(_PICKS_SNAPSHOT_BLOB) if container else None
+            if raw:
+                doc = json.loads(raw)
+                generated = datetime.fromisoformat(str(doc["snapshot_generated_at_utc"]))
+                age = (datetime.now(UTC) - generated).total_seconds()
+                if 0 <= age <= _PICKS_SNAPSHOT_MAX_AGE_SECONDS:
+                    body = raw
+        except Exception:
+            logger.warning("picks snapshot unavailable; computing live", exc_info=True)
+        _snapshot_cache = (time.monotonic(), body)
+        return body
+
+
+def build_picks_snapshot() -> bytes | None:
+    """Compute the default dashboard pick card and publish it to blob."""
+    request = func.HttpRequest(method="GET", url="/api/nfl/fetch", body=b"", params={})
+    response = _picks_response_uncached(request, dashboard_safe=True)
+    if response.status_code != 200:
+        return None
+    doc = json.loads(response.get_body())
+    doc["snapshot_generated_at_utc"] = datetime.now(UTC).isoformat()
+    body = json.dumps(doc).encode("utf-8")
+    container = open_container()
+    if container is not None:
+        container.upload_blob(_PICKS_SNAPSHOT_BLOB, body)
+    return body
+
+
+@app.timer_trigger(
+    schedule="0 10,40 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def picks_snapshot_timer(timer: func.TimerRequest) -> None:
+    """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute."""
+    del timer
+    started = time.monotonic()
+    try:
+        body = build_picks_snapshot()
+        logger.info(
+            "picks snapshot published=%s bytes=%d elapsed_s=%.1f",
+            body is not None,
+            len(body or b""),
+            time.monotonic() - started,
+        )
+    except Exception:
+        logger.exception("picks snapshot failed")
 
 
 # ============================================================================
