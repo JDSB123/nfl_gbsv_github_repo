@@ -1,15 +1,13 @@
-"""Additive per-segment preview blocks (``games[].preview_segments``).
+"""Per-segment preview fields published on ``games[].preview`` (additive).
 
-Shape::
+Published shape (``attach_dashboard_preview``)::
 
-    preview_segments = {
-        "1h": {"spread", "total", "moneyline", "home_team_total", "away_team_total"},
-        "1q": {...same five...},
-        "fg": {"moneyline", "home_team_total", "away_team_total"},
-    }
+    preview.segments["1H" | "1Q"] = flat row, same field names as the FG preview
+        (spread/total/moneyline) plus {home,away}_team_total_* fields
+    preview.{home,away}_team_total_*  # FG team totals, inline on the FG preview
 
-FG spread/total stay in ``games[].preview`` (board_preview.py); this module never
-touches that block. Field names reuse the FG preview names.
+Internal blocks come from ``build_preview_segments`` keyed 1h/1q/fg by market.
+board_preview.py (FG spread/total) is never modified here.
 
 Model side (stats-only; market lines are never inputs): the stats ensemble's
 predicted home/away FG points are scaled to segment means with historical
@@ -310,3 +308,123 @@ def build_preview_segments(
             mkt = _market(quotes, market, home, away, cell)
             out[seg][name] = _block(name, sims, mkt, pred_h, pred_a)
     return out
+
+
+# --- Dashboard naming (games[i].preview.segments["1H"/"1Q"], FG team totals on preview) ---
+_SPREAD_KEYS = (
+    "market_home_spread",
+    "market_home_spread_price",
+    "market_away_spread_price",
+    "home_cover_prob",
+    "away_cover_prob",
+    "spread_edge_pts",
+    "market_home_cover_prob",
+    "market_away_cover_prob",
+    "home_cover_edge_prob",
+    "away_cover_edge_prob",
+)
+_TOTAL_KEYS = (
+    "market_total",
+    "market_over_price",
+    "market_under_price",
+    "over_prob",
+    "under_prob",
+    "total_edge_pts",
+    "market_over_prob",
+    "market_under_prob",
+    "over_edge_prob",
+    "under_edge_prob",
+)
+_ML_KEYS = (
+    "market_home_ml",
+    "market_away_ml",
+    "home_win_prob",
+    "away_win_prob",
+    "market_home_ml_prob",
+    "market_away_ml_prob",
+    "home_ml_edge_prob",
+    "away_ml_edge_prob",
+)
+
+
+def team_total_fields(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Flatten home/away team-total blocks into ``{home,away}_team_total_*`` fields."""
+    out: dict[str, Any] = {}
+    for team in ("home", "away"):
+        b = blocks.get(f"{team}_team_total") or {}
+        p = f"{team}_team_total"
+        out.update(
+            {
+                f"{p}_line": b.get("market_total"),
+                f"{p}_over_price": b.get("market_over_price"),
+                f"{p}_under_price": b.get("market_under_price"),
+                f"{p}_bookmaker": b.get("market_bookmaker"),
+                f"{p}_market_probability_method": b.get("market_probability_method"),
+                f"predicted_{team}_team_score": b.get("predicted_team_score"),
+                f"{p}_edge_pts": b.get("total_edge_pts"),
+                f"{p}_over_prob": b.get("over_prob"),
+                f"{p}_under_prob": b.get("under_prob"),
+                f"market_{p}_over_prob": b.get("market_over_prob"),
+                f"market_{p}_under_prob": b.get("market_under_prob"),
+                f"{p}_over_edge_prob": b.get("over_edge_prob"),
+                f"{p}_under_edge_prob": b.get("under_edge_prob"),
+                f"{p}_best_edge_side": b.get("best_edge_side"),
+                f"{p}_fire_rating": b.get("fire_rating", 1),
+            }
+        )
+    return out
+
+
+def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One flat row per segment with the same field names as the FG preview."""
+    sp, tot, ml = (
+        blocks.get("spread") or {},
+        blocks.get("total") or {},
+        blocks.get("moneyline") or {},
+    )
+    base = next((b for b in (sp, tot, ml) if b.get("model_id")), sp or tot or ml)
+    row: dict[str, Any] = {
+        "status": "preview",
+        "model_id": base.get("model_id"),
+        "predicted_home_score": base.get("predicted_home_score"),
+        "predicted_away_score": base.get("predicted_away_score"),
+        "predicted_margin": base.get("predicted_margin"),
+        "predicted_total": base.get("predicted_total"),
+        "market_bookmaker": sp.get("market_bookmaker") or tot.get("market_bookmaker"),
+        "spread_market_probability_method": sp.get("market_probability_method"),
+        "total_market_probability_method": tot.get("market_probability_method"),
+        "ml_market_probability_method": ml.get("market_probability_method"),
+    }
+    row.update({k: sp.get(k) for k in _SPREAD_KEYS})
+    row.update({k: tot.get(k) for k in _TOTAL_KEYS})
+    row.update({k: ml.get(k) for k in _ML_KEYS})
+    edges = {
+        k: row[f"{k}_edge_prob"]
+        for k in ("home_cover", "away_cover", "over", "under")
+        if row.get(f"{k}_edge_prob") is not None
+    }
+    best_side = max(edges, key=edges.__getitem__) if edges else None
+    best = edges.get(best_side) if best_side else None
+    row.update(
+        best_edge_side=best_side,
+        best_edge_prob=best,
+        fire_rating=fire_rating(best),
+        moneyline_fire_rating=ml.get("fire_rating", 1),
+        moneyline_best_edge_side=ml.get("best_edge_side"),
+    )
+    row.update(team_total_fields(blocks))
+    row["staking_policy"] = STAKING_POLICY
+    return row
+
+
+def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) -> None:
+    """Mutate ``preview``: FG team totals + FG away ML inline, ``segments`` {"1H","1Q"}."""
+    fg = segments.get("fg") or {}
+    preview.update(team_total_fields(fg))
+    fml = fg.get("moneyline") or {}
+    for k in ("market_away_ml", "away_win_prob", "market_away_ml_prob", "away_ml_edge_prob"):
+        preview.setdefault(k, fml.get(k))
+    preview["segments"] = {
+        "1H": flat_segment_preview(segments.get("1h") or {}),
+        "1Q": flat_segment_preview(segments.get("1q") or {}),
+    }

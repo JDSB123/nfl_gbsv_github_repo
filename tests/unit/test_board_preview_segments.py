@@ -85,3 +85,45 @@ def test_no_prediction_still_fills_market() -> None:
     out = build_preview_segments(GAME, cells, None, [], NOW, KICK)
     t = out["1h"]["total"]
     assert t["market_total"] == 20.5 and t["over_prob"] is None and t["fire_rating"] == 1
+
+
+def test_dashboard_shape() -> None:
+    from gbsv_nfl.pipeline.board_preview_segments import attach_dashboard_preview
+
+    obs = [
+        _obs("pinnacle", Segment.FIRST_HALF, Market.TOTAL, "Over", 20.5, -110, 1),
+        _obs("pinnacle", Segment.FIRST_HALF, Market.TOTAL, "Under", 20.5, -110, 2),
+        _obs(
+            "fanduel",
+            Segment.FULL_GAME,
+            Market.HOME_TEAM_TOTAL,
+            "Green Bay Packers:Over",
+            23.5,
+            -115,
+            3,
+        ),
+        _obs(
+            "fanduel",
+            Segment.FULL_GAME,
+            Market.HOME_TEAM_TOTAL,
+            "Green Bay Packers:Under",
+            23.5,
+            -105,
+            4,
+        ),
+    ]
+    pred = {"ensemble": {"home_points": 24.0, "away_points": 20.0}}
+    segs = build_preview_segments(GAME, [], pred, obs, NOW, KICK)
+    preview: dict[str, object] = {"status": "preview"}
+    attach_dashboard_preview(preview, segs)
+    assert preview["home_team_total_line"] == 23.5
+    assert preview["home_team_total_over_prob"] is not None
+    assert preview["home_team_total_over_edge_prob"] is not None
+    assert isinstance(preview["home_team_total_fire_rating"], int)
+    assert preview["away_team_total_over_prob"] is None
+    seg = preview["segments"]
+    assert isinstance(seg, dict) and set(seg) == {"1H", "1Q"}
+    h1 = seg["1H"]
+    assert h1["market_total"] == 20.5 and h1["over_prob"] is not None
+    assert h1["best_edge_side"] in {"over", "under"} and h1["staking_policy"] == "PASS_GATE_NOT_MET"
+    assert "away_team_total_fire_rating" in h1
