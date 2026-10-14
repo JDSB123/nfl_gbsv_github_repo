@@ -197,9 +197,14 @@ class TheOddsApi:
     def fetch_event_odds(
         self, event_id: str, market_keys: tuple[str, ...], *, region: str = "us"
     ) -> ProviderResponse:
-        allowed = set(DOCUMENTED_REQUEST_MARKET_KEYS)
-        if not market_keys or not set(market_keys) <= allowed:
-            raise ValueError("market keys must be a non-empty subset of documented scope keys")
+        requested = set(market_keys)
+        documented_only = requested <= set(DOCUMENTED_REQUEST_MARKET_KEYS)
+        props_only = requested <= set(PLAYER_PROP_MARKET_KEYS)
+        if not market_keys or not (documented_only or props_only):
+            raise ValueError(
+                "market keys must be a non-empty subset of documented scope keys "
+                "or of player prop keys"
+            )
         response, _ = self._get(
             f"sports/{NFL_SPORT_KEY}/events/{event_id}/odds",
             regions=region,

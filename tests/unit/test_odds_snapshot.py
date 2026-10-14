@@ -11,6 +11,7 @@ from gbsv_nfl.ingestion.odds_snapshot import (
     _documented_returned_market_keys,
     _match_event_to_schedule,
     _select_upcoming_matching_events,
+    capture_event_with_precheck_and_batching,
     capture_next_odds_snapshot,
     capture_next_odds_snapshots,
     capture_upcoming_odds_snapshots,
@@ -492,3 +493,67 @@ def test_capture_next_odds_snapshot_single_raises_skip_reason(tmp_path: Path) ->
             ObservationStore(tmp_path),
             now_utc=datetime(2026, 9, 1, tzinfo=UTC),
         )
+
+
+def test_precheck_capture_step6_requests_player_props_and_calls_sink(tmp_path: Path) -> None:
+    adapter = MagicMock(spec=TheOddsApi)
+    adapter.list_event_markets.return_value = ProviderResponse(
+        status_code=200,
+        data={
+            "bookmakers": [
+                {"key": "draftkings", "markets": [{"key": "h2h"}, {"key": "player_reception_yds"}]}
+            ]
+        },
+        quota={},
+    )
+    payload = {
+        "id": "event-1",
+        "commence_time": "2026-09-10T00:20:00Z",
+        "home_team": "Seattle Seahawks",
+        "away_team": "New England Patriots",
+        "bookmakers": [
+            {
+                "key": "draftkings",
+                "title": "DraftKings",
+                "last_update": "2026-09-01T12:00:00Z",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "last_update": "2026-09-01T12:00:00Z",
+                        "outcomes": [
+                            {"name": "Seattle Seahawks", "price": 1.91},
+                            {"name": "New England Patriots", "price": 1.91},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    adapter.fetch_event_odds.return_value = ProviderResponse(
+        status_code=200, data=payload, quota={}, raw_payload_ref="raw/provider=test/e1.json.gz"
+    )
+    sink = MagicMock()
+    capture_event_with_precheck_and_batching(
+        adapter,
+        "event-1",
+        _schedule_record(),
+        ObservationStore(tmp_path),
+        region="us",
+        now=datetime(2026, 9, 1, tzinfo=UTC),
+        enable_alternates=False,
+        enable_sharp_batch=False,
+        enable_exchange_batch=False,
+        enable_player_props=True,
+        props_sink=sink,
+    )
+    requested = [call.args[1] for call in adapter.fetch_event_odds.call_args_list]
+    assert any("player_reception_yds" in keys for keys in requested)
+    sink.assert_called_once()
+
+
+def test_fetch_event_odds_accepts_player_prop_keys() -> None:
+    api = TheOddsApi.__new__(TheOddsApi)
+    api._get = MagicMock(return_value=(ProviderResponse(status_code=200, data={}, quota={}), None))  # type: ignore[method-assign]
+    api.fetch_event_odds("event-1", ("player_reception_yds",))
+    with pytest.raises(ValueError):
+        api.fetch_event_odds("event-1", ("h2h", "player_reception_yds"))

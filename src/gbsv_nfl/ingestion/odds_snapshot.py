@@ -542,7 +542,9 @@ def capture_event_with_precheck_and_batching(
                 # Raw payload is persisted by the adapter (raw/provider=the_odds_api) and
                 # synced to blob after capture; props are history for research, not inputs.
             except (httpx.HTTPStatusError, ValueError):
-                pass
+                logger.warning(
+                    "player props fetch failed for event %s", provider_event_id, exc_info=True
+                )
 
     if not all_observations:
         raise ValueError("no observations captured from any batch")
