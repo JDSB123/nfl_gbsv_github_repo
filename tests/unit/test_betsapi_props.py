@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 
@@ -6,7 +7,7 @@ from gbsv_nfl.ingestion.betsapi_props import capture_bet365_props
 from gbsv_nfl.storage.raw import RawObjectStore
 
 
-def test_capture_bet365_props_persists_nfl_only(tmp_path):
+def test_capture_bet365_props_persists_nfl_only(tmp_path: Path) -> None:
     now = datetime(2026, 10, 14, 18, 0, tzinfo=UTC)
     soon = int(now.timestamp()) + 3600
 
