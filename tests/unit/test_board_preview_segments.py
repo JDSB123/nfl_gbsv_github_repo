@@ -127,3 +127,14 @@ def test_dashboard_shape() -> None:
     assert h1["market_total"] == 20.5 and h1["over_prob"] is not None
     assert h1["best_edge_side"] in {"over", "under"} and h1["staking_policy"] == "PASS_GATE_NOT_MET"
     assert "away_team_total_fire_rating" in h1
+
+
+def test_segment_fire_thresholds_and_calibration() -> None:
+    from gbsv_nfl.pipeline.board_preview_segments import calibrate, segment_fire_rating
+
+    assert segment_fire_rating("1h", "spread", 0.06) == 5
+    assert segment_fire_rating("1h", "spread", 0.0) == 1
+    assert segment_fire_rating("1q", "home_team_total", 0.5) == 1  # no-skill market
+    assert segment_fire_rating("fg", "moneyline", None) == 1
+    # raw 1Q total over-skew is pulled back toward the realised rate
+    assert calibrate("1q", "total", 0.6) < 0.55
