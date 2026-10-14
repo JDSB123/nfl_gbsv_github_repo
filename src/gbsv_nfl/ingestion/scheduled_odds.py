@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,6 +18,8 @@ from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +209,10 @@ def run_scheduled_ingestion(
             enable_alternates=settings.odds_capture_enable_alternates,
             enable_sharp_batch=settings.odds_capture_enable_sharp_batch,
             enable_exchange_batch=settings.odds_capture_enable_exchange_batch,
-            enable_player_props=settings.odds_capture_enable_player_props,
+            enable_player_props=(
+                settings.odds_capture_enable_player_props
+                and (force_reason is not None or _in_props_t24_window(schedule.records, now))
+            ),
         )
     else:
         captured = capture_next_odds_snapshots(
@@ -225,6 +231,23 @@ def run_scheduled_ingestion(
         # from adapter internal state or response. For now, mark as monitored.
         pass
 
+    if (
+        force_reason is not None
+        and settings.betsapi_props_capture_enabled
+        and settings.betsapi_token
+    ):
+        from gbsv_nfl.ingestion.betsapi_props import capture_bet365_props
+
+        try:
+            capture_bet365_props(
+                settings.betsapi_token.get_secret_value(),
+                raw_store,
+                now_utc=now,
+                max_events=settings.betsapi_props_max_events,
+            )
+        except Exception as error:  # research capture must never break odds
+            logger.warning("bet365 props capture failed: %s", type(error).__name__)
+
     return ScheduledIngestionResult(
         run_at_utc=now,
         config_snapshot=config,
@@ -235,6 +258,15 @@ def run_scheduled_ingestion(
         skipped_reason=None,
         quota_budget_remaining=quota_remaining,
     )
+
+
+def _in_props_t24_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
+    """True when any game kicks off 22-26h from now (T-24h prop pricing snapshot)."""
+    for record in records:
+        hours = (record.game.scheduled_start_utc - now).total_seconds() / 3600
+        if 22 <= hours <= 26:
+            return True
+    return False
 
 
 def estimate_monthly_quota_usage(config: ScheduledIngestionConfig) -> dict[str, Any]:

@@ -524,15 +524,12 @@ def capture_event_with_precheck_and_batching(
         )
         if prop_keys:
             try:
-                props_response = adapter.fetch_event_odds(
-                    provider_event_id, prop_keys, region=region
-                )
+                # Player props are US-book markets; request "us" only to bound quota.
+                props_response = adapter.fetch_event_odds(provider_event_id, prop_keys, region="us")
                 all_quota_names.update(props_response.quota)
-                if isinstance(props_response.data, dict) and props_response.raw_payload_ref:
-                    # Props normalize differently - store as dropped for now
-                    # TODO: create proper player prop storage schema
-                    pass
-            except httpx.HTTPStatusError:
+                # Raw payload is persisted by the adapter (raw/provider=the_odds_api) and
+                # synced to blob after capture; props are history for research, not inputs.
+            except (httpx.HTTPStatusError, ValueError):
                 pass
 
     if not all_observations:

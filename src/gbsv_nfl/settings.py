@@ -18,10 +18,10 @@ class Settings(BaseSettings):
     # closing line in eu region) for CLV benchmarking. Add "us2" for premium US books.
     # Quota cost scales with the number of regions requested (~2x for us,eu vs us alone).
     the_odds_api_regions: str = "us,eu"
-    
+
     # Backward-compatible Visual Crossing key: accepts both correct and legacy names
     virtual_crossing_api_key: SecretStr | None = None
-    
+
     # Scheduled odds ingestion configuration
     scheduled_odds_ingestion_enabled: bool = False
     scheduled_odds_opening_offset_hours: int = 168  # 7 days before kickoff
@@ -32,26 +32,33 @@ class Settings(BaseSettings):
     scheduled_odds_frequent_interval_minutes: int = 60  # Every 60 minutes during frequent window
     scheduled_odds_closing_offset_minutes: int = 30  # Closing snapshot 30min before kickoff
     scheduled_odds_max_events_per_run: int = 16  # Max events per scheduled run
-    
+
     # Weather ingestion configuration
     weather_ingestion_enabled: bool = False
     weather_venue_limit_per_run: int = 10  # Max venues per scheduled weather fetch
-    
+
     # Enhanced odds capture configuration
     odds_capture_enable_alternates: bool = True
     odds_capture_enable_sharp_batch: bool = True
     odds_capture_enable_exchange_batch: bool = True
-    odds_capture_enable_player_props: bool = False  # Storage only, no model
-    
+    # Storage only (raw payloads -> blob), never score-model inputs. Captured in the
+    # T-24h window (22-26h before any kickoff) and at forced
+    # pregame checkpoints, us region only, to bound quota (~250 credits/event).
+    odds_capture_enable_player_props: bool = True
+    # BetsAPI bet365 prematch props snapshot (raw storage only), same checkpoints.
+    betsapi_props_capture_enabled: bool = True
+    betsapi_token: SecretStr | None = None
+    betsapi_props_max_events: int = 20
+
     # Market signal features (switched off by default)
     market_signals_enabled: bool = False  # Enable for walk-forward backtest evaluation
     market_signals_steam_window_minutes: float = 15.0
     market_signals_min_steam_bookmakers: int = 3
-    
+
     # Quota guardrails
     odds_api_quota_warning_threshold: int = 1000  # Warn when remaining < threshold
     odds_api_quota_stop_threshold: int = 100  # Stop captures when remaining < threshold
-    
+
     gbsv_nfl_data_dir: Path = Path("./data")
     gbsv_nfl_env: str = "dev"
     log_level: str = "INFO"
@@ -70,7 +77,7 @@ class Settings(BaseSettings):
     hosted_picks_required_1h_targets: str | None = None
     hosted_picks_required_1q_targets: str | None = None
     weather_venue_limit: int | None = None  # None = unlimited; set to limit weather API budget
-    
+
     # SQL observation store migration settings
     store_backend: str = "sqlite"  # sqlite | dual | sql
     sql_server_name: str | None = None
@@ -84,18 +91,18 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _apply_legacy_key_names(self) -> Self:
         """Backward-compatible fallback: accept legacy 'virtual-crossing-api-key' typo.
-        
+
         The deployed Key Vault secret was named 'virtual-crossing-api-key' (with hyphens)
         but the environment variable should be VISUAL_CROSSING_API_KEY (correct provider name).
         Accept both forms for zero-downtime migration.
         """
         import os
-        
+
         if self.virtual_crossing_api_key is None:
             legacy = os.environ.get("VIRTUAL_CROSSING_API_KEY")
             if legacy:
                 self.virtual_crossing_api_key = SecretStr(legacy)
-        
+
         return self
 
 
