@@ -521,6 +521,12 @@ class SqlObservationStore:
             params.extend(ids)
         placeholders = ",".join("?" for _ in dates)
         where = f"WHERE provider_timestamp_date IN ({placeholders}){game_filter}"
+        if use_column:
+            # Seek on the persisted game_id index. A long date IN-list (training
+            # reads use a 400-day window) made the optimizer scan the table per
+            # call; the provider-timestamp bound is applied below in Python.
+            params = params[len(dates) :]
+            where = "WHERE" + game_filter.removeprefix(" AND")
         reduced = (
             latest_timestamps_per_key is not None
             and use_column
@@ -529,7 +535,7 @@ class SqlObservationStore:
         if reduced:
             # Narrow index scan + window rank on typed columns, then key lookup
             # of the JSON only for the kept rows.
-            ids_params = params[len(dates) :]
+            ids_params = list(params)  # already game ids only (use_column)
             params = [
                 *ids_params,
                 start.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
