@@ -24,12 +24,13 @@ across books at the line quoted by the most books. If no book has both sides,
 the board cell's single price is used with a half-overround haircut
 (``market_probability_method="single_side_approx"``). Null where no market.
 
-Staking: always ``PASS_GATE_NOT_MET``. Fire rating reuses board_preview.fire_rating.
+Staking: always ``PASS_GATE_NOT_MET``. Fire rating uses per-segment/market thresholds.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 import statistics
 from collections.abc import Sequence
@@ -39,7 +40,6 @@ from typing import Any
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.evaluation.sharp_square import cell_quotes
-from gbsv_nfl.pipeline.board_preview import fire_rating
 from gbsv_nfl.pricing.sides import classify_quote_side
 
 MAIN_BOOKS: tuple[str, ...] = ("pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us")
@@ -53,6 +53,44 @@ SEGMENT_PARAMS: dict[str, tuple[float, float, float, float, float]] = {
     "1h": (0.5244, 0.4866, 6.901, 6.727, -0.149),
     "1q": (0.2052, 0.1861, 4.450, 4.221, -0.164),
 }
+
+# Platt recalibration of the raw MC P(side | no push): p = sigmoid(a * logit(p_raw) + b),
+# fit per segment/market on 2023-24 (closing two-way no-vig main-book lines for 1H/1Q
+# spread/total; FG moneyline from nflverse closes; team totals at a synthetic line =
+# nearest .5 to the FG-close-implied team score x segment share). Slopes are clamped >= 0.
+# Raw MC skewed home/over (e.g. 1Q total mean P(over) 0.598 vs 0.482 realised); 2025
+# holdout Brier improves in every market after recalibration. 1H/1Q moneyline reuse the
+# segment spread coefficients (no historical segment ML prices).
+SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
+    ("1h", "moneyline"): (0.0601, 0.0142),
+    ("1h", "spread"): (0.0601, 0.0142),
+    ("1h", "team_total"): (0.2603, -0.0271),
+    ("1h", "total"): (0.6703, -0.037),
+    ("1q", "moneyline"): (0.1569, -0.0821),
+    ("1q", "spread"): (0.1569, -0.0821),
+    ("1q", "team_total"): (0.0, -0.1826),
+    ("1q", "total"): (0.564, -0.2812),
+    ("fg", "moneyline"): (0.9934, -0.0499),
+    ("fg", "team_total"): (0.1062, -0.0262),
+}
+
+# Fire thresholds (5, 4, 3, 2) = 95th/85th/65th/40th percentiles of |calibrated P - market P|
+# over 2023-25 per segment/market (5 ~ top 5%, 4 ~ top 15%). None = no model skill
+# (recalibrated slope 0): fire is always 1.
+SEGMENT_FIRE_THRESHOLDS: dict[tuple[str, str], tuple[float, float, float, float] | None] = {
+    ("1h", "moneyline"): (0.0507, 0.0322, 0.0198, 0.0098),
+    ("1h", "spread"): (0.0507, 0.0322, 0.0198, 0.0098),
+    ("1h", "team_total"): (0.0287, 0.0207, 0.0135, 0.0077),
+    ("1h", "total"): (0.101, 0.0738, 0.0491, 0.0279),
+    ("1q", "moneyline"): (0.1141, 0.0929, 0.0647, 0.038),
+    ("1q", "spread"): (0.1141, 0.0929, 0.0647, 0.038),
+    ("1q", "team_total"): None,
+    ("1q", "total"): (0.0947, 0.0728, 0.0538, 0.0352),
+    ("fg", "moneyline"): (0.1622, 0.1073, 0.0676, 0.0375),
+    ("fg", "team_total"): (0.018, 0.0128, 0.0083, 0.0045),
+}
+
+
 _SEG_ENUM = {"fg": Segment.FULL_GAME, "1h": Segment.FIRST_HALF, "1q": Segment.FIRST_QUARTER}
 _MARKETS = {
     "spread": Market.SPREAD,
@@ -174,7 +212,28 @@ def _market(
     }
 
 
+def _cal_key(name: str) -> str:
+    return "team_total" if name.endswith("team_total") else name
+
+
+def calibrate(seg: str, name: str, p: float) -> float:
+    a, b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return 1 / (1 + math.exp(-(a * math.log(p / (1 - p)) + b)))
+
+
+def segment_fire_rating(seg: str, name: str, edge: float | None) -> int:
+    cuts = SEGMENT_FIRE_THRESHOLDS.get((seg, _cal_key(name)))
+    if edge is None or cuts is None:
+        return 1
+    for cut, rating in zip(cuts, (5, 4, 3, 2), strict=True):
+        if edge >= cut:
+            return rating
+    return 1
+
+
 def _block(
+    seg: str,
     name: str,
     sims: list[tuple[int, int]] | None,
     mkt: dict[str, Any] | None,
@@ -198,6 +257,9 @@ def _block(
         elif line is not None:
             idx = {"home_team_total": (0,), "away_team_total": (1,)}.get(name, (0, 1))
             p_a, push = _cond([sum(s[i] for i in idx) - line for s in sims])
+    raw_p_a = p_a
+    if p_a is not None:
+        p_a = calibrate(seg, name, p_a)
     if pred_h is not None and pred_a is not None and line is not None:
         if name == "spread":
             edge_pts = round(pred_h - pred_a + line, 2)
@@ -227,7 +289,10 @@ def _block(
         "push_prob": _r(push),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
-        "fire_rating": fire_rating(best),
+        "fire_rating": segment_fire_rating(seg, name, best),
+        "model_raw_prob": _r(raw_p_a),
+        "probs_calibrated": p_a is not None,
+        "calibration_method": "platt_segment_2023_24" if p_a is not None else None,
         "staking_policy": STAKING_POLICY,
     }
     pa, pb = (mkt["price_a"], mkt["price_b"]) if mkt else (None, None)
@@ -306,7 +371,7 @@ def build_preview_segments(
                 cell = {}
             quotes = cell_quotes(observations, gid, seg_enum, market, as_of, kickoff)
             mkt = _market(quotes, market, home, away, cell)
-            out[seg][name] = _block(name, sims, mkt, pred_h, pred_a)
+            out[seg][name] = _block(seg, name, sims, mkt, pred_h, pred_a)
     return out
 
 
@@ -408,7 +473,13 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     row.update(
         best_edge_side=best_side,
         best_edge_prob=best,
-        fire_rating=fire_rating(best),
+        fire_rating=(sp if best_side in {"home_cover", "away_cover"} else tot).get("fire_rating", 1)
+        if best_side
+        else 1,
+        probs_calibrated=any(b.get("probs_calibrated") for b in (sp, tot, ml)),
+        calibration_method="platt_segment_2023_24"
+        if any(b.get("probs_calibrated") for b in (sp, tot, ml))
+        else None,
         moneyline_fire_rating=ml.get("fire_rating", 1),
         moneyline_best_edge_side=ml.get("best_edge_side"),
     )
