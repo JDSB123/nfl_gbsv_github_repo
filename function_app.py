@@ -1293,7 +1293,11 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         )
 
     # Distributed lock: prevent concurrent manual + timer triggers
-    window_key = f"manual-{mode}:{season}:{now.strftime('%Y-%m-%d-%H')}"
+    # Train runs must use a "daily:" key: run_model_pipeline_with_idempotency only
+    # trains (and writes a fresh features.json) for daily windows; previously
+    # mode=train was silently executed as predict-only.
+    window_prefix = "daily:manual" if mode == "train" else f"manual-{mode}"
+    window_key = f"{window_prefix}:{season}:{now.strftime('%Y-%m-%d-%H')}"
     lock_scope = lock_scope_key("model-pipeline-manual", str(season), now.strftime("%Y-%m-%d-%H"))
     lock_blob = lock_blob_name(lock_scope)
 
