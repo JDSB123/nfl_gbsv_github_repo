@@ -213,6 +213,7 @@ def run_scheduled_ingestion(
                 settings.odds_capture_enable_player_props
                 and (force_reason is not None or _in_props_t24_window(schedule.records, now))
             ),
+            props_sink=_rec_yds_props_sink(),
         )
     else:
         captured = capture_next_odds_snapshots(
@@ -258,6 +259,12 @@ def run_scheduled_ingestion(
         skipped_reason=None,
         quota_budget_remaining=quota_remaining,
     )
+
+
+def _rec_yds_props_sink() -> Any:
+    from gbsv_nfl.props.rec_yds_over import record_quotes_sink
+
+    return record_quotes_sink()
 
 
 def _in_props_t24_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
