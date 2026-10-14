@@ -1,6 +1,7 @@
 """Capture one evidence-backed, directly quoted NFL odds snapshot."""
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -28,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 KICKOFF_MATCH_TOLERANCE = timedelta(minutes=10)
 KICKOFF_MATCH_TOLERANCE_RELAXED = timedelta(minutes=30)
+
+# (record, event-odds payload, capture time) -> None; e.g. rec-yds quote recorder.
+PropsSink = Callable[["NflverseScheduleRecord", dict[str, Any], datetime], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +299,7 @@ def capture_next_odds_snapshots_enhanced(
     enable_sharp_batch: bool = True,
     enable_exchange_batch: bool = True,
     enable_player_props: bool = False,
+    props_sink: PropsSink | None = None,
 ) -> OddsSnapshotMultiIngestion:
     """Enhanced capture with market precheck and batched bookmaker requests.
 
@@ -327,6 +332,7 @@ def capture_next_odds_snapshots_enhanced(
                 enable_sharp_batch=enable_sharp_batch,
                 enable_exchange_batch=enable_exchange_batch,
                 enable_player_props=enable_player_props,
+                props_sink=props_sink,
             )
         except ValueError as error:
             skipped.append(
@@ -402,6 +408,7 @@ def capture_event_with_precheck_and_batching(
     enable_sharp_batch: bool = True,
     enable_exchange_batch: bool = True,
     enable_player_props: bool = False,
+    props_sink: PropsSink | None = None,
 ) -> OddsSnapshotIngestion:
     """Enhanced event capture with market precheck and batched bookmaker requests.
 
@@ -524,15 +531,17 @@ def capture_event_with_precheck_and_batching(
         )
         if prop_keys:
             try:
-                props_response = adapter.fetch_event_odds(
-                    provider_event_id, prop_keys, region=region
-                )
+                # Player props are US-book markets; request "us" only to bound quota.
+                props_response = adapter.fetch_event_odds(provider_event_id, prop_keys, region="us")
                 all_quota_names.update(props_response.quota)
-                if isinstance(props_response.data, dict) and props_response.raw_payload_ref:
-                    # Props normalize differently - store as dropped for now
-                    # TODO: create proper player prop storage schema
-                    pass
-            except httpx.HTTPStatusError:
+                if props_sink is not None and isinstance(props_response.data, dict):
+                    try:
+                        props_sink(record, props_response.data, now)
+                    except Exception:  # props side-channel must never break odds capture
+                        logging.getLogger(__name__).warning("props sink failed", exc_info=True)
+                # Raw payload is persisted by the adapter (raw/provider=the_odds_api) and
+                # synced to blob after capture; props are history for research, not inputs.
+            except (httpx.HTTPStatusError, ValueError):
                 pass
 
     if not all_observations:

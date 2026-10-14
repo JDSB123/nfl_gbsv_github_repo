@@ -230,6 +230,22 @@ def run_prediction_board(
         "capture": capture,
         "coverage_matrix": matrix_dict(matrix),
     }
+    try:
+        from gbsv_nfl.props.rec_yds_over import publish_and_grade
+
+        payload["player_props"] = {
+            "rec_yds_over": publish_and_grade(
+                season,
+                [game.game_id for game, _ in prediction_rows],
+                settings.gbsv_nfl_data_dir,
+                now=now,
+            )
+        }
+    except Exception as error:  # prop layer must never break the board
+        import logging
+
+        logging.getLogger(__name__).warning("rec_yds_over props failed: %s", error)
+        payload["player_props"] = {"rec_yds_over": {"error": type(error).__name__}}
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest
     (out_dir / "board.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
