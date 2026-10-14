@@ -18,6 +18,7 @@ OPERATIONAL DESIGN:
 import json
 import logging
 import shutil
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -254,6 +255,7 @@ def run_model_pipeline(
     if train_models:
         # TRAINING MODE: Build dataset, train all models, save artifact
         logger.info("Training mode: building dataset and training %d targets", len(target_columns))
+        stage_started = time.monotonic()
         
         df = build_dataset(
             settings.gbsv_nfl_data_dir,
@@ -270,9 +272,21 @@ def run_model_pipeline(
         source_gaps = list(df.attrs.get("source_gaps", []))
         training_data_hash = compute_training_data_hash(df)
         
+        logger.info(
+            "Training dataset ready: rows=%d elapsed_s=%.1f",
+            len(df),
+            time.monotonic() - stage_started,
+        )
         for target_column in target_columns:
             fold_skips: list[FoldSkip] = []
+            target_started = time.monotonic()
             target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
+            logger.info(
+                "Trained target %s: rows=%d elapsed_s=%.1f",
+                target_column,
+                len(target_preds),
+                time.monotonic() - target_started,
+            )
             
             if target_column in REGRESSION_TARGETS:
                 model_quality, quality_blockers = strict_regression_promotion(target_preds)
