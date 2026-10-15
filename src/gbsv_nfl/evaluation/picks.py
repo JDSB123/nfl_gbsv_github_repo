@@ -39,7 +39,7 @@ from gbsv_nfl.models.feature_policy import (
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 MIN_TRACKING_EDGE = 0.03
@@ -151,9 +151,18 @@ def build_today_pick_card(
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
 
     quote_window_start = now - timedelta(hours=max_quote_age_hours)
-    store = ObservationStore(data_dir)
+    observations_source = str(data_dir / "silver" / "odds_observations.sqlite3")
     if observations is None:
-        observations = store.between_utc(quote_window_start, now)
+        # Configured backend (Azure SQL in production) so hosted reads need not
+        # download the ~550 MB local SQLite; restricted to candidate games.
+        candidate_ids = [record.game.game_id for record in candidate_records]
+        store = create_observation_store(data_dir, read_only=True)
+        observations_source = str(getattr(store, "path", type(store).__name__))
+        observations = (
+            store.between_utc(quote_window_start, now, game_ids=candidate_ids)
+            if candidate_ids
+            else ()
+        )
 
     game_rows, tracking_leans, official_bets, blocked_rows = _evaluate_candidates(
         candidate_records,
@@ -186,8 +195,9 @@ def build_today_pick_card(
             if isinstance(row.get("model_feature_family"), str)
         }
     )
-    
+
     from gbsv_nfl.tracking.ledger import BetRecordStore, compute_clv_summary
+
     clv_summary_dict: dict[str, Any] = {}
     try:
         ledger_store = BetRecordStore(data_dir)
@@ -205,7 +215,7 @@ def build_today_pick_card(
         }
     except Exception:
         pass
-    
+
     payload = _json_safe(
         {
             "schema_version": "nfl-pick-card-v2",
@@ -260,7 +270,7 @@ def build_today_pick_card(
                 "pipeline_dir": str(artifact_dir),
                 "features": str(artifact_dir / "features.json"),
                 "predictions": str(artifact_dir / "predictions.json"),
-                "observations": str(store.path),
+                "observations": observations_source,
                 "pipeline_manifest_validated": manifest_validated,
             },
             "policy_notes": (
