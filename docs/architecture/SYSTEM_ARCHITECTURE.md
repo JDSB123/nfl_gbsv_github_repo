@@ -43,7 +43,7 @@ NFL only. Each game is represented by exactly 15 segment-market cells:
 2. Azure DevOps CI/CD
 - Entry pipeline: `azure-pipelines.yml`.
 - Shared CI template: `.pipelines/templates/ci-steps.yml`.
-- CI-only companion pipeline: `.pipelines/ci.yml`.
+- Manual-only infrastructure pipeline (not registered): `.pipelines/nfl-gbsv-deploy.yml`.
 - Non-production deployment stage uses `scripts/ado/deploy_nonprod.sh` to run:
   - `azd provision --preview --no-prompt`
   - `azd provision --no-prompt`

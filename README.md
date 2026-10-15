@@ -11,6 +11,30 @@ Exactly:
 - 5 markets in each segment: Spread, Total, Money line, Away Team Total, Home Team Total
 - 15 segment-market cells per game
 
+## Current architecture
+
+- **Score model (stats-only):** `gbsv_nfl.models.stats_ensemble` combines 538-style Elo,
+  ridge Massey and Poisson attack/defense components (plus the QB adjustment in
+  `stats_qb_adjust` and the joint/Platt coefficients in `stats_joint`/`stats_joint_coefs`).
+  Market lines and odds are never model inputs; the market is attached afterwards only
+  for comparison (edge, cover/over probabilities).
+- **Market-signals layer:** `gbsv_nfl.features.market_signals` derives line movement,
+  reverse line movement, steam, sharp-vs-square gaps, key-number crossings and juice shifts
+  from stored odds snapshots (point-in-time safe, no extra provider calls). Gated by
+  `market_signals_enabled` via `gbsv_nfl.features.registry`.
+- **Segments:** FG, 1H and 1Q. `pipeline/board_preview.py` builds the FG preview row and
+  `pipeline/board_preview_segments.py` scales the ensemble's FG points to segment means and
+  prices spread/total/moneyline/team totals per segment by seeded Monte Carlo.
+- **Fire ratings:** every preview market carries a `fire_rating` derived from model edge
+  (`board_preview.fire_rating`, `board_preview_segments.segment_fire_rating`).
+- **Player-prop layers (live):** `gbsv_nfl.props.rec_yds_over`,
+  `gbsv_nfl.props.solo_tackles_under` and `gbsv_nfl.props.tackles_assists_under`, each a
+  separate layer from the score model, using the bundled data files in `src/gbsv_nfl/props/`
+  (including the ESPN solo-tackles seed `espn_solo_tackles_2021_2025.csv.gz`).
+- **Serving:** `function_app.py` (Azure Functions). The board is published to blob
+  `predictions/latest.json` and served by the anonymous `GET /api/nfl` route; timers and
+  `POST /api/pipeline/trigger` refresh it.
+
 ## Local setup
 
 1. Use Python 3.14.
@@ -45,10 +69,11 @@ timezones, source URLs, and retrieval timestamps. See the
 - `uv run python scripts/secret_scan.py`
 
 The root Azure DevOps pipeline in [azure-pipelines.yml](azure-pipelines.yml) now
-provides both CI and non-production CD stages. CI reuses
-[.pipelines/templates/ci-steps.yml](.pipelines/templates/ci-steps.yml), while
-[.pipelines/ci.yml](.pipelines/ci.yml) remains available for CI-only branch-policy
-validation.
+(ADO pipeline `nfl-gbsv-ci`, also the `main` PR build policy) provides both CI and
+non-production CD stages. CI reuses
+[.pipelines/templates/ci-steps.yml](.pipelines/templates/ci-steps.yml).
+[.pipelines/nfl-gbsv-deploy.yml](.pipelines/nfl-gbsv-deploy.yml) is a manual-only
+infrastructure pipeline and is not registered.
 
 The pipeline runs locked quality gates, compiles Bicep, validates and archives the
 Functions package, and publishes test/coverage/infra artifacts. On `main`, the
@@ -74,8 +99,7 @@ any rollback action.
   repository-local development storage and is started before the Functions host. The
   post-debug task stops only processes whose ancestry is scoped to this repository.
 - **Azure DevOps:** use pull requests into protected `main`. `azure-pipelines.yml`
-  is the authoritative CI/CD entrypoint; `.pipelines/ci.yml` is a CI-only
-  companion for strict validation workflows.
+  is the authoritative CI/CD entrypoint.
 - **Azure:** use only the reviewed `azd`/Bicep commands below, with the selected
   `nfl-gbsv-v126-dev` environment targeting `nfl_gbsv_v1.26_az_rg`. Do not use the
   Azure Functions extension's direct Publish command for infrastructure changes.

@@ -35,3 +35,8 @@ outputs/
 *.log
 .ipynb_checkpoints/
 coverage.xml
+
+# Local runtime caches and test output
+.idempotency-cache/
+test-results/
+junit.xml

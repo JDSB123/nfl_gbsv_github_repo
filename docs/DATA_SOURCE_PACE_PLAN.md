@@ -111,7 +111,7 @@ Sources (already implemented):
    - Automatic tier selection based on health
    - Provider metadata (cost, coverage, SLA)
 
-3. **Failover Manager** (`src/gbsv_nfl/pace/failover.py`)
+3. **Failover Manager** (planned; not implemented — the unused prototype was removed in the 2026-10-15 cleanup)
    - Walk PACE chain on provider errors
    - Retry logic with exponential backoff
    - Circuit breaker per provider

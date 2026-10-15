@@ -108,7 +108,7 @@ mae = np.mean(np.abs(y_pred - y_actual))  # |44.5 - 46.0| = 1.5
 
 ### Investigation
 
-**Test 1: Training Window** (scripts/test_totals_train_window.py)
+**Test 1: Training Window** (one-off script, removed 2026-10-15; results kept below)
 - Tested 2015+, 2018+, 2022+ training windows
 - **Result:** All produce identical +1.27 bias on 2024-2025
 - **Conclusion:** NOT caused by old high-scoring data (2020-2021)
@@ -162,7 +162,7 @@ This forces perfect market anchoring - uninformative features predict zero resid
 - `docs/evaluation/TOTALS_OVERBIAS_ROOT_CAUSE.md`
 - `docs/evaluation/TOTALS_TRAIN_WINDOW_TEST.json`
 - `scripts/apples_to_apples_corrected.py`
-- `scripts/test_totals_train_window.py`
+- `scripts/evaluation/test_totals_train_window.py` (one-off; removed 2026-10-15, see git history)
 
 ---
 
