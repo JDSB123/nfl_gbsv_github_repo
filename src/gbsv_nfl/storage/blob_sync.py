@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -9,7 +10,7 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +80,11 @@ def open_container() -> BlobContainer | None:
     if not blob_persistence_configured():
         return None
     key = (
-        _first_env("GBSV_NFL_BLOB_ACCOUNT", "AzureWebJobsStorage__accountName",
-                   "AZUREWEBJOBSSTORAGE__ACCOUNTNAME"),
+        _first_env(
+            "GBSV_NFL_BLOB_ACCOUNT",
+            "AzureWebJobsStorage__accountName",
+            "AZUREWEBJOBSSTORAGE__ACCOUNTNAME",
+        ),
         _first_env("GBSV_NFL_BLOB_CONTAINER"),
         _first_env("AzureWebJobsStorage__clientId", "AZUREWEBJOBSSTORAGE__CLIENTID"),
     )
@@ -297,9 +301,7 @@ class AzureBlobContainer:
 LIVE_ODDS_STORE_BLOB = "silver/odds_observations.sqlite3"
 
 
-def hydrate_live_observation_store(
-    data_dir: Path, container: BlobContainer | None = None
-) -> bool:
+def hydrate_live_observation_store(data_dir: Path, container: BlobContainer | None = None) -> bool:
     """Download the live odds sqlite from blob into ``data_dir``.
 
     Flex Consumption uses ephemeral local disk (``/tmp``). Odds ingestion uploads
@@ -367,6 +369,8 @@ def _is_synced(path: Path) -> bool:
     except OSError:
         return False
     return _synced_stats.get(str(path)) == (st.st_size, st.st_mtime_ns)
+
+
 _HYDRATE_WORKERS = 16
 _STREAM_MIN_BYTES = 4 * 1024 * 1024
 
@@ -382,29 +386,116 @@ def _list_blob_etags(client: BlobContainer) -> list[tuple[str, str | None, int]]
     if callable(list_fn):
         try:
             return [
-                (str(b.name), str(b.etag) if b.etag else None, int(b.size or 0))
-                for b in list_fn()
+                (str(b.name), str(b.etag) if b.etag else None, int(b.size or 0)) for b in list_fn()
             ]
         except Exception:  # pragma: no cover - fall back to names only
             logger.warning("blob property listing failed; hydrating by name", exc_info=True)
     return [(name, None, 0) for name in client.list_blobs()]
 
 
-def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> int:
+_ETAG_MANIFEST = ".hydrate_etags.json"
+
+
+def _load_etag_manifest(data_dir: Path) -> None:
+    """Seed the in-memory ETag map from the on-disk manifest (survives worker restarts)."""
+    try:
+        raw = json.loads((data_dir / _ETAG_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for name, entry in raw.items():
+        if not isinstance(entry, list) or len(entry) != 2:
+            continue
+        etag, size = entry
+        path = data_dir / name
+        try:
+            if path.stat().st_size != size:
+                continue
+        except OSError:
+            continue
+        _hydrated_etags.setdefault((str(data_dir), name), str(etag))
+
+
+def _save_etag_manifest(data_dir: Path) -> None:
+    out: dict[str, list[Any]] = {}
+    key_dir = str(data_dir)
+    for (root, name), etag in list(_hydrated_etags.items()):
+        if root != key_dir or not etag:
+            continue
+        try:
+            out[name] = [etag, (data_dir / name).stat().st_size]
+        except OSError:
+            continue
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        tmp = data_dir / f"{_ETAG_MANIFEST}.tmp"
+        tmp.write_text(json.dumps(out), encoding="utf-8")
+        tmp.replace(data_dir / _ETAG_MANIFEST)
+    except OSError:
+        logger.warning("could not write hydrate ETag manifest", exc_info=True)
+
+
+# Pick-card / readiness reads: latest pipeline/<date>/ artifacts, the local live odds
+# store, the bet ledger (tracking/), the nflverse commit cache and the board. Raw provider payloads
+# (~9.5k blobs), older pipeline dates, per-game observation caches and props are not read.
+PICKS_SMALL_PREFIXES: tuple[str, ...] = (
+    "cache/nflverse",
+    "predictions/latest.json",
+    "tracking/",
+)
+PICKS_NAMES: frozenset[str] = frozenset({"silver/odds_observations.sqlite3"})
+
+
+def picks_blob_filter(names: list[str]) -> set[str]:
+    """Blob names the pick-card path needs (latest pipeline date that has predictions)."""
+    dates = sorted(
+        {
+            n.split("/")[1]
+            for n in names
+            if n.startswith("pipeline/") and n.endswith("/predictions.json") and n.count("/") == 2
+        }
+    )
+    latest = f"pipeline/{dates[-1]}/" if dates else None
+    return {
+        n
+        for n in names
+        if n in PICKS_NAMES
+        or n.startswith(PICKS_SMALL_PREFIXES)
+        or (latest is not None and n.startswith(latest))
+    }
+
+
+def hydrate_data_dir(
+    data_dir: Path,
+    container: BlobContainer | None = None,
+    *,
+    profile: str = "full",
+) -> int:
     """Mirror request-relevant blobs into ``data_dir``.
 
     Skips backups/historical/coordination blobs, skips blobs whose ETag matches
-    the copy already on local disk, and streams database files to disk instead
-    of holding them in memory. Returns the number of blobs present locally.
+    the copy already on local disk (tracked in memory and in an on-disk manifest so
+    a restarted worker on the same instance does not re-download), and streams
+    database files to disk instead of holding them in memory. ``profile="picks"``
+    limits hydration to what the dashboard pick card reads (``picks_blob_filter``).
+    Returns the number of blobs present locally.
     """
     client = container if container is not None else open_container()
     if client is None:
         return 0
+    _load_etag_manifest(data_dir)
     count = 0
     small: list[tuple[str, str | None]] = []
     downloaded = 0
-    for name, etag, size in _list_blob_etags(client):
+    listing = _list_blob_etags(client)
+    allowed: set[str] | None = None
+    if profile == "picks":
+        allowed = picks_blob_filter([name for name, _, _ in listing])
+    for name, etag, size in listing:
         if not _hydrate_wanted(name):
+            continue
+        if allowed is not None and name not in allowed:
             continue
         path = data_dir / name
         cache_key = (str(data_dir), name)
@@ -442,7 +533,15 @@ def hydrate_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
             if ok:
                 count += 1
                 downloaded += 1
-    logger.info("hydrated %d blobs into %s (%d downloaded)", count, data_dir, downloaded)
+    if downloaded:
+        _save_etag_manifest(data_dir)
+    logger.info(
+        "hydrated %d blobs into %s (%d downloaded, profile=%s)",
+        count,
+        data_dir,
+        downloaded,
+        profile,
+    )
     return count
 
 
@@ -463,7 +562,7 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
     count = 0
     skipped = 0
     for path in sorted(data_dir.rglob("*")):
-        if not path.is_file() or path.name.endswith(".tmp"):
+        if not path.is_file() or path.name.endswith(".tmp") or path.name == _ETAG_MANIFEST:
             continue
         relative = path.relative_to(data_dir).as_posix()
 

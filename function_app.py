@@ -909,15 +909,13 @@ def _hydrate_cloud_data_cached(settings: Settings) -> str | None:
             and now - _last_hydrate_monotonic < _HYDRATE_TTL_SECONDS
         ):
             return None
-        error = _hydrate_cloud_data(settings)
+        error = _hydrate_cloud_data(settings, profile="picks")
         if error is None:
             _last_hydrate_monotonic = now
         return error
 
 
-def _picks_response_uncached(
-    req: func.HttpRequest, *, dashboard_safe: bool
-) -> func.HttpResponse:
+def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)
     try:
@@ -928,7 +926,7 @@ def _picks_response_uncached(
     hydration_error = (
         _hydrate_cloud_data_cached(settings)
         if dashboard_safe
-        else _hydrate_cloud_data(settings)
+        else _hydrate_cloud_data(settings, profile="picks")
     )
     if hydration_error is not None:
         status_code = 200 if dashboard_safe else 503
@@ -1098,9 +1096,9 @@ def _hosted_readiness_thresholds(settings: Settings) -> ReadinessThresholds:
     )
 
 
-def _hydrate_cloud_data(settings: Settings) -> str | None:
+def _hydrate_cloud_data(settings: Settings, *, profile: str = "full") -> str | None:
     try:
-        hydrated = hydrate_data_dir(settings.gbsv_nfl_data_dir)
+        hydrated = hydrate_data_dir(settings.gbsv_nfl_data_dir, profile=profile)
     except Exception as error:
         logger.exception(
             "Cloud data hydration failed: %s: %s",
