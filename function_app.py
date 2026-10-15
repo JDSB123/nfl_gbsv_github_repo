@@ -880,8 +880,10 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
     if not dashboard_safe:
         return _picks_response_uncached(req, dashboard_safe=False)
     key = (req.params.get("season") or "", req.params.get("lookahead_hours") or "")
-    if key == ("", ""):
-        snapshot = _load_picks_snapshot()
+    if key in _PICKS_SNAPSHOT_KEYS:
+        # Serve a precomputed card (fresh, else stale) and never compute live
+        # when one exists; only a missing snapshot falls through to compute.
+        snapshot = _load_picks_snapshot(key, allow_stale=True)
         if snapshot is not None:
             return func.HttpResponse(body=snapshot, status_code=200, mimetype="application/json")
     with _picks_lock:
@@ -1212,36 +1214,59 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
 _PICKS_SNAPSHOT_BLOB = "predictions/picks_snapshot.json"
 _PICKS_SNAPSHOT_MAX_AGE_SECONDS = 45 * 60
 _PICKS_SNAPSHOT_LOCAL_TTL_SECONDS = 60.0
+# Stale snapshots are still served (never a live compute) up to this age: live
+# pick-card computes on many cold Flex instances piled up on Azure SQL and storage
+# (2026-10-14 incident), so dashboard reads must stay O(blob read).
+_PICKS_SNAPSHOT_STALE_MAX_AGE_SECONDS = 24 * 3600
+# (season, lookahead_hours) query keys the dashboard polls; each gets a snapshot.
+_PICKS_SNAPSHOT_KEYS: tuple[tuple[str, str], ...] = (("", ""), ("", "168"), ("", "240"))
 _snapshot_lock = threading.Lock()
-_snapshot_cache: tuple[float, bytes | None] | None = None
+_snapshot_cache: dict[tuple[str, str], tuple[float, bytes | None, bool]] = {}
 
 
-def _load_picks_snapshot() -> bytes | None:
-    """Precomputed dashboard pick card (written by picks_snapshot_timer), if fresh."""
-    global _snapshot_cache
+def _picks_snapshot_blob(key: tuple[str, str]) -> str:
+    if key == ("", ""):
+        return _PICKS_SNAPSHOT_BLOB
+    return f"predictions/picks_snapshot_lh{key[1]}.json"
+
+
+def _load_picks_snapshot(
+    key: tuple[str, str] = ("", ""), *, allow_stale: bool = False
+) -> bytes | None:
+    """Precomputed dashboard pick card (written by picks_snapshot_timer).
+
+    Fresh = within ``_PICKS_SNAPSHOT_MAX_AGE_SECONDS``. With ``allow_stale`` an older
+    snapshot (up to ``_PICKS_SNAPSHOT_STALE_MAX_AGE_SECONDS``) is returned too.
+    """
     with _snapshot_lock:
-        cached = _snapshot_cache
-        if cached is not None and time.monotonic() - cached[0] < _PICKS_SNAPSHOT_LOCAL_TTL_SECONDS:
-            return cached[1]
-        body: bytes | None = None
-        try:
-            container = open_container()
-            raw = container.download_blob(_PICKS_SNAPSHOT_BLOB) if container else None
-            if raw:
-                doc = json.loads(raw)
-                generated = datetime.fromisoformat(str(doc["snapshot_generated_at_utc"]))
-                age = (datetime.now(UTC) - generated).total_seconds()
-                if 0 <= age <= _PICKS_SNAPSHOT_MAX_AGE_SECONDS:
-                    body = raw
-        except Exception:
-            logger.warning("picks snapshot unavailable; computing live", exc_info=True)
-        _snapshot_cache = (time.monotonic(), body)
+        cached = _snapshot_cache.get(key)
+        if cached is None or time.monotonic() - cached[0] >= _PICKS_SNAPSHOT_LOCAL_TTL_SECONDS:
+            body: bytes | None = None
+            fresh = False
+            try:
+                container = open_container()
+                raw = container.download_blob(_picks_snapshot_blob(key)) if container else None
+                if raw:
+                    doc = json.loads(raw)
+                    generated = datetime.fromisoformat(str(doc["snapshot_generated_at_utc"]))
+                    age = (datetime.now(UTC) - generated).total_seconds()
+                    if 0 <= age <= _PICKS_SNAPSHOT_STALE_MAX_AGE_SECONDS:
+                        body = raw
+                        fresh = age <= _PICKS_SNAPSHOT_MAX_AGE_SECONDS
+            except Exception:
+                logger.warning("picks snapshot unavailable", exc_info=True)
+            cached = (time.monotonic(), body, fresh)
+            _snapshot_cache[key] = cached
+        _, body, fresh = cached
+        if body is None or (not fresh and not allow_stale):
+            return None
         return body
 
 
-def build_picks_snapshot() -> bytes | None:
-    """Compute the default dashboard pick card and publish it to blob."""
-    request = func.HttpRequest(method="GET", url="/api/nfl/fetch", body=b"", params={})
+def build_picks_snapshot(key: tuple[str, str] = ("", "")) -> bytes | None:
+    """Compute one dashboard pick card and publish it to blob."""
+    params = {"lookahead_hours": key[1]} if key[1] else {}
+    request = func.HttpRequest(method="GET", url="/api/nfl/fetch", body=b"", params=params)
     response = _picks_response_uncached(request, dashboard_safe=True)
     if response.status_code != 200:
         return None
@@ -1250,7 +1275,7 @@ def build_picks_snapshot() -> bytes | None:
     body = json.dumps(doc).encode("utf-8")
     container = open_container()
     if container is not None:
-        container.upload_blob(_PICKS_SNAPSHOT_BLOB, body)
+        container.upload_blob(_picks_snapshot_blob(key), body)
     return body
 
 
@@ -1261,16 +1286,18 @@ def picks_snapshot_timer(timer: func.TimerRequest) -> None:
     """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute."""
     del timer
     started = time.monotonic()
-    try:
-        body = build_picks_snapshot()
-        logger.info(
-            "picks snapshot published=%s bytes=%d elapsed_s=%.1f",
-            body is not None,
-            len(body or b""),
-            time.monotonic() - started,
-        )
-    except Exception:
-        logger.exception("picks snapshot failed")
+    for key in _PICKS_SNAPSHOT_KEYS:
+        try:
+            body = build_picks_snapshot(key)
+            logger.info(
+                "picks snapshot key=%s published=%s bytes=%d elapsed_s=%.1f",
+                key[1] or "default",
+                body is not None,
+                len(body or b""),
+                time.monotonic() - started,
+            )
+        except Exception:
+            logger.exception("picks snapshot failed key=%s", key[1] or "default")
 
 
 # ============================================================================
