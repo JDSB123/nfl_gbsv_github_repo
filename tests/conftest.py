@@ -51,4 +51,8 @@ def _reset_function_app_snapshot_caches() -> None:
     fa = sys.modules.get("function_app")
     if fa is not None:
         setattr(fa, "_board_cache", None)  # noqa: B010
-        setattr(fa, "_snapshot_cache", (float("inf"), None))  # noqa: B010
+        setattr(  # noqa: B010
+            fa,
+            "_snapshot_cache",
+            {key: (float("inf"), None, False) for key in fa._PICKS_SNAPSHOT_KEYS},
+        )
