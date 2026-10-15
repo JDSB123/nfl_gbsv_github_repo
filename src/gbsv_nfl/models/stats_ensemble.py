@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from gbsv_nfl.models import stats_joint, stats_joint_coefs
+from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
 
@@ -373,6 +373,13 @@ def _joint_context(
         "names": names,
         "overrides": overrides,
         "qb_epa": stats_joint.qb_epa_by_name(list(qb_eff or []), wi, now),
+        "qbv_margin": stats_qb_adjust.qb_value_fn(
+            list(qb_eff or []), wi, now, stats_qb_adjust.MARGIN_HALFLIFE
+        ),
+        "qbv_total": stats_qb_adjust.qb_value_fn(
+            list(qb_eff or []), wi, now, stats_qb_adjust.TOTAL_HALFLIFE
+        ),
+        "backup": stats_qb_adjust.backup_fn(hist),
         "qbr": stats_joint.qbr_trailing(joint.qbr, wi, now),
         "ttt": stats_joint.ngs_ttt(joint.ngs, wi, now),
         "depth": stats_joint.depth_changes(joint.depth, first_gameday),
@@ -567,6 +574,14 @@ def predict(
                 feats.update(jctx["units"](h, a))
                 spread, enet = stats_joint.joint_margin(feats, v4)
                 mu_t = stats_joint.v3_total(feats)
+                base_spread, base_total = spread, mu_t
+                spread, mu_t, qb_adj = stats_qb_adjust.adjust(
+                    spread,
+                    mu_t,
+                    qb_margin=(jctx["qbv_margin"](qb_names[0]), jctx["qbv_margin"](qb_names[1])),
+                    qb_total=(jctx["qbv_total"](qb_names[0]), jctx["qbv_total"](qb_names[1])),
+                    backup=(jctx["backup"](h, qb_names[0]), jctx["backup"](a, qb_names[1])),
+                )
                 scale = mu_t / max(mu_h + mu_a, 1e-6)
                 mu_h, mu_a = mu_h * scale, mu_a * scale
                 total_sd = JOINT_TOTAL_SD
@@ -574,8 +589,15 @@ def predict(
                     "model_id": stats_joint_coefs.JOINT_MODEL_ID,
                     "elastic_net_margin": round(enet, 3),
                     "v4_margin": round(v4, 3),
-                    "stacked_margin": round(spread, 3),
-                    "v3_total": round(mu_t, 2),
+                    "stacked_margin": round(base_spread, 3),
+                    "v3_total": round(base_total, 2),
+                    "pre_qb_adjust_margin": round(base_spread, 3),
+                    "qb_adjust": {
+                        "model_id": stats_qb_adjust.QB_ADJUST_ID,
+                        "margin": round(spread, 3),
+                        "total": round(mu_t, 2),
+                        **{k: round(v, 4) for k, v in qb_adj.items()},
+                    },
                     "qb_names": list(qb_names),
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
                     "missing_sources": list(jctx["missing"]),
