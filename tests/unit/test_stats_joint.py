@@ -136,7 +136,8 @@ def test_predict_joint_and_fallback() -> None:
     assert [x["game_id"] for x in p] == ["t1", "t2"]  # per-week fits keep input order
     j = p[0]["components"]["joint"]
     assert j is not None and p[0]["model_id"] == "stats_ensemble_v5_joint"
-    assert p[0]["ensemble"]["home_margin"] == pytest.approx(j["stacked_margin"], abs=0.01)
+    assert p[0]["ensemble"]["home_margin"] == pytest.approx(j["qb_adjust"]["margin"], abs=0.01)
+    assert j["pre_qb_adjust_margin"] == pytest.approx(j["stacked_margin"], abs=0.001)
     assert j["stacked_margin"] > 0 and j["v3_total"] > 0
     assert set(stats_joint.UNIT_FEATURES) <= {k.rsplit("_", 1)[0] for k in j["features"]}
     assert p[1]["components"]["joint"]["qb_names"] == ["CCC Qb", "DDD Qb"]  # last starter

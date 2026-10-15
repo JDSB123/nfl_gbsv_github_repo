@@ -1,0 +1,105 @@
+"""QB value + backup-QB adjustment on top of the joint stats model (no market inputs).
+
+Research: /workspace/qbinj (feats.py, evalq.py, fitprod.py). Pre-game starter QB value =
+recency-weighted (halflife ``H`` of that QB's own games) EPA per dropback, shrunk toward a
+replacement level ``R`` with ``K`` pseudo-dropbacks. Backup flag: the starter is not the team's
+most frequent starter over its last 8 completed games and has fewer than 8 known starts.
+
+Tuned on expanding walk-forward folds 2018-2022 (54 configs); kept by forward selection with a
+CV MAE gain >= 0.01 pts. Final linear stack fit 2015-2022; tested once on 2023-2025:
+margin MAE 10.125 -> 10.088, totals MAE 10.385 -> 10.330 (closing line 9.786 / 10.120).
+Betting gate failed (ATS 49.2%, O/U 50.7%, CLV < 0), so staking is unchanged; accuracy only.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+from gbsv_nfl.models.stats_joint import _t, qb_epa_key
+
+QB_ADJUST_ID = "qb_value_v1"
+REPLACEMENT_EPA = -0.05
+SHRINK_DROPBACKS = 50.0
+MARGIN_HALFLIFE, TOTAL_HALFLIFE = 16.0, 4.0
+BACKUP_WINDOW, BACKUP_MAX_STARTS = 8, 8
+MARGIN_STACK = {"intercept": 0.644964, "margin": 0.954268, "qb_diff": 6.230461}
+TOTAL_STACK = {
+    "intercept": 26.882434,
+    "total": 0.406899,
+    "qb_sum": 9.836012,
+    "backup_sum": -2.159153,
+}
+
+
+def qb_value_fn(
+    qb_eff: Iterable[Any], wi: Mapping[tuple[int, int], int], now: int, halflife: float
+) -> Any:
+    """name -> shrunk recency-weighted EPA/dropback using QB-games strictly before ``now``."""
+    decay = 0.5 ** (1.0 / halflife)
+    games: dict[str, list[tuple[int, float, float]]] = {}
+    for q in qb_eff:
+        idx = wi.get((q.season, q.week))
+        if idx is None or idx >= now or not q.dropbacks:
+            continue
+        games.setdefault(qb_epa_key(q.passer), []).append(
+            (idx, float(q.qb_epa_sum), float(q.dropbacks))
+        )
+    state: dict[str, tuple[float, float]] = {}
+    for key, rows in games.items():
+        se = sn = 0.0
+        for _, e, n in sorted(rows):
+            se, sn = se * decay + e, sn * decay + n
+        state[key] = (se, sn)
+
+    def value(name: str | None) -> float:
+        se, sn = state.get(qb_epa_key(name), (0.0, 0.0))
+        return (se + SHRINK_DROPBACKS * REPLACEMENT_EPA) / (sn + SHRINK_DROPBACKS)
+
+    return value
+
+
+def backup_fn(history: Sequence[Any]) -> Any:
+    """(team, starter) -> 1.0 if a non-primary starter with < 8 known starts."""
+    recent: dict[str, list[str]] = {}
+    starts: Counter[str] = Counter()
+    for g in history:
+        if not g.completed:
+            continue
+        for team, qb in ((_t(g.home), g.home_qb), (_t(g.away), g.away_qb)):
+            if qb:
+                key = qb_epa_key(qb)
+                recent.setdefault(team, []).append(key)
+                starts[key] += 1
+
+    def flag(team: str, qb: str | None) -> float:
+        rec = recent.get(_t(team), [])[-BACKUP_WINDOW:]
+        if not qb or not rec:
+            return 0.0
+        key = qb_epa_key(qb)
+        primary = Counter(rec).most_common(1)[0][0]
+        return float(key != primary and starts[key] < BACKUP_MAX_STARTS)
+
+    return flag
+
+
+def adjust(
+    margin: float,
+    total: float,
+    *,
+    qb_margin: tuple[float, float],
+    qb_total: tuple[float, float],
+    backup: tuple[float, float],
+) -> tuple[float, float, dict[str, float]]:
+    qb_diff = qb_margin[0] - qb_margin[1]
+    qb_sum = qb_total[0] + qb_total[1]
+    backup_sum = backup[0] + backup[1]
+    m = MARGIN_STACK
+    t = TOTAL_STACK
+    new_margin = m["intercept"] + m["margin"] * margin + m["qb_diff"] * qb_diff
+    new_total = (
+        t["intercept"] + t["total"] * total + t["qb_sum"] * qb_sum + t["backup_sum"] * backup_sum
+    )
+    feats = {"qb_value_diff": qb_diff, "qb_value_sum": qb_sum, "backup_sum": backup_sum}
+    return new_margin, new_total, feats
