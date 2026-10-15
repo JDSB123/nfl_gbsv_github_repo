@@ -366,6 +366,18 @@ def run_model_pipeline_with_idempotency(
 
 
 
+def _hydrate_live_odds_if_needed(settings: Settings) -> bool:
+    """Pull the ~550 MB SQLite odds store only when a SQLite backend reads it.
+
+    With STORE_BACKEND=sql quotes come from Azure SQL; downloading the file every
+    15 minutes starved the Flex instance (storage client failures, host unhealthy).
+    """
+    if settings.store_backend.lower() == "sql":
+        logger.info("Skipping SQLite odds hydrate: store_backend=sql")
+        return False
+    return hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+
+
 def _refresh_prediction_board_lean(
     settings: Settings,
     season: int,
@@ -378,7 +390,7 @@ def _refresh_prediction_board_lean(
     board freshness. Kickoff timers call this so the board updates before games even
     when the heavier predict path stalls.
     """
-    hydrated = hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+    hydrated = _hydrate_live_odds_if_needed(settings)
     board_result = run_prediction_board(
         settings,
         season,
@@ -438,7 +450,7 @@ def check_and_run_model_pipeline_windows(
 
     # Cold /tmp: pull live odds before schedule-driven window checks / board rebuilds.
     try:
-        hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+        _hydrate_live_odds_if_needed(settings)
     except Exception as error:
         logger.warning("Failed to hydrate live odds before window check: %s", error)
 

@@ -29,6 +29,24 @@ class GameObservationCache:
         self._container = container
         self.hits = 0
         self.writes = 0
+        self._known: set[str] | None = None
+
+    def _cached_names(self) -> set[str] | None:
+        """List the cache prefix once so misses cost no per-game GET (404)."""
+        if self._known is None and self._container is not None:
+            try:
+                client = getattr(self._container, "container_client", None)
+                if client is not None and hasattr(client, "list_blobs"):
+                    names = (b.name for b in client.list_blobs(name_starts_with=CACHE_PREFIX))
+                else:
+                    names = (n for n in self._container.list_blobs() if n.startswith(CACHE_PREFIX))
+                self._known = {n for n in names if n}
+            except Exception:
+                logger.warning(
+                    "observation cache listing failed; falling back to GETs", exc_info=True
+                )
+                return None
+        return self._known
 
     @classmethod
     def from_environment(cls) -> GameObservationCache:
@@ -40,6 +58,9 @@ class GameObservationCache:
 
     def get(self, game_id: str) -> list[OddsObservation] | None:
         if self._container is None:
+            return None
+        known = self._cached_names()
+        if known is not None and _blob_name(game_id) not in known:
             return None
         try:
             payload = self._container.download_blob(_blob_name(game_id))
@@ -63,5 +84,7 @@ class GameObservationCache:
                 _blob_name(game_id), gzip.compress(body.encode("utf-8"), compresslevel=6)
             )
             self.writes += 1
+            if self._known is not None:
+                self._known.add(_blob_name(game_id))
         except Exception:
             logger.warning("observation cache write failed for %s", game_id, exc_info=True)
