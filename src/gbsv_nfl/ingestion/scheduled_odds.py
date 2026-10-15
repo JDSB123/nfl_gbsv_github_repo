@@ -267,8 +267,9 @@ def _rec_yds_props_sink() -> Any:
 
     from gbsv_nfl.props.rec_yds_over import record_quotes_sink
     from gbsv_nfl.props.solo_tackles_under import record_quotes_sink as tackles_sink
+    from gbsv_nfl.props.tackles_assists_under import record_quotes_sink as ta_sink
 
-    sinks = (record_quotes_sink(), tackles_sink())
+    sinks = (record_quotes_sink(), tackles_sink(), ta_sink())
 
     def sink(record: Any, payload: Any, now: Any) -> None:
         for each in sinks:

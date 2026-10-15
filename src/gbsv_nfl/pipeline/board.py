@@ -276,6 +276,17 @@ def run_prediction_board(
 
         logging.getLogger(__name__).warning("solo_tackles_under props failed: %s", error)
         player_props["solo_tackles_under"] = {"error": type(error).__name__}
+    try:
+        from gbsv_nfl.props.tackles_assists_under import publish_and_grade as publish_ta
+
+        player_props["tackles_assists_under"] = publish_ta(
+            season, game_ids, settings.gbsv_nfl_data_dir, now=now
+        )
+    except Exception as error:  # prop layer must never break the board
+        import logging
+
+        logging.getLogger(__name__).warning("tackles_assists_under props failed: %s", error)
+        player_props["tackles_assists_under"] = {"error": type(error).__name__}
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest
     (out_dir / "board.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")

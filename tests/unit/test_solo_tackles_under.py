@@ -109,7 +109,9 @@ def test_parse_box_score_maps_espn_team() -> None:
         ]
     }
     rows = s.parse_box_score(box, 2026, 3)
-    assert rows == [{"season": 2026, "week": 3, "team": "WAS", "name": "A B", "solo": 3.0}]
+    assert rows == [
+        {"season": 2026, "week": 3, "team": "WAS", "name": "A B", "solo": 3.0, "total": 5.0}
+    ]
 
 
 def test_ratio_quantiles_and_seed_load() -> None:
@@ -118,3 +120,8 @@ def test_ratio_quantiles_and_seed_load() -> None:
     assert s.prob_over(5.0, 0.5) > s.prob_over(5.0, 8.5)
     seed = s._seed_rows()
     assert seed and {r["season"] for r in seed} >= {2021, 2025}
+
+
+def test_espn_weeks_include_playoffs() -> None:
+    post = [w for w in s.ESPN_WEEKS if w[0] == 3]
+    assert post == [(3, 1, 19), (3, 2, 20), (3, 3, 21), (3, 5, 22)]

@@ -50,6 +50,14 @@ PREFIX = "props/solo_tackles_under"
 ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary"
 ESPN_TEAM_FIX = {"WSH": "WAS"}
+# (ESPN seasontype, ESPN week, nflverse/canonical week); ESPN postseason week 4 is the Pro Bowl.
+ESPN_WEEKS: tuple[tuple[int, int, int], ...] = (
+    *((2, w, w) for w in range(1, 19)),
+    (3, 1, 19),
+    (3, 2, 20),
+    (3, 3, 21),
+    (3, 5, 22),
+)
 RULES = {
     "market": MARKET,
     "side": "Under",
@@ -175,10 +183,21 @@ def parse_box_score(boxscore: dict[str, Any], season: int, week: int) -> list[di
                     solo = float(stats.get("soloTackles"))  # type: ignore[arg-type]
                 except (TypeError, ValueError):
                     continue
+                try:
+                    total: float | None = float(stats.get("totalTackles"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    total = None
                 name = (a.get("athlete") or {}).get("displayName")
                 if name:
                     rows.append(
-                        {"season": season, "week": week, "team": abbr, "name": name, "solo": solo}
+                        {
+                            "season": season,
+                            "week": week,
+                            "team": abbr,
+                            "name": name,
+                            "solo": solo,
+                            "total": total,
+                        }
                     )
     return rows
 
@@ -186,17 +205,18 @@ def parse_box_score(boxscore: dict[str, Any], season: int, week: int) -> list[di
 def refresh_season_box_scores(
     store: _Store, season: int, client: httpx.Client | None = None, max_fetch: int = 150
 ) -> dict[str, Any]:
-    """Incrementally cache final regular-season ESPN box scores for ``season`` in the store."""
+    """Incrementally cache final ESPN box scores (regular season + playoffs) for ``season``."""
     name = f"{PREFIX}/espn/box_{season}.json"
     doc = store.get(name) or {"season": season, "games": {}}
     own = client is None
     http = client or httpx.Client(timeout=20, follow_redirects=True)
     fetched = 0
     try:
-        for week in range(1, 19):
+        for seasontype, espn_week, week in ESPN_WEEKS:
             try:
                 sb = http.get(
-                    ESPN_SCOREBOARD, params={"seasontype": 2, "week": week, "dates": season}
+                    ESPN_SCOREBOARD,
+                    params={"seasontype": seasontype, "week": espn_week, "dates": season},
                 ).json()
             except (httpx.HTTPError, ValueError):
                 logger.warning("ESPN scoreboard fetch failed season=%s week=%s", season, week)
