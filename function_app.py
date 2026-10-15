@@ -879,7 +879,7 @@ _last_hydrate_monotonic: float | None = None
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     if not dashboard_safe:
         return _picks_response_uncached(req, dashboard_safe=False)
-    key = (req.params.get("season") or "", req.params.get("lookahead_hours") or "")
+    key = _picks_snapshot_key(req)
     if key in _PICKS_SNAPSHOT_KEYS:
         # Serve a precomputed card (fresh, else stale) and never compute live
         # when one exists; only a missing snapshot falls through to compute.
@@ -1222,6 +1222,32 @@ _PICKS_SNAPSHOT_STALE_MAX_AGE_SECONDS = 24 * 3600
 _PICKS_SNAPSHOT_KEYS: tuple[tuple[str, str], ...] = (("", ""), ("", "168"), ("", "240"))
 _snapshot_lock = threading.Lock()
 _snapshot_cache: dict[tuple[str, str], tuple[float, bytes | None, bool]] = {}
+
+
+def _picks_snapshot_key(req: func.HttpRequest) -> tuple[str, str]:
+    """Canonical snapshot key: the current season and default lookahead collapse to "".
+
+    The dashboard polls ``?season=<current>&lookahead_hours=<n>``; without this the
+    explicit params missed the snapshot and each call hydrated and computed live.
+    """
+    from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+
+    season = (req.params.get("season") or "").strip()
+    lookahead = (req.params.get("lookahead_hours") or "").strip()
+    try:
+        if season and int(season) == get_current_nfl_season():
+            season = ""
+    except ValueError:
+        pass
+    try:
+        if lookahead and int(lookahead) == DEFAULT_LOOKAHEAD_HOURS:
+            lookahead = ""
+        elif lookahead:
+            lookahead = str(int(lookahead))
+    except ValueError:
+        pass
+    return season, lookahead
 
 
 def _picks_snapshot_blob(key: tuple[str, str]) -> str:
