@@ -86,3 +86,19 @@ def test_record_publish_grade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert led is not None
     graded = next(iter(led["picks"].values()))
     assert graded["status"] == "won" and graded["clv"] > 0
+
+
+def test_grade_pick_matches_canonical_game_by_season_week() -> None:
+    pick: dict[str, Any] = {
+        "player_id": "p1",
+        "game_id": "nfl-canonical-uuid",
+        "season": 2026,
+        "week": 6,
+        "player": "Joe Receiver",
+        "line": 40.5,
+        "price": -110,
+        "status": "pending",
+    }
+    hist = {"p1": [{"season": 2026, "week": 6, "game_id": "2026_06_SEA_DEN", "yds": 55.0}]}
+    r.grade_pick(pick, hist, None)
+    assert pick["status"] == "won" and pick["actual"] == 55.0

@@ -320,7 +320,12 @@ def compute_picks(
 def grade_pick(
     pick: dict[str, Any], hist: dict[str, list[dict[str, Any]]], quotes: dict[str, Any] | None
 ) -> None:
-    rows = [r for r in hist.get(pick["player_id"], []) if r["game_id"] == pick["game_id"]]
+    rows = [
+        r
+        for r in hist.get(pick["player_id"], [])
+        if r["game_id"] == pick["game_id"]
+        or (r["season"] == pick["season"] and r["week"] == pick["week"])
+    ]
     if not rows:
         return  # not final / did not play yet; voided after 4 days by caller
     actual = rows[0]["yds"]

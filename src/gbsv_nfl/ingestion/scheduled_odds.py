@@ -262,9 +262,22 @@ def run_scheduled_ingestion(
 
 
 def _rec_yds_props_sink() -> Any:
-    from gbsv_nfl.props.rec_yds_over import record_quotes_sink
+    """Props side-channel: fan the T-24h/close props payload out to every prop layer."""
+    import logging
 
-    return record_quotes_sink()
+    from gbsv_nfl.props.rec_yds_over import record_quotes_sink
+    from gbsv_nfl.props.solo_tackles_under import record_quotes_sink as tackles_sink
+
+    sinks = (record_quotes_sink(), tackles_sink())
+
+    def sink(record: Any, payload: Any, now: Any) -> None:
+        for each in sinks:
+            try:
+                each(record, payload, now)
+            except Exception:  # one prop layer must not block another
+                logging.getLogger(__name__).warning("props sink failed", exc_info=True)
+
+    return sink
 
 
 def _in_props_t24_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
