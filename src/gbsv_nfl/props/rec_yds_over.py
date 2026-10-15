@@ -90,8 +90,18 @@ def prob_over(projection: float, line: float) -> float:
     return sum(projection * r > line for r in q) / len(q)
 
 
+def to_american(price: float) -> float:
+    """American odds from either format; The Odds API is requested with oddsFormat=decimal."""
+    if abs(price) >= 100:
+        return float(price)
+    if price <= 1:
+        raise ValueError(f"invalid odds price {price}")
+    return round((price - 1) * 100, 1) if price >= 2 else round(-100 / (price - 1), 1)
+
+
 def median_price(prices: Iterable[float]) -> float:
-    m = float(statistics.median(list(prices)))
+    """Median American price; decimal quotes are converted first (never a -100 fallback)."""
+    m = float(statistics.median([to_american(p) for p in prices]))
     return -100.0 if abs(m) < 100 else m
 
 
@@ -263,8 +273,9 @@ def compute_picks(
         proj = ewma(used)
         best: dict[str, Any] | None = None
         for side, points in sides.items():
-            for point, books in points.items():
+            for point, raw_books in points.items():
                 line = float(point)
+                books = {b: to_american(v) for b, v in raw_books.items()}
                 price = median_price(books.values())
                 po = prob_over(proj, line)
                 p = po if side == "Over" else 1 - po
@@ -349,6 +360,40 @@ def summarize(picks: Iterable[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+PRICING_VERSION = 2  # v2: decimal quotes converted to American before median/edge
+
+
+def _reprice_unstarted_games(
+    store: _Store, ledger: dict[str, Any], season: int, now: datetime
+) -> bool:
+    """Re-evaluate picks frozen under pricing v1 for games not yet kicked off.
+
+    The old ledger is copied to an audit blob and superseded picks are kept under
+    ``superseded_v1``; graded/started games are left untouched.
+    """
+    if int(ledger.get("pricing_version", 1)) >= PRICING_VERSION:
+        return False
+    store.put(f"{PREFIX}/audit/ledger_{season}_pricing_v1.json", json.loads(json.dumps(ledger)))
+    unstarted = {
+        p["game_id"]
+        for p in ledger["picks"].values()
+        if datetime.fromisoformat(p["kickoff_utc"]) > now
+    }
+    with_picks = {p["game_id"] for p in ledger["picks"].values()}
+    for gid in [g for g in ledger["games_priced"] if g not in with_picks]:
+        quotes = store.get(f"{PREFIX}/quotes/{gid}.json") or {}
+        kickoff = quotes.get("kickoff_utc")
+        if kickoff and datetime.fromisoformat(kickoff) > now:
+            unstarted.add(gid)
+    superseded = ledger.setdefault("superseded_v1", {})
+    for pick_id in [k for k, p in ledger["picks"].items() if p["game_id"] in unstarted]:
+        superseded[pick_id] = ledger["picks"].pop(pick_id)
+    for gid in unstarted:
+        ledger["games_priced"].pop(gid, None)
+    ledger["pricing_version"] = PRICING_VERSION
+    return True
+
+
 def publish_and_grade(
     season: int, game_ids: Iterable[str], data_dir: Path, now: datetime | None = None
 ) -> dict[str, Any]:
@@ -356,7 +401,13 @@ def publish_and_grade(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     store = _Store(data_dir)
     ledger_name = f"{PREFIX}/ledger_{season}.json"
-    ledger = store.get(ledger_name) or {"season": season, "picks": {}, "games_priced": {}}
+    ledger = store.get(ledger_name) or {
+        "season": season,
+        "picks": {},
+        "games_priced": {},
+        "pricing_version": PRICING_VERSION,
+    }
+    repriced = _reprice_unstarted_games(store, ledger, season, now)
     hist_cache: dict[str, list[dict[str, Any]]] | None = None
 
     def history() -> dict[str, list[dict[str, Any]]]:
@@ -365,7 +416,7 @@ def publish_and_grade(
             hist_cache = load_player_history(season, data_dir / "cache" / "nflverse_stats")
         return hist_cache
 
-    changed = False
+    changed = repriced
     wanted = set(game_ids)
     pending_games = {p["game_id"] for p in ledger["picks"].values() if p["status"] == "pending"}
     for gid in sorted(wanted | pending_games):
