@@ -457,14 +457,10 @@ def picks_blob_filter(names: list[str]) -> set[str]:
         }
     )
     latest = f"pipeline/{dates[-1]}/" if dates else None
-    # With the SQL observation backend the pick card reads quotes from Azure SQL,
-    # so the ~550 MB local SQLite is not needed.
-    sql_backend = os.environ.get("STORE_BACKEND", "sqlite").strip().lower() == "sql"
-    needed_names = frozenset() if sql_backend else PICKS_NAMES
     return {
         n
         for n in names
-        if n in needed_names
+        if n in PICKS_NAMES
         or n.startswith(PICKS_SMALL_PREFIXES)
         or (latest is not None and n.startswith(latest))
     }

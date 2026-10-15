@@ -65,14 +65,3 @@ def test_manifest_seeds_etags_after_restart(tmp_path: Path) -> None:
     blob_sync._hydrated_etags.clear()
     blob_sync._load_etag_manifest(tmp_path)  # size mismatch -> ignored
     assert (str(tmp_path), "a.json") not in blob_sync._hydrated_etags
-
-
-def test_sql_backend_skips_local_sqlite(monkeypatch: object) -> None:
-    import pytest
-
-    mp = pytest.MonkeyPatch()
-    mp.setenv("STORE_BACKEND", "sql")
-    try:
-        assert "silver/odds_observations.sqlite3" not in picks_blob_filter(NAMES)
-    finally:
-        mp.undo()
