@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 from gbsv_nfl.pipeline import timers
@@ -22,7 +23,7 @@ def test_latest_board_age_seconds() -> None:
     assert timers._latest_board_age_seconds(broken, now) is None
 
 
-def _run(age: timedelta) -> tuple[dict, MagicMock]:
+def _run(age: timedelta) -> tuple[dict[str, Any], MagicMock]:
     now = datetime(2026, 10, 16, 12, 0, tzinfo=UTC)
     settings = SimpleNamespace(gbsv_nfl_data_dir="/tmp/x", store_backend="sql")
     lean = MagicMock(return_value={"status": "executed"})
@@ -33,7 +34,9 @@ def _run(age: timedelta) -> tuple[dict, MagicMock]:
         patch.object(timers, "get_daily_pipeline_window", return_value=None),
         patch.object(timers, "_refresh_prediction_board_lean", lean),
     ):
-        out = timers.check_and_run_model_pipeline_windows(settings, now, _container(age, now))
+        out = timers.check_and_run_model_pipeline_windows(
+            cast(Any, settings), now, _container(age, now)
+        )
     return out, lean
 
 

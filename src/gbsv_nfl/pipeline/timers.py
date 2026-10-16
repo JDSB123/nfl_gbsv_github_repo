@@ -396,7 +396,8 @@ def _latest_board_age_seconds(container: Any, now: datetime) -> float | None:
         return None
     if modified.tzinfo is None:
         modified = modified.replace(tzinfo=UTC)
-    return (now - modified).total_seconds()
+    age: float = (now - modified).total_seconds()
+    return age
 
 
 def _refresh_prediction_board_lean(
