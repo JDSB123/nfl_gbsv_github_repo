@@ -365,7 +365,6 @@ def run_model_pipeline_with_idempotency(
         raise
 
 
-
 def _hydrate_live_odds_if_needed(settings: Settings) -> bool:
     """Pull the ~550 MB SQLite odds store only when a SQLite backend reads it.
 
@@ -376,6 +375,28 @@ def _hydrate_live_odds_if_needed(settings: Settings) -> bool:
         logger.info("Skipping SQLite odds hydrate: store_backend=sql")
         return False
     return hydrate_live_observation_store(settings.gbsv_nfl_data_dir)
+
+
+# Rebuild the board off-window once latest.json is older than this (API max is 8h).
+STALE_BOARD_MAX_AGE_SECONDS = 6 * 3600
+LATEST_BOARD_BLOB = "predictions/latest.json"
+
+
+def _latest_board_age_seconds(container: Any, now: datetime) -> float | None:
+    """Age of predictions/latest.json in blob storage, or None when unknown."""
+    if container is None:
+        return None
+    try:
+        props = container.get_blob_client(LATEST_BOARD_BLOB).get_blob_properties()
+        modified = props.last_modified
+    except Exception as error:
+        logger.warning("Could not read latest board age: %s", error)
+        return None
+    if modified is None:
+        return None
+    if modified.tzinfo is None:
+        modified = modified.replace(tzinfo=UTC)
+    return (now - modified).total_seconds()
 
 
 def _refresh_prediction_board_lean(
@@ -476,10 +497,7 @@ def check_and_run_model_pipeline_windows(
             board_result = _refresh_prediction_board_lean(
                 settings,
                 season,
-                reason=(
-                    f"pregame_lead_{PREGAME_BOARD_LEAD_TIME_MINUTES}m:"
-                    f"{len(game_ids)}_games"
-                ),
+                reason=(f"pregame_lead_{PREGAME_BOARD_LEAD_TIME_MINUTES}m:{len(game_ids)}_games"),
             )
             executed_windows.append(
                 {
@@ -499,6 +517,35 @@ def check_and_run_model_pipeline_windows(
                     "error": str(error)[:500],
                 }
             )
+
+    # Off-window freshness: after the last kickoff of a slate no pregame window fires
+    # until the next game day, so latest.json went stale (>8h) and post-game prop
+    # grading (which runs inside the board build) never ran. Rebuild lean when stale.
+    if not pregame_windows:
+        board_age = _latest_board_age_seconds(container, now)
+        if board_age is not None and board_age > STALE_BOARD_MAX_AGE_SECONDS:
+            logger.info(
+                "PIPELINE_WINDOW_DETECTED: type=stale_board, age_seconds=%d, season=%d",
+                int(board_age),
+                season,
+            )
+            window_key = f"stale-board:{season}:{now.strftime('%Y-%m-%d-%H')}"
+            try:
+                board_result = _refresh_prediction_board_lean(
+                    settings, season, reason=f"stale_board_{int(board_age // 60)}m"
+                )
+                executed_windows.append(
+                    {"window_type": "stale_board", "window_key": window_key, "result": board_result}
+                )
+            except Exception as error:
+                logger.exception("BOARD_REFRESH_LEAN failed for stale board: %s", error)
+                executed_windows.append(
+                    {
+                        "window_type": "stale_board",
+                        "window_key": window_key,
+                        "error": str(error)[:500],
+                    }
+                )
 
     # Check daily window
     daily_window = get_daily_pipeline_window(now, season)
