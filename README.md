@@ -33,7 +33,10 @@ Exactly:
   (including the ESPN solo-tackles seed `espn_solo_tackles_2021_2025.csv.gz`).
 - **Serving:** `function_app.py` (Azure Functions). The board is published to blob
   `predictions/latest.json` and served by the anonymous `GET /api/nfl` route; timers and
-  `POST /api/pipeline/trigger` refresh it.
+  `POST /api/pipeline/trigger` refresh it. The trigger queues full runs
+  (`pipeline-requests/v1/` in blob, 202 + `request_id`) for `model_pipeline_timer`,
+  which runs them at the next quiet 15-min tick; poll `GET /api/pipeline/request?id=`.
+  `board_only=true` and `sync=true` still run inline (HTTP-bound, ~60 min drain limit).
 
 ## Local setup
 

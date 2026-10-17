@@ -1,7 +1,7 @@
 """Timer-triggered pipeline orchestration with distributed locks and idempotency."""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from gbsv_nfl.pipeline.kickoff_windows import (
     detect_upcoming_kickoff_windows,
     get_current_nfl_season,
     get_daily_pipeline_window,
+    is_daily_pipeline_window,
 )
 from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline
 from gbsv_nfl.providers.nflverse import NflverseSchedules
@@ -442,6 +443,90 @@ def _refresh_prediction_board_lean(
     }
 
 
+MANUAL_REQUEST_DAILY_GUARD_MINUTES = 120
+
+
+def _run_queued_manual_request(
+    settings: Settings, now: datetime, container: Any
+) -> dict[str, Any] | None:
+    """Claim and execute the oldest queued manual request (one per tick)."""
+    from gbsv_nfl.pipeline.run_requests import claim_next_request, write_status
+
+    # A full run takes ~70 min and the timer is a singleton: starting one shortly
+    # before the daily window would make the scheduled daily run miss its window.
+    if any(
+        is_daily_pipeline_window(now + timedelta(minutes=m))
+        for m in range(0, MANUAL_REQUEST_DAILY_GUARD_MINUTES + 1, 15)
+    ):
+        return None
+    try:
+        request = claim_next_request(container, now)
+    except Exception as error:
+        logger.warning("Manual request queue unavailable: %s", error)
+        return None
+    if request is None:
+        return None
+    request_id = str(request["request_id"])
+    mode = str(request["mode"])
+    season = int(request["season"])
+    prefix = "daily:manual" if mode == "train" else f"manual-{mode}"
+    window_key = f"{prefix}:{season}:{now.strftime('%Y-%m-%d-%H')}"
+    logger.info(
+        "PIPELINE_WINDOW_DETECTED: type=manual_request, id=%s, mode=%s, window=%s",
+        request_id,
+        mode,
+        window_key,
+    )
+    try:
+        result = run_model_pipeline_with_idempotency(
+            settings=settings,
+            season=season,
+            now=now,
+            container=container,
+            window_key=window_key,
+            force=bool(request.get("force", False)),
+        )
+        upload_status: dict[str, Any] = {}
+        if result.get("status") == "executed":
+            upload_status = _upload_pipeline_artifacts_after_execution(
+                settings, result, "manual", window_key
+            )
+        write_status(
+            container,
+            request_id,
+            "completed",
+            window_key=window_key,
+            run_status=result.get("status"),
+            run_id=result.get("run_id") or result.get("reused_run_id"),
+            result=result.get("result"),
+            upload_status=upload_status,
+        )
+        logger.info(
+            "PIPELINE_WINDOW_COMPLETED: type=manual_request, id=%s, status=%s",
+            request_id,
+            result.get("status"),
+        )
+        return {
+            "window_type": "manual_request",
+            "window_key": window_key,
+            "request_id": request_id,
+            "result": result,
+            "upload_status": upload_status,
+        }
+    except Exception as error:
+        logger.exception("PIPELINE_WINDOW_FAILED: type=manual_request, id=%s", request_id)
+        try:
+            write_status(container, request_id, "failed", error=str(error)[:500])
+        except Exception:
+            logger.warning("Could not record manual request failure", exc_info=True)
+        return {
+            "window_type": "manual_request",
+            "window_key": window_key,
+            "request_id": request_id,
+            "error": str(error)[:500],
+        }
+
+
 def check_and_run_model_pipeline_windows(
     settings: Settings,
     now: datetime,
@@ -685,6 +770,14 @@ def check_and_run_model_pipeline_windows(
             season,
             now.isoformat(),
         )
+
+    # Manual run requests (queued by /api/pipeline/trigger) run on this timer so a
+    # ~70 min run is not killed by the HTTP instance drain. Only in quiet ticks:
+    # never alongside a daily/kickoff/pregame/stale-board run on this invocation.
+    if container is not None and not executed_windows and not pregame_windows and not daily_window:
+        manual = _run_queued_manual_request(settings, now, container)
+        if manual is not None:
+            executed_windows.append(manual)
 
     return {
         "checked_at_utc": now.isoformat(),
