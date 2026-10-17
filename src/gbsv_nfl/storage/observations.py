@@ -154,11 +154,14 @@ class ObservationStore:
         *,
         game_ids: Collection[str] | None = None,
         latest_timestamps_per_key: int | None = None,
+        order_by_game: bool = False,
     ) -> Iterator[OddsObservation]:
         """Streaming form of :meth:`between_utc` (one parsed row at a time).
 
         ``latest_timestamps_per_key`` is a hint for remote stores; local SQLite
-        returns every row and the caller reduces.
+        returns every row and the caller reduces. ``order_by_game`` returns each
+        game's rows contiguously (same per-game order) so callers can hold one
+        game in memory at a time.
         """
         del latest_timestamps_per_key
         if start_utc.tzinfo is None or end_utc.tzinfo is None:
@@ -189,10 +192,13 @@ class ObservationStore:
         try:
             self._initialize(connection)
             placeholders = ",".join("?" for _ in dates)
+            order = "provider_timestamp_date, observation_id"
+            if order_by_game:
+                order = f"json_extract(observation_json, '$.game_id'), {order}"
             result = connection.execute(
                 "SELECT observation_json FROM odds_observations "
                 f"WHERE provider_timestamp_date IN ({placeholders}){game_filter} "
-                "ORDER BY provider_timestamp_date, observation_id",
+                f"ORDER BY {order}",
                 tuple(params),
             )
             for row in result:

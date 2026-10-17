@@ -2,7 +2,7 @@ import json
 import logging
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -392,11 +392,25 @@ def build_dataset(
 
     obs_cache = GameObservationCache.from_environment()
 
-    def _week_observations(records: Sequence[Any]) -> dict[str, list[OddsObservation]]:
-        ids = {record.game.game_id for record in records}
+    def _iter_week_records(
+        records: Sequence[Any],
+    ) -> Iterator[tuple[int, Any, Sequence[OddsObservation]]]:
+        """Yield ``(position, record, observations)`` holding one game's quotes at a time.
+
+        Upcoming games accumulate ~60k quote rows each over a week of hourly
+        captures; materialising a whole week (15+ games, ~800k pydantic rows)
+        exceeded the 2 GB Flex instance (exit 137, 2026-10-17). The week is still
+        read with one query, but ordered by game so each game's rows are complete
+        (and in the same per-game order as before) before the next game starts.
+        """
+        by_game: dict[str, list[tuple[int, Any]]] = defaultdict(list)
+        for position, record in enumerate(records):
+            by_game[record.game.game_id].append((position, record))
         if merged_by_game is not None:
-            return {gid: merged_by_game.get(gid, []) for gid in ids}
-        grouped: dict[str, list[OddsObservation]] = {gid: [] for gid in ids}
+            for gid, items in by_game.items():
+                for position, record in items:
+                    yield position, record, merged_by_game.get(gid, [])
+            return
         # Completed games: quotes are immutable after kickoff, so serve them from
         # the per-game blob cache and only read SQL for the rest.
         settled = {
@@ -404,33 +418,52 @@ def build_dataset(
             for record in records
             if record.game.scheduled_start_utc + SETTLED_AFTER <= dataset_as_of
         }
-        pending = set(ids)
+        pending = set(by_game)
         for gid in sorted(settled):
             cached = obs_cache.get(gid)
             if cached is not None:
-                grouped[gid] = cached
                 pending.discard(gid)
+                for position, record in by_game[gid]:
+                    yield position, record, cached
         if not pending:
-            return grouped
-        kickoffs = [
-            record.game.scheduled_start_utc
-            for record in records
-            if record.game.game_id in pending
-        ]
+            return
+        emitted: set[str] = set()
+
+        def _emit(
+            gid: str, game_rows: list[OddsObservation]
+        ) -> Iterator[tuple[int, Any, Sequence[OddsObservation]]]:
+            if gid in emitted or gid not in pending:
+                raise RuntimeError(f"observation stream not grouped by game: {gid}")
+            emitted.add(gid)
+            if gid in settled and game_rows:
+                obs_cache.put(gid, game_rows)
+            for position, record in by_game[gid]:
+                yield position, record, game_rows
+
+        kickoffs = [by_game[gid][0][1].game.scheduled_start_utc for gid in pending]
         start = min(kickoffs) - timedelta(days=OBSERVATION_LOOKBACK_DAYS)
         end = min(max(kickoffs), dataset_as_of)
-        if end < start:
-            return grouped
-        for obs in observation_store.iter_between_utc(start, end, game_ids=pending):
-            grouped[obs.game_id].append(obs)
-        for gid in sorted(pending & settled):
-            if grouped[gid]:
-                obs_cache.put(gid, grouped[gid])
-        return grouped
-    
+        if end >= start:
+            current_gid: str | None = None
+            current: list[OddsObservation] = []
+            for obs in observation_store.iter_between_utc(
+                start, end, game_ids=pending, order_by_game=True
+            ):
+                if obs.game_id != current_gid:
+                    if current_gid is not None:
+                        yield from _emit(current_gid, current)
+                    current_gid, current = obs.game_id, []
+                current.append(obs)
+            if current_gid is not None:
+                yield from _emit(current_gid, current)
+            current = []
+        for gid in sorted(pending - emitted):
+            for position, record in by_game[gid]:
+                yield position, record, []
+
     weather_observations = WeatherStore(data_dir).all()
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     # Only try to fetch 2025 and 2026, or use mock logic if no raw data is present.
     # The prompt allows using schedule data.
     # To strictly avoid live calls, we will just use 2026 if possible,
@@ -492,9 +525,11 @@ def build_dataset(
             for record in ingestion.records:
                 records_by_week[record.game.week].append(record)
             for week_records in records_by_week.values():
-                week_obs = _week_observations(week_records)
-                for record in week_records:
-                    game_observations = tuple(week_obs.get(record.game.game_id, ()))
+                week_rows: list[tuple[int, dict[str, Any]]] = []
+                for position, record, observations_for_game in _iter_week_records(
+                    week_records
+                ):
+                    game_observations = tuple(observations_for_game)
                     # For features, we just use empty observations for now unless they exist
                     # In this phase, we rely on the builder working perfectly with empty lists
                     # for missing observations, generating None for odds/weather.
@@ -744,7 +779,10 @@ def build_dataset(
                                 include_source=column != "market_total",
                             )
                         )
-                    rows.append(row_dict)
+                    week_rows.append((position, row_dict))
+                    del game_observations, observations_for_game
+                # Keep schedule order so the frame (and its training hash) is unchanged.
+                rows.extend(row for _, row in sorted(week_rows, key=lambda item: item[0]))
         except Exception as e:
             _record_gap(season, "nflverse_schedule", e)
 
