@@ -487,8 +487,12 @@ class SqlObservationStore:
         *,
         game_ids: Collection[str] | None = None,
         latest_timestamps_per_key: int | None = None,
+        order_by_game: bool = False,
     ) -> Iterator[OddsObservation]:
         """Streaming form of :meth:`between_utc`.
+
+        ``order_by_game`` returns each game's rows contiguously (same per-game
+        order) so callers can hold one game in memory at a time.
 
         ``latest_timestamps_per_key`` (with ``game_ids``) pushes the board's
         reduction into SQL: only non-live rows at the N latest provider
@@ -555,13 +559,15 @@ class SqlObservationStore:
                 "SELECT o.observation_json FROM r "
                 "JOIN odds_observations o ON o.observation_id = r.observation_id "
                 "WHERE r.rk <= ? "
-                "ORDER BY o.provider_timestamp_date, o.observation_id"
+                "ORDER BY "
+                + ("o.game_id, " if order_by_game else "")
+                + "o.provider_timestamp_date, o.observation_id"
             )
         else:
-            sql = (
-                f"SELECT observation_json FROM odds_observations {where} "
-                "ORDER BY provider_timestamp_date, observation_id"
-            )
+            order = "provider_timestamp_date, observation_id"
+            if order_by_game:
+                order = f"{game_expr}, {order}"
+            sql = f"SELECT observation_json FROM odds_observations {where} ORDER BY {order}"
         try:
             cursor.execute(sql, tuple(params))
         except Exception:
@@ -569,7 +575,9 @@ class SqlObservationStore:
                 raise
             # Never fail a board on the optimized path; fall back to the plain read.
             logger.exception("Reduced SQL observation query failed; using full read")
-            yield from self.iter_between_utc(start_utc, end_utc, game_ids=game_ids)
+            yield from self.iter_between_utc(
+                start_utc, end_utc, game_ids=game_ids, order_by_game=order_by_game
+            )
             return
         for row in cursor:
             obs = OddsObservation.model_validate_json(row[0])

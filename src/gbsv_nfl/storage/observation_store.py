@@ -54,6 +54,7 @@ class ObservationStoreProtocol(Protocol):
         *,
         game_ids: Collection[str] | None = None,
         latest_timestamps_per_key: int | None = None,
+        order_by_game: bool = False,
     ) -> Iterator[OddsObservation]: ...
 
     def all(self) -> tuple[OddsObservation, ...]: ...
@@ -152,10 +153,13 @@ class DualWriteObservationStore:
         *,
         game_ids: Collection[str] | None = None,
         latest_timestamps_per_key: int | None = None,
+        order_by_game: bool = False,
     ) -> Iterator[OddsObservation]:
         # SQLite reads are local; the reduction hint is applied by the caller.
         del latest_timestamps_per_key
-        return self.sqlite_store.iter_between_utc(start_utc, end_utc, game_ids=game_ids)
+        return self.sqlite_store.iter_between_utc(
+            start_utc, end_utc, game_ids=game_ids, order_by_game=order_by_game
+        )
 
     def all(self) -> tuple[OddsObservation, ...]:
         return self.sqlite_store.all()
