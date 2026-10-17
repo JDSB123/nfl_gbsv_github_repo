@@ -21,6 +21,7 @@ import shutil
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.canonical.venues import resolve_venue
@@ -258,6 +259,7 @@ def run_model_pipeline(
     fold_skips_by_target: dict[str, list[dict[str, str]]] = {}
     dataset_row_count = 0
     feature_frame: Any = None
+    cached_features_path: Path | None = None
     source_gaps: list[dict[str, str]] = []
     training_data_hash = ""
     
@@ -328,26 +330,21 @@ def run_model_pipeline(
             
             preds.extend(target_preds)
         
-        # Save prediction artifact for reuse by kickoff windows
-        save_prediction_artifact(
-            data_dir=settings.gbsv_nfl_data_dir,
-            season=season,
-            train_min_season=effective_train_min_season,
-            dataset_row_count=dataset_row_count,
-            training_data_hash=training_data_hash,
-            model_input_policy_version=MODEL_INPUT_POLICY_VERSION,
-            predictions=preds,
-            target_count=len(target_columns),
-            now_utc=now_utc,
-        )
-        
-        logger.info("Training complete: %d predictions, artifact saved", len(preds))
+        logger.info("Training complete: %d predictions", len(preds))
         
     else:
         # PREDICT-ONLY MODE: Load artifact from last training run
         logger.info("Predict-only mode: loading artifact from last training run")
         
-        result = load_latest_prediction_artifact(settings.gbsv_nfl_data_dir, season)
+        # Local /tmp first, then the blob model cache. Stale artifacts (age, model
+        # code fingerprint, policy, train window) return None and we retrain.
+        result = load_latest_prediction_artifact(
+            settings.gbsv_nfl_data_dir,
+            season,
+            now_utc=now_utc,
+            model_input_policy_version=MODEL_INPUT_POLICY_VERSION,
+            train_min_season=effective_train_min_season,
+        )
         
         if result is None:
             # BOOTSTRAP: No artifact, train models now (first run or model version change)
@@ -367,16 +364,9 @@ def run_model_pipeline(
         
         artifact, artifact_predictions = result
         
-        # Validate artifact compatibility
-        if artifact.model_input_policy_version != MODEL_INPUT_POLICY_VERSION:
-            raise RuntimeError(
-                f"Prediction artifact has incompatible feature policy version "
-                f"(artifact={artifact.model_input_policy_version}, "
-                f"current={MODEL_INPUT_POLICY_VERSION}). "
-                f"A new daily training run is required. "
-                f"Status: model_version_mismatch"
-            )
-        
+        if artifact.features_path:
+            cached_features_path = settings.gbsv_nfl_data_dir / artifact.features_path
+
         # Use predictions from artifact
         preds = artifact_predictions
         dataset_row_count = artifact.dataset_row_count
@@ -424,9 +414,28 @@ def run_model_pipeline(
         )
         if prior:
             shutil.copyfile(prior[-1], features_path)
+        elif cached_features_path is not None and cached_features_path.exists():
+            # Fresh instance: the daily run's frame comes from the blob model cache.
+            shutil.copyfile(cached_features_path, features_path)
         else:
             logger.warning("No features.json available to carry forward into %s", out_dir)
     
+    if train_models:
+        # After features.json so kickoff windows on a fresh instance get both.
+        save_prediction_artifact(
+            data_dir=settings.gbsv_nfl_data_dir,
+            season=season,
+            train_min_season=effective_train_min_season,
+            dataset_row_count=dataset_row_count,
+            training_data_hash=training_data_hash,
+            model_input_policy_version=MODEL_INPUT_POLICY_VERSION,
+            predictions=preds,
+            target_count=len(target_columns),
+            now_utc=now_utc,
+            features_path=features_path if feature_frame is not None else None,
+        )
+        logger.info("Prediction artifact saved (local + blob model cache)")
+
     fg_quality = quality_by_target.get("home_win", {})
     model_quality_summary = str(fg_quality.get("model_quality", "unknown"))
     fg_blockers = fg_quality.get("quality_blockers", [])
