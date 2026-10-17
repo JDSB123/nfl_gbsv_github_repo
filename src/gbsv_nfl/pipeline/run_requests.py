@@ -1,0 +1,100 @@
+"""Blob-backed queue of manual pipeline run requests, drained by the model timer.
+
+A full daily-mode run takes ~70 min. Run inside the HTTP trigger it was killed:
+the front end drops the request after ~230 s, Flex then drains the instance and
+stops it 60 min later (seen 2026-10-17, runs 20261017T131814Z/143124Z). The
+trigger now writes a request blob; ``model_pipeline_timer`` executes it.
+
+Layout (container gbsv-nfl-data):
+    pipeline-requests/v1/pending/<request_id>.json   immutable request
+    pipeline-requests/v1/status/<request_id>.json    queued/running/completed/failed/expired
+
+A request with any status other than ``queued`` is never re-run, so a run killed
+mid-flight cannot loop.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+PREFIX = "pipeline-requests/v1/"
+PENDING = PREFIX + "pending/"
+STATUS = PREFIX + "status/"
+REQUEST_TTL = timedelta(hours=24)
+VALID_MODES = frozenset({"train", "predict"})
+
+
+def _list(container: Any, prefix: str) -> list[str]:
+    client = getattr(container, "container_client", None)
+    if client is not None and hasattr(client, "list_blobs"):
+        return sorted(b.name for b in client.list_blobs(name_starts_with=prefix))
+    return sorted(n for n in container.list_blobs() if n.startswith(prefix))
+
+
+def _read(container: Any, name: str) -> dict[str, Any] | None:
+    raw = container.download_blob(name)
+    if raw is None:
+        return None
+    data: dict[str, Any] = json.loads(raw)
+    return data
+
+
+def write_status(container: Any, request_id: str, state: str, **extra: Any) -> dict[str, Any]:
+    body = {
+        "request_id": request_id,
+        "state": state,
+        "updated_utc": datetime.now(UTC).isoformat(),
+        **extra,
+    }
+    container.upload_blob(f"{STATUS}{request_id}.json", json.dumps(body, default=str).encode())
+    return body
+
+
+def enqueue_request(
+    container: Any, *, mode: str, season: int, force: bool, now: datetime
+) -> dict[str, Any]:
+    if mode not in VALID_MODES:
+        raise ValueError(f"mode must be one of {sorted(VALID_MODES)}")
+    request_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+    request = {
+        "request_id": request_id,
+        "mode": mode,
+        "season": season,
+        "force": force,
+        "requested_utc": now.astimezone(UTC).isoformat(),
+    }
+    container.upload_blob(f"{PENDING}{request_id}.json", json.dumps(request).encode())
+    write_status(container, request_id, "queued")
+    logger.info("PIPELINE_REQUEST_QUEUED: id=%s mode=%s season=%d", request_id, mode, season)
+    return request
+
+
+def get_request_status(container: Any, request_id: str) -> dict[str, Any] | None:
+    if not request_id or "/" in request_id:
+        return None
+    return _read(container, f"{STATUS}{request_id}.json")
+
+
+def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:
+    """Oldest queued request, marked ``running``. Requests past the TTL expire."""
+    for name in _list(container, PENDING):
+        request_id = name.removeprefix(PENDING).removesuffix(".json")
+        status = get_request_status(container, request_id)
+        if status is not None and status.get("state") != "queued":
+            continue
+        request = _read(container, name)
+        if request is None:
+            continue
+        requested = datetime.fromisoformat(request["requested_utc"])
+        if now - requested > REQUEST_TTL:
+            write_status(container, request_id, "expired")
+            continue
+        write_status(container, request_id, "running", started_utc=now.isoformat())
+        return request
+    return None

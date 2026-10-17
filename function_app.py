@@ -1340,9 +1340,11 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         mode: 'train' or 'predict' (default 'predict')
         force: Set to 'true' to bypass idempotency (explicit override, logged)
         board_only: Set to 'true' for lean board rebuild (odds hydrate + latest.json)
+        sync: Set to 'true' to run inside this request (legacy; killed if >~60 min)
 
     Returns:
-        200: Pipeline completed or idempotent result reused
+        202: Run queued for model_pipeline_timer (default)
+        200: Pipeline completed or idempotent result reused (sync=true)
         409: Another pipeline already running (lock held)
         503: Prerequisites not met (blob storage)
     """
@@ -1443,6 +1445,34 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             }
         )
 
+    # Default: queue the run for model_pipeline_timer. A full run (~70 min) cannot
+    # finish inside this HTTP call: the front end drops it after ~230 s and Flex
+    # drains the instance, killing it 60 min later. sync=true keeps the old path.
+    if req.params.get("sync", "false").lower() != "true":
+        from gbsv_nfl.pipeline.run_requests import enqueue_request
+
+        try:
+            request = enqueue_request(container, mode=mode, season=season, force=force, now=now)
+        except Exception as error:
+            logger.exception("Failed to queue pipeline request: %s", error)
+            return _json_response(
+                {"error": "Failed to queue pipeline request", "detail": str(error)[:200]},
+                status_code=503,
+            )
+        return _json_response(
+            {
+                "status": "queued",
+                "request_id": request["request_id"],
+                "mode": mode,
+                "season": season,
+                "force": force,
+                "status_url": f"/api/pipeline/request?id={request['request_id']}",
+                "note": "model_pipeline_timer runs it at the next quiet 15-min tick "
+                "(not during daily, kickoff or 6h pregame windows)",
+            },
+            status_code=202,
+        )
+
     # Distributed lock: prevent concurrent manual + timer triggers
     # Train runs must use a "daily:" key: run_model_pipeline_with_idempotency only
     # trains (and writes a fresh features.json) for daily windows; previously
@@ -1536,6 +1566,20 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         return _json_response(result)
     finally:
         lock.release()
+
+
+@app.route(route="api/pipeline/request", methods=["GET"])
+def pipeline_request_status(req: func.HttpRequest) -> func.HttpResponse:
+    """Status of a queued manual pipeline request (?id=<request_id>)."""
+    from gbsv_nfl.pipeline.run_requests import get_request_status
+
+    container = open_container()
+    if container is None:
+        return _json_response({"error": "Blob persistence not configured"}, status_code=503)
+    status = get_request_status(container, req.params.get("id", "").strip())
+    if status is None:
+        return _json_response({"error": "request not found"}, status_code=404)
+    return _json_response(status)
 
 
 @app.route(route="api/odds/capture", methods=["POST"])
