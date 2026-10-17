@@ -8,15 +8,62 @@ This achieves the operational goal (avoid training on kickoff windows) while bei
 compatible with the existing walk-forward training architecture.
 """
 
+import gzip
 import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+MANIFEST_VERSION = "2.0"
+# Daily runs are Mon/Thu/Sat/Sun 03:00 UTC; the widest gap (Mon -> Thu night
+# kickoffs) is ~94h. Anything older means a daily run was missed: retrain.
+MAX_ARTIFACT_AGE = timedelta(hours=96)
+BLOB_CACHE_PREFIX = "predictions-cache/v2"
+# Source that determines predictions. Any edit here invalidates cached artifacts.
+_FINGERPRINT_PATHS = (
+    "models",
+    "features",
+    "pipeline/model_pipeline.py",
+    "pipeline/model_artifacts.py",
+)
+_fingerprint_cache: str | None = None
+
+
+def model_code_fingerprint() -> str:
+    """Hash of the model/feature source shipped in this deployment."""
+    global _fingerprint_cache
+    if _fingerprint_cache is None:
+        root = Path(__file__).resolve().parent.parent
+        digest = hashlib.sha256()
+        for rel in _FINGERPRINT_PATHS:
+            target = root / rel
+            files = sorted(target.rglob("*.py")) if target.is_dir() else [target]
+            for path in files:
+                if not path.is_file():
+                    continue
+                digest.update(str(path.relative_to(root)).encode())
+                digest.update(path.read_bytes())
+        _fingerprint_cache = digest.hexdigest()[:32]
+    return _fingerprint_cache
+
+
+def _blob_dir(season: int) -> str:
+    return f"{BLOB_CACHE_PREFIX}/season-{season}"
+
+
+def _open_blob_container() -> Any:
+    try:
+        from gbsv_nfl.storage.blob_sync import open_container
+
+        return open_container()
+    except Exception:
+        logger.warning("model cache: blob container unavailable", exc_info=True)
+        return None
 
 
 @dataclass(frozen=True)
@@ -33,6 +80,8 @@ class PredictionArtifact:
     prediction_count: int
     target_count: int
     artifact_path: str
+    model_code_fingerprint: str = ""
+    features_path: str = ""
     
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,6 +95,8 @@ class PredictionArtifact:
             "prediction_count": self.prediction_count,
             "target_count": self.target_count,
             "artifact_path": self.artifact_path,
+            "model_code_fingerprint": self.model_code_fingerprint,
+            "features_path": self.features_path,
         }
     
     @classmethod
@@ -61,6 +112,8 @@ class PredictionArtifact:
             prediction_count=data["prediction_count"],
             target_count=data["target_count"],
             artifact_path=data["artifact_path"],
+            model_code_fingerprint=str(data.get("model_code_fingerprint", "")),
+            features_path=str(data.get("features_path", "")),
         )
 
 
@@ -96,35 +149,34 @@ def save_prediction_artifact(
     predictions: list[dict[str, Any]],
     target_count: int,
     now_utc: datetime,
+    *,
+    features_path: Path | None = None,
+    container: Any = None,
 ) -> PredictionArtifact:
-    """Save trained predictions to storage with manifest.
-    
-    Args:
-        data_dir: Base data directory
-        season: Target season
-        train_min_season: Earliest training season
-        dataset_row_count: Number of training rows
-        training_data_hash: Hash of training data
-        model_input_policy_version: Feature policy version
-        predictions: List of prediction dicts from training
-        target_count: Number of targets trained
-        now_utc: Training completion time
-        
-    Returns:
-        PredictionArtifact with metadata
+    """Save trained predictions locally and to the blob model cache.
+
+    /tmp is ephemeral on Flex, so kickoff windows on a fresh instance used to find
+    no artifact and retrain from scratch. The blob copy lets them reuse the daily
+    run. Blob writes are best effort and the manifest is written last, so a reader
+    never sees a manifest whose payload is missing.
     """
     artifacts_dir = data_dir / "predictions-cache" / f"season-{season}"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    
+
     timestamp_str = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    artifact_filename = f"predictions-{timestamp_str}.json"
-    artifact_path = artifacts_dir / artifact_filename
-    
-    with open(artifact_path, "w", encoding="utf-8") as f:
-        json.dump(predictions, f, indent=2, allow_nan=False)
-    
+    artifact_path = artifacts_dir / f"predictions-{timestamp_str}.json"
+    payload = json.dumps(predictions, allow_nan=False).encode("utf-8")
+    artifact_path.write_bytes(payload)
+
+    cached_features = ""
+    if features_path is not None and features_path.exists():
+        features_copy = artifacts_dir / f"features-{timestamp_str}.json"
+        if features_copy != features_path:
+            features_copy.write_bytes(features_path.read_bytes())
+        cached_features = str(features_copy.relative_to(data_dir))
+
     artifact = PredictionArtifact(
-        manifest_version="1.0",
+        manifest_version=MANIFEST_VERSION,
         trained_at_utc=now_utc,
         season=season,
         train_min_season=train_min_season,
@@ -134,70 +186,174 @@ def save_prediction_artifact(
         prediction_count=len(predictions),
         target_count=target_count,
         artifact_path=str(artifact_path.relative_to(data_dir)),
+        model_code_fingerprint=model_code_fingerprint(),
+        features_path=cached_features,
     )
-    
-    manifest_path = artifacts_dir / f"manifest-{timestamp_str}.json"
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(artifact.to_dict(), f, indent=2)
-    
-    # Also write as "latest" for easy lookup
-    latest_manifest_path = artifacts_dir / "manifest-latest.json"
-    with open(latest_manifest_path, "w", encoding="utf-8") as f:
-        json.dump(artifact.to_dict(), f, indent=2)
-    
+    manifest = json.dumps(artifact.to_dict(), indent=2)
+    (artifacts_dir / f"manifest-{timestamp_str}.json").write_text(manifest, encoding="utf-8")
+    (artifacts_dir / "manifest-latest.json").write_text(manifest, encoding="utf-8")
+
+    blob = container if container is not None else _open_blob_container()
+    if blob is not None:
+        try:
+            blob_dir = _blob_dir(season)
+            blob.upload_blob(
+                f"{blob_dir}/predictions-{timestamp_str}.json.gz", gzip.compress(payload, 6)
+            )
+            if cached_features:
+                blob.upload_blob(
+                    f"{blob_dir}/features-{timestamp_str}.json.gz",
+                    gzip.compress((data_dir / cached_features).read_bytes(), 6),
+                )
+            blob.upload_blob(f"{blob_dir}/manifest-latest.json", manifest.encode("utf-8"))
+            logger.info("model cache: published %s to blob", timestamp_str)
+        except Exception:
+            logger.warning("model cache: blob publish failed; local only", exc_info=True)
+
     logger.info(
-        "Saved prediction artifact: predictions=%d, targets=%d, manifest=%s, hash=%s",
+        "Saved prediction artifact: predictions=%d, targets=%d, hash=%s, fingerprint=%s",
         len(predictions),
         target_count,
-        manifest_path.name,
         training_data_hash[:16],
+        artifact.model_code_fingerprint[:12],
     )
-    
     return artifact
+
+
+def artifact_rejection_reason(
+    artifact: PredictionArtifact,
+    *,
+    season: int,
+    now_utc: datetime,
+    model_input_policy_version: str | None = None,
+    train_min_season: int | None = None,
+) -> str | None:
+    """Why a cached artifact must not be served (None when it is current)."""
+    if artifact.manifest_version != MANIFEST_VERSION:
+        return f"manifest_version {artifact.manifest_version} != {MANIFEST_VERSION}"
+    if artifact.season != season:
+        return f"season {artifact.season} != {season}"
+    if (
+        model_input_policy_version is not None
+        and artifact.model_input_policy_version != model_input_policy_version
+    ):
+        return "model_input_policy_version mismatch"
+    if train_min_season is not None and artifact.train_min_season != train_min_season:
+        return "train_min_season mismatch"
+    if artifact.model_code_fingerprint != model_code_fingerprint():
+        return "model code fingerprint mismatch (new deployment)"
+    trained = artifact.trained_at_utc
+    if trained.tzinfo is None:
+        return "trained_at_utc is not timezone-aware"
+    age = now_utc - trained
+    if age > MAX_ARTIFACT_AGE:
+        return f"artifact age {age} exceeds {MAX_ARTIFACT_AGE}"
+    if age < -timedelta(minutes=5):
+        return "artifact trained in the future"
+    return None
+
+
+def _read_local(
+    data_dir: Path, season: int
+) -> tuple[PredictionArtifact, list[dict[str, Any]]] | None:
+    manifest_path = data_dir / "predictions-cache" / f"season-{season}" / "manifest-latest.json"
+    if not manifest_path.exists():
+        logger.info("No local prediction artifact manifest: %s", manifest_path)
+        return None
+    try:
+        artifact = PredictionArtifact.from_dict(json.loads(manifest_path.read_text("utf-8")))
+        artifact_path = data_dir / artifact.artifact_path
+        if not artifact_path.exists():
+            logger.error("Prediction artifact file missing: %s", artifact_path)
+            return None
+        predictions = json.loads(artifact_path.read_text("utf-8"))
+        return artifact, predictions
+    except Exception:
+        logger.exception("Failed to load local prediction artifact %s", manifest_path)
+        return None
+
+
+def _hydrate_from_blob(
+    data_dir: Path, season: int, container: Any
+) -> tuple[PredictionArtifact, list[dict[str, Any]]] | None:
+    blob = container if container is not None else _open_blob_container()
+    if blob is None:
+        return None
+    blob_dir = _blob_dir(season)
+    try:
+        raw_manifest = blob.download_blob(f"{blob_dir}/manifest-latest.json")
+        if raw_manifest is None:
+            logger.info("model cache: no blob manifest for season %d", season)
+            return None
+        artifact = PredictionArtifact.from_dict(json.loads(raw_manifest))
+        stamp = artifact.trained_at_utc.strftime("%Y%m%dT%H%M%SZ")
+        raw_preds = blob.download_blob(f"{blob_dir}/predictions-{stamp}.json.gz")
+        if raw_preds is None:
+            logger.warning("model cache: blob predictions missing for %s", stamp)
+            return None
+        preds_bytes = gzip.decompress(raw_preds)
+        local_dir = data_dir / "predictions-cache" / f"season-{season}"
+        local_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / artifact.artifact_path).parent.mkdir(parents=True, exist_ok=True)
+        (data_dir / artifact.artifact_path).write_bytes(preds_bytes)
+        if artifact.features_path:
+            raw_features = blob.download_blob(f"{blob_dir}/features-{stamp}.json.gz")
+            if raw_features is not None:
+                (data_dir / artifact.features_path).parent.mkdir(parents=True, exist_ok=True)
+                (data_dir / artifact.features_path).write_bytes(gzip.decompress(raw_features))
+        (local_dir / "manifest-latest.json").write_text(
+            json.dumps(artifact.to_dict(), indent=2), encoding="utf-8"
+        )
+        logger.info("model cache: hydrated %s from blob", stamp)
+        return artifact, json.loads(preds_bytes)
+    except Exception:
+        logger.warning("model cache: blob hydrate failed", exc_info=True)
+        return None
 
 
 def load_latest_prediction_artifact(
     data_dir: Path,
     season: int,
+    *,
+    now_utc: datetime | None = None,
+    model_input_policy_version: str | None = None,
+    train_min_season: int | None = None,
+    container: Any = None,
 ) -> tuple[PredictionArtifact, list[dict[str, Any]]] | None:
-    """Load the latest prediction artifact for a season.
-    
-    Args:
-        data_dir: Base data directory
-        season: Target season
-        
-    Returns:
-        (PredictionArtifact, predictions_list) if found, None otherwise
+    """Load the latest current prediction artifact (local first, then blob).
+
+    Returns None (caller retrains) when nothing is found or the artifact is stale
+    or was produced by different model code/policy.
     """
-    manifest_path = data_dir / "predictions-cache" / f"season-{season}" / "manifest-latest.json"
-    
-    if not manifest_path.exists():
-        logger.warning("No prediction artifact manifest found: %s", manifest_path)
-        return None
-    
-    try:
-        with open(manifest_path, encoding="utf-8") as f:
-            manifest_data = json.load(f)
-        
-        artifact = PredictionArtifact.from_dict(manifest_data)
-        
-        artifact_path = data_dir / artifact.artifact_path
-        if not artifact_path.exists():
-            logger.error("Prediction artifact file missing: %s", artifact_path)
-            return None
-        
-        with open(artifact_path, encoding="utf-8") as f:
-            predictions = json.load(f)
-        
+    now = now_utc or datetime.now(UTC)
+    for source in ("local", "blob"):
+        loaded = (
+            _read_local(data_dir, season)
+            if source == "local"
+            else _hydrate_from_blob(data_dir, season, container)
+        )
+        if loaded is None:
+            continue
+        artifact, predictions = loaded
+        reason = artifact_rejection_reason(
+            artifact,
+            season=season,
+            now_utc=now,
+            model_input_policy_version=model_input_policy_version,
+            train_min_season=train_min_season,
+        )
+        if reason is None and len(predictions) != artifact.prediction_count:
+            reason = "prediction_count mismatch"
+        if reason is not None:
+            logger.warning("model cache: rejecting %s artifact: %s", source, reason)
+            continue
         logger.info(
-            "Loaded prediction artifact: season=%d, trained_at=%s, predictions=%d, hash=%s",
+            "Loaded prediction artifact (%s): season=%d, trained_at=%s, predictions=%d, hash=%s",
+            source,
             artifact.season,
             artifact.trained_at_utc.isoformat(),
             len(predictions),
             artifact.training_data_hash[:16],
         )
-        return (artifact, predictions)
-        
-    except Exception as error:
-        logger.exception("Failed to load prediction artifact from %s: %s", manifest_path, error)
-        return None
+        return artifact, predictions
+    return None
