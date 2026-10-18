@@ -444,7 +444,9 @@ PICKS_SMALL_PREFIXES: tuple[str, ...] = (
     "predictions/latest.json",
     "tracking/",
 )
-PICKS_NAMES: frozenset[str] = frozenset({"silver/odds_observations.sqlite3"})
+# The pick card reads odds from the configured store (Azure SQL in production);
+# the frozen SQLite copy is no longer hydrated for it.
+PICKS_NAMES: frozenset[str] = frozenset()
 
 
 def picks_blob_filter(names: list[str]) -> set[str]:

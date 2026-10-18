@@ -39,7 +39,7 @@ from gbsv_nfl.models.feature_policy import (
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
-from gbsv_nfl.storage.observations import ObservationStore
+from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
 
 MIN_TRACKING_EDGE = 0.03
@@ -124,6 +124,7 @@ def build_today_pick_card(
     max_quote_age_hours: int = DEFAULT_MAX_QUOTE_AGE_HOURS,
     max_prediction_age_hours: int = DEFAULT_MAX_PREDICTION_AGE_HOURS,
     observations: tuple[OddsObservation, ...] | None = None,
+    observation_store: ObservationStoreProtocol | None = None,
 ) -> PickCardResult:
     if lookahead_hours <= 0:
         raise ValueError("lookahead_hours must be positive")
@@ -151,9 +152,14 @@ def build_today_pick_card(
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
 
     quote_window_start = now - timedelta(hours=max_quote_age_hours)
-    store = ObservationStore(data_dir)
+    # Quotes come from the configured odds store (Azure SQL in production, which
+    # the hourly/T-6h pulls write to). The SQLite blob copy is frozen once
+    # STORE_BACKEND=sql and must not be read here (it produced NO_FRESH_ODDS).
+    store = observation_store
     if observations is None:
-        observations = store.between_utc(quote_window_start, now)
+        if store is None:
+            store = create_observation_store(data_dir, read_only=True)
+        observations = _latest_quotes(store, candidate_records, quote_window_start, now)
 
     game_rows, tracking_leans, official_bets, blocked_rows = _evaluate_candidates(
         candidate_records,
@@ -264,7 +270,7 @@ def build_today_pick_card(
                 "pipeline_dir": str(artifact_dir),
                 "features": str(artifact_dir / "features.json"),
                 "predictions": str(artifact_dir / "predictions.json"),
-                "observations": str(store.path),
+                "observations": _store_label(store),
                 "pipeline_manifest_validated": manifest_validated,
             },
             "policy_notes": (
@@ -274,6 +280,47 @@ def build_today_pick_card(
         }
     )
     return PickCardResult(payload=payload)
+
+
+def _latest_quotes(
+    store: ObservationStoreProtocol,
+    candidate_records: list[NflverseScheduleRecord],
+    start_utc: datetime,
+    end_utc: datetime,
+) -> tuple[OddsObservation, ...]:
+    """Latest quote per (game, book, segment, market, side) inside the window.
+
+    Only candidate games are read; remote stores reduce to the latest provider
+    timestamp in SQL and every backend is reduced again here.
+    """
+    game_ids = [record.game.game_id for record in candidate_records]
+    if not game_ids:
+        return ()
+    rows = store.iter_between_utc(
+        start_utc, end_utc, game_ids=game_ids, latest_timestamps_per_key=1
+    )
+    # A moved line must not leave the superseded line behind, so the key has no
+    # line; every row at the key's newest timestamp is kept.
+    latest: dict[tuple[str, str, str, str, str], list[OddsObservation]] = {}
+    for obs in rows:
+        if obs.is_live:
+            continue
+        key = (obs.game_id, obs.bookmaker, str(obs.segment), str(obs.market), obs.side)
+        current = latest.get(key)
+        if current is None or obs.provider_timestamp_utc > current[0].provider_timestamp_utc:
+            latest[key] = [obs]
+        elif obs.provider_timestamp_utc == current[0].provider_timestamp_utc:
+            current.append(obs)
+    return tuple(obs for group in latest.values() for obs in group)
+
+
+def _store_label(store: Any) -> str:
+    if store is None:
+        return "provided"
+    path = getattr(store, "path", None)
+    if path is not None:
+        return str(path)
+    return f"{type(store).__name__}"
 
 
 def _candidate_records(

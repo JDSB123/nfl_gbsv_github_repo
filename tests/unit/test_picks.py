@@ -1188,3 +1188,104 @@ def test_spread_pick_text_first_quarter_home_pick(mock_schedules: object, tmp_pa
     assert spread["pick_team_id"] == "IND"
     assert spread["line_used"] == -1.5
     assert spread["pick"] == "IND -1.5"
+
+
+class _FakeSqlStore:
+    """Stands in for the Azure SQL odds store (no ``path`` attribute)."""
+
+    def __init__(self, rows: list[OddsObservation]) -> None:
+        self.rows = rows
+        self.calls: list[dict[str, Any]] = []
+
+    def iter_between_utc(self, start_utc, end_utc, *, game_ids=None, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append({"start": start_utc, "end": end_utc, "game_ids": game_ids, **kwargs})
+        return iter(
+            r
+            for r in self.rows
+            if start_utc <= r.provider_timestamp_utc <= end_utc
+            and (game_ids is None or r.game_id in game_ids)
+        )
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_pick_card_reads_configured_sql_store_with_latest_quote(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    older = datetime(2026, 9, 9, 20, 0, tzinfo=UTC)
+    rows = (
+        list(
+            o.model_copy(
+                update={
+                    "provider_timestamp_utc": older,
+                    "observation_id": o.observation_id + "-old",
+                }
+            )
+            for o in _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.60)
+        )
+        + list(
+            # Superseded spread line from the older pull must be dropped.
+            o.model_copy(
+                update={"provider_timestamp_utc": older, "observation_id": o.observation_id + "-sp"}
+            )
+            for o in _two_sided(
+                segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.5, line=-3.0
+            )
+        )
+        + list(_two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.38))
+    )
+    rows += [
+        _obs(
+            segment=Segment.FULL_GAME,
+            market=Market.MONEYLINE,
+            side=HOME,
+            decimal_price=1.2,
+            ts=QUOTE_TS,
+            is_live=True,
+            bookmaker="fanduel",
+        ),
+    ]
+    store = _FakeSqlStore(rows)
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    with patch("gbsv_nfl.evaluation.picks.create_observation_store") as factory:
+        factory.return_value = store
+        result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+        factory.assert_called_once_with(tmp_path, read_only=True)
+
+    # No SQLite file was created or read.
+    assert not (tmp_path / "silver" / "odds_observations.sqlite3").exists()
+    assert store.calls[0]["game_ids"] == ["game-1"]
+    assert store.calls[0]["latest_timestamps_per_key"] == 1
+    lean = result.payload["tracking_leans"][0]
+    assert lean["market_quote_asof_utc"] == QUOTE_TS.isoformat()
+    assert lean["p_market_home_no_vig"] == pytest.approx(0.38, abs=1e-6)
+    assert lean["market_books"] == ["draftkings"]
+    assert result.payload["human_summary"]["odds_freshness"]["status"] == "FRESH"
+
+    from gbsv_nfl.evaluation.picks import _latest_quotes
+
+    kept = _latest_quotes(cast(Any, store), [_record()], NOW.replace(hour=0), NOW)
+    assert all(not o.is_live for o in kept)
+    assert {o.provider_timestamp_utc for o in kept if o.market == Market.MONEYLINE} == {QUOTE_TS}
+    newer_spread = _two_sided(
+        segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.5, line=-3.5
+    )
+    store.rows.extend(newer_spread)
+    kept = _latest_quotes(cast(Any, store), [_record()], NOW.replace(hour=0), NOW)
+    assert {o.line for o in kept if o.market == Market.SPREAD} == {-3.5, 3.5}
+    assert result.payload["source_artifacts"]["observations"] == "_FakeSqlStore"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_pick_card_no_candidate_games_skips_store_read(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.53, clv=float("nan"))])
+    store = _FakeSqlStore([])
+    mock_schedules.return_value.fetch.return_value.records = ()  # type: ignore[attr-defined]
+    result = build_today_pick_card(
+        tmp_path, season=2026, now_utc=NOW, lookahead_hours=24, observation_store=cast(Any, store)
+    )
+    assert store.calls == []
+    assert result.payload["pick_count"] == 0
