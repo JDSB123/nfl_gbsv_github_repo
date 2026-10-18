@@ -22,7 +22,7 @@ LATEST_BOARD_BLOB = "predictions/latest.json"
 _PUBLISHABLE_BLOB_PATTERN = re.compile(
     r"^(predictions/latest\.json"
     r"|silver/odds_observations\.sqlite3"
-    r"|pipeline/\d{4}-\d{2}-\d{2}/(features|model_quality|predictions|pipeline_run)\.json)$"
+    r"|pipeline/\d{4}-\d{2}-\d{2}/(features|model_quality|predictions|pipeline_run|weather_forecast)\.json)$"
 )
 
 
