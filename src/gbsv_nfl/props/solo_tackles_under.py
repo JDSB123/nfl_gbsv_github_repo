@@ -6,7 +6,9 @@ honest re-run recyds_bt/bt3.py, conservative config):
 - projection = EWMA(alpha=0.1, tuned 2016-22 by MAE) of the player's prior ESPN solo
   tackles; requires >= 3 prior ESPN rows;
 - P(over) = share of (projection x 2015-2022 actual/projection ratio quantiles) > line;
-- price = median American price across main books at the T-24h snapshot (22-26h);
+- price = median American price across the layer books at the T-24h snapshot (22-26h);
+  a game with no T-24h line from any layer book is priced once at the T-6h snapshot
+  (5.5-6.5h, the pregame odds checkpoint) instead (2026-10-17 coverage backtest);
 - edge = P - implied(price) >= 0.04, both sides evaluated, one pick per player per game
   (max edge); only Under picks are published; picks freeze when first priced;
 - grading on the official ESPN box score; player absent from a final box score = void (DNP);
@@ -43,6 +45,23 @@ from gbsv_nfl.props.rec_yds_over import (
 logger = logging.getLogger(__name__)
 
 MARKET = "player_solo_tackles"
+# Main books + extra US books with 2023-25 tackle history (Odds API us / us2). Validated in
+# the 2026-10-17 coverage backtest (median across these books, same honest rules).
+EXTRA_BOOKS: tuple[str, ...] = (
+    "espnbet",
+    "fliff",
+    "hardrockbet",
+    "ballybet",
+    "betparx",
+    "betonlineag",
+    "betrivers",
+    "bovada",
+    "unibet_us",
+    "barstool",
+)
+BOOKS: tuple[str, ...] = (*MAIN_BOOKS, *EXTRA_BOOKS)
+# Fallback snapshot: the T-6h pregame odds checkpoint (345-360 min before kickoff).
+T6_WINDOW_HOURS = (5.5, 6.5)
 ALPHA = 0.1
 MIN_PRIOR_GAMES = 3
 EDGE_MIN = 0.04
@@ -63,11 +82,16 @@ RULES = {
     "side": "Under",
     "projection": "EWMA(alpha=0.1) prior ESPN official solo tackles, >=3 prior ESPN rows",
     "probability": "projection x 2015-22 actual/projection ratio quantiles",
-    "price": "median main-book American price at T-24h snapshot (22-26h pre-kickoff)",
-    "main_books": list(MAIN_BOOKS),
+    "price": "median American price across layer books at T-24h snapshot (22-26h pre-kickoff)",
+    "fallback": "game with no T-24h line: priced once at the T-6h snapshot (5.5-6.5h)",
+    "main_books": list(BOOKS),
     "edge_min": EDGE_MIN,
     "grading": "official ESPN box score; absent from final box score = void (DNP)",
     "test_2024_2025": "1434 bets, 58.7% vs 52.7% BE, z 4.58, CLV +0.0025 (2026 holdout 38 bets)",
+    "test_2023_2025_coverage": (
+        "T-24h else T-6h, all layer books: 2245 bets, 59.1% vs 51.8% BE, z 6.97, CLV +0.0028; "
+        "T-6h fallback games only: 566 bets, z 4.36, CLV +0.0021 (2026 holdout 112, z 0.10)"
+    ),
 }
 _RATIOS: list[float] | None = None
 
@@ -91,11 +115,11 @@ def _espn_team(abbr: str) -> str:
 
 # ---------------------------------------------------------------- quotes
 def extract_lines(payload: dict[str, Any]) -> dict[str, dict[str, dict[str, dict[str, float]]]]:
-    """{player: {side: {point: {book: american price}}}} for main books, solo tackles."""
+    """{player: {side: {point: {book: american price}}}} for the layer books, solo tackles."""
     out: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     for book in payload.get("bookmakers") or []:
         key = book.get("key")
-        if key not in MAIN_BOOKS:
+        if key not in BOOKS:
             continue
         for market in book.get("markets") or []:
             if market.get("key") != MARKET:
@@ -115,8 +139,31 @@ def extract_lines(payload: dict[str, Any]) -> dict[str, dict[str, dict[str, dict
     return out
 
 
+def snapshot_tag(doc: dict[str, Any], hours: float) -> str | None:
+    """Slot for a snapshot ``hours`` before kickoff: t24 / t6 (nearest target) or close."""
+    for tag, (lo, hi), target in (
+        ("t24", T24_WINDOW_HOURS, 24.0),
+        ("t6", T6_WINDOW_HOURS, 6.0),
+    ):
+        if lo <= hours <= hi:
+            cur = doc.get(tag)
+            if cur is None or abs(hours - target) < abs(float(cur["hours_to_kickoff"]) - target):
+                return tag
+            return None
+    return "close" if 0 < hours <= CLOSE_WINDOW_HOURS else None
+
+
+def pricing_snapshot(quotes: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """T-24h snapshot when it exists, else the T-6h fallback snapshot (per game)."""
+    for tag in ("t24", "t6"):
+        snap = quotes.get(tag)
+        if snap and snap.get("lines"):
+            return tag, snap
+    return None
+
+
 def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: datetime) -> str | None:
-    """Keep the T-24h snapshot nearest 24h and the latest snapshot inside 3h of kickoff."""
+    """Keep the snapshots nearest T-24h and T-6h and the latest one inside 3h of kickoff."""
     game = record.game
     hours = (game.scheduled_start_utc - now).total_seconds() / 3600
     lines = extract_lines(payload)
@@ -132,14 +179,9 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
         "away": game.away_team_id,
     }
     snap = {"snap_utc": now.isoformat(), "hours_to_kickoff": round(hours, 3), "lines": lines}
-    tag = None
-    if T24_WINDOW_HOURS[0] <= hours <= T24_WINDOW_HOURS[1]:
-        cur = doc.get("t24")
-        if cur is None or abs(hours - 24) < abs(float(cur["hours_to_kickoff"]) - 24):
-            doc["t24"], tag = snap, "t24"
-    elif hours <= CLOSE_WINDOW_HOURS:
-        doc["close"], tag = snap, "close"
+    tag = snapshot_tag(doc, hours)
     if tag:
+        doc[tag] = snap
         store.put(name, doc)
     return tag
 
@@ -273,9 +315,10 @@ def load_player_history(
 def compute_picks(
     quotes: dict[str, Any], hist: dict[str, list[dict[str, Any]]], now: datetime
 ) -> list[dict[str, Any]]:
-    t24 = quotes.get("t24")
-    if not t24:
+    priced = pricing_snapshot(quotes)
+    if priced is None:
         return []
+    snap_tag, t24 = priced
     gid = quotes["game_id"]
     season, week = int(quotes["season"]), int(quotes["week"])
     teams = {quotes["home"], quotes["away"]}
@@ -323,6 +366,7 @@ def compute_picks(
                 "projection": round(proj, 3),
                 "prior_games": len(prior),
                 "priced_at_utc": t24["snap_utc"],
+                "price_snapshot": snap_tag,
                 "published_at_utc": now.isoformat(),
                 "status": "pending",
                 **best,
@@ -371,7 +415,7 @@ def publish_and_grade(
     now: datetime | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Freeze picks for games with a T-24h snapshot, grade finished ones; board section."""
+    """Freeze picks once a game is priced (T-24h, else T-6h), grade finished ones."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     store = _Store(data_dir)
     ledger_name = f"{PREFIX}/ledger_{season}.json"
@@ -389,10 +433,11 @@ def publish_and_grade(
     pending = {p["game_id"] for p in ledger["picks"].values() if p["status"] == "pending"}
     for gid in sorted(wanted | pending):
         quotes = store.get(f"{PREFIX}/quotes/{gid}.json")
-        if quotes and quotes.get("t24") and gid not in ledger["games_priced"]:
+        priced = pricing_snapshot(quotes) if quotes else None
+        if quotes and priced and gid not in ledger["games_priced"]:
             for pick in compute_picks(quotes, load_player_history(season, box()), now):
                 ledger["picks"].setdefault(pick["pick_id"], pick)
-            ledger["games_priced"][gid] = quotes["t24"]["snap_utc"]
+            ledger["games_priced"][gid] = priced[1]["snap_utc"]
             changed = True
         for pick in ledger["picks"].values():
             if pick["game_id"] != gid or pick["status"] != "pending":

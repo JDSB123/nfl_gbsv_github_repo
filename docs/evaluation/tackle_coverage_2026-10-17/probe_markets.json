@@ -1,0 +1,210 @@
+{
+ "Houston Texans@Jacksonville Jaguars": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "espnbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "fliff": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "betonlineag": [
+    "player_tackles_assists"
+   ],
+   "novig": [
+    "player_tackles_assists"
+   ],
+   "tabtouch": [
+    "player_tackles_assists"
+   ],
+   "betrivers": [
+    "player_tackles_assists"
+   ],
+   "betparx": [
+    "player_tackles_assists"
+   ],
+   "unibet": [
+    "player_tackles_assists"
+   ],
+   "ballybet": [
+    "player_tackles_assists"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ },
+ "Carolina Panthers@Philadelphia Eagles": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "fliff": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ },
+ "New York Jets@New England Patriots": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "betonlineag": [
+    "player_tackles_assists"
+   ],
+   "novig": [
+    "player_tackles_assists"
+   ],
+   "betparx": [
+    "player_tackles_assists"
+   ],
+   "unibet": [
+    "player_tackles_assists"
+   ],
+   "betrivers": [
+    "player_tackles_assists"
+   ],
+   "tabtouch": [
+    "player_tackles_assists"
+   ],
+   "ballybet": [
+    "player_tackles_assists"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "fliff": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "espnbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ },
+ "Pittsburgh Steelers@Tampa Bay Buccaneers": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "fliff": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ },
+ "Arizona Cardinals@Los Angeles Rams": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ },
+ "Dallas Cowboys@Green Bay Packers": {
+  "tackle_books": {
+   "draftkings": [
+    "player_solo_tackles",
+    "player_solo_tackles_alternate",
+    "player_tackles_assists",
+    "player_tackles_assists_alternate"
+   ],
+   "novig": [
+    "player_tackles_assists"
+   ],
+   "courtside": [
+    "player_solo_tackles_alternate",
+    "player_tackles_assists_alternate"
+   ],
+   "fliff": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "prophetx": [
+    "player_tackles_assists"
+   ],
+   "hardrockbet_fl": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ],
+   "hardrockbet": [
+    "player_solo_tackles",
+    "player_tackles_assists"
+   ]
+  }
+ }
+}

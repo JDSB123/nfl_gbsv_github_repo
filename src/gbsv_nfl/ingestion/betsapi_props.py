@@ -6,6 +6,7 @@ Research history only: payloads are never model inputs. Token is never logged.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +28,7 @@ def capture_bet365_props(
     max_events: int = 20,
     horizon_days: int = 8,
     client: httpx.Client | None = None,
+    sink: Callable[[dict[str, Any], dict[str, Any], datetime], None] | None = None,
 ) -> int:
     """Persist one prematch snapshot per upcoming NFL event; returns events captured."""
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -56,8 +58,14 @@ def capture_bet365_props(
             response = http.get("/v4/bet365/prematch", params={"token": token, "FI": event["id"]})
             if response.status_code != 200:
                 continue
-            raw_store.persist(PROVIDER, {"event": event, "prematch": response.json()}, now)
+            prematch = response.json()
+            raw_store.persist(PROVIDER, {"event": event, "prematch": prematch}, now)
             captured += 1
+            if sink is not None:
+                try:
+                    sink(event, prematch, now)
+                except Exception:  # shadow quotes must never break the raw capture
+                    logger.warning("bet365 props sink failed for event %s", event.get("id"))
         logger.info("bet365 props captured for %d/%d events", captured, len(events))
         return captured
     finally:

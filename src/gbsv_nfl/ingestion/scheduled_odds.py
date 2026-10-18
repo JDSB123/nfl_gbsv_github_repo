@@ -14,7 +14,7 @@ from gbsv_nfl.ingestion.odds_snapshot import (
     capture_next_odds_snapshots_enhanced,
 )
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
-from gbsv_nfl.providers.the_odds_api import TheOddsApi
+from gbsv_nfl.providers.the_odds_api import TACKLE_EXTRA_BOOKMAKERS, TheOddsApi
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -214,6 +214,9 @@ def run_scheduled_ingestion(
                 and (force_reason is not None or _in_props_t24_window(schedule.records, now))
             ),
             props_sink=_rec_yds_props_sink(),
+            tackle_extra_bookmakers=(
+                TACKLE_EXTRA_BOOKMAKERS if settings.odds_capture_tackle_extra_books else ()
+            ),
         )
     else:
         captured = capture_next_odds_snapshots(
@@ -238,6 +241,7 @@ def run_scheduled_ingestion(
         and settings.betsapi_token
     ):
         from gbsv_nfl.ingestion.betsapi_props import capture_bet365_props
+        from gbsv_nfl.props.bet365_tackles import shadow_sink
 
         try:
             capture_bet365_props(
@@ -245,6 +249,7 @@ def run_scheduled_ingestion(
                 raw_store,
                 now_utc=now,
                 max_events=settings.betsapi_props_max_events,
+                sink=shadow_sink(schedule.records),
             )
         except Exception as error:  # research capture must never break odds
             logger.warning("bet365 props capture failed: %s", type(error).__name__)

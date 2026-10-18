@@ -9,9 +9,11 @@ CLV +0.0015; 2026 holdout 78 bets z 1.05):
   >= 3 prior played games (kNN pool also requires a prior tackle);
 - P(over/under) = empirical share of the K=500 nearest 2015-22 projections' outcomes above /
   below the line, pushes excluded;
-- price: main books DraftKings/FanDuel/BetMGM/Caesars at the T-24h snapshot; per book the most
-  balanced two-sided line, modal line across books, median implied probability per side,
-  overround 1.00-1.15 required;
+- price: main books DraftKings/FanDuel/BetMGM/Caesars plus the extra US books of
+  ``solo.EXTRA_BOOKS`` at the T-24h snapshot; per book the most balanced two-sided line, modal
+  line across books, median implied probability per side, overround 1.00-1.15 required; a game
+  with no T-24h line from any layer book is priced once at the T-6h snapshot instead
+  (2026-10-17 coverage backtest);
 - edge = P - implied >= 0.04, larger-edge side only; only Under picks are published and they
   freeze when first priced;
 - graded on the ESPN box score (played but absent = 0, did not play = void); CLV = median
@@ -38,8 +40,6 @@ import httpx
 
 from gbsv_nfl.props import solo_tackles_under as solo
 from gbsv_nfl.props.rec_yds_over import (
-    CLOSE_WINDOW_HOURS,
-    T24_WINDOW_HOURS,
     _Store,
     _team_id,
     implied,
@@ -50,7 +50,8 @@ from gbsv_nfl.props.rec_yds_over import (
 logger = logging.getLogger(__name__)
 
 MARKET = "player_tackles_assists"
-BOOKS = ("draftkings", "fanduel", "betmgm", "williamhill_us")
+MAIN_BOOKS = ("draftkings", "fanduel", "betmgm", "williamhill_us")
+BOOKS: tuple[str, ...] = (*MAIN_BOOKS, *solo.EXTRA_BOOKS)
 ALPHA = 0.2
 MIN_PRIOR_GAMES = 3
 EDGE_MIN = 0.04
@@ -66,11 +67,16 @@ RULES = {
     "side": "Under",
     "projection": "EWMA(alpha=0.2) ESPN total tackles over prior played games (0 if absent)",
     "probability": "K=500 nearest 2015-22 projections, empirical, pushes excluded",
-    "price": "median implied prob at modal balanced line, DK/FD/MGM/Caesars, T-24h (22-26h)",
+    "price": "median implied prob at modal balanced line, layer books, T-24h (22-26h)",
+    "fallback": "game with no T-24h line: priced once at the T-6h snapshot (5.5-6.5h)",
     "main_books": list(BOOKS),
     "edge_min": EDGE_MIN,
     "grading": "ESPN box score; played (snaps>0) but absent = 0; did not play = void",
     "test_2023_2025": "3079 bets, 56.2% vs 53.0% BE, z 3.59, CLV +0.0015 (2026 holdout 78, z 1.05)",
+    "test_2023_2025_coverage": (
+        "T-24h else T-6h, all layer books: 4032 bets, 56.6% vs 53.3% BE, z 4.23, CLV +0.0014; "
+        "T-6h fallback games only: 59 bets, z 2.48, CLV +0.0052 (2026 holdout 160, z 0.44)"
+    ),
 }
 _POOL: tuple[list[float], list[int]] | None = None
 
@@ -216,14 +222,9 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
         "away": game.away_team_id,
     }
     snap = {"snap_utc": now.isoformat(), "hours_to_kickoff": round(hours, 3), "lines": lines}
-    tag = None
-    if T24_WINDOW_HOURS[0] <= hours <= T24_WINDOW_HOURS[1]:
-        cur = doc.get("t24")
-        if cur is None or abs(hours - 24) < abs(float(cur["hours_to_kickoff"]) - 24):
-            doc["t24"], tag = snap, "t24"
-    elif hours <= CLOSE_WINDOW_HOURS:
-        doc["close"], tag = snap, "close"
+    tag = solo.snapshot_tag(doc, hours)
     if tag:
+        doc[tag] = snap
         store.put(name, doc)
     return tag
 
@@ -264,9 +265,10 @@ def _american_from_prob(p: float) -> float:
 
 # ---------------------------------------------------------------- picks
 def compute_picks(quotes: dict[str, Any], state: State, now: datetime) -> list[dict[str, Any]]:
-    t24 = quotes.get("t24")
-    if not t24:
+    priced_snap = solo.pricing_snapshot(quotes)
+    if priced_snap is None:
         return []
+    snap_tag, t24 = priced_snap
     gid = quotes["game_id"]
     picks = []
     for player, sides in t24["lines"].items():
@@ -303,6 +305,7 @@ def compute_picks(quotes: dict[str, Any], state: State, now: datetime) -> list[d
                 "projection": round(float(st[0]), 3),
                 "prior_games": int(st[1]),
                 "priced_at_utc": t24["snap_utc"],
+                "price_snapshot": snap_tag,
                 "published_at_utc": now.isoformat(),
                 "status": "pending",
             }
@@ -381,11 +384,12 @@ def publish_and_grade(
     pending = {p["game_id"] for p in ledger["picks"].values() if p["status"] == "pending"}
     for gid in sorted(wanted | pending):
         quotes = store.get(f"{PREFIX}/quotes/{gid}.json")
-        if quotes and quotes.get("t24") and gid not in ledger["games_priced"]:
+        priced = solo.pricing_snapshot(quotes) if quotes else None
+        if quotes and priced and gid not in ledger["games_priced"]:
             state = season_state(box(), snaps(), int(quotes["week"]))
             for pick in compute_picks(quotes, state, now):
                 ledger["picks"].setdefault(pick["pick_id"], pick)
-            ledger["games_priced"][gid] = quotes["t24"]["snap_utc"]
+            ledger["games_priced"][gid] = priced[1]["snap_utc"]
             changed = True
         for pick in ledger["picks"].values():
             if pick["game_id"] != gid or pick["status"] != "pending":

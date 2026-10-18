@@ -1,0 +1,36 @@
+"""Historical tackle-prop snapshots for the fallback-timing / extra-books backtest.
+Key from env THE_ODDS_API_KEY (never printed). Raw payloads saved locally only.
+tags: t6 (KO-6h, us,us2), t24us2 (KO-24h, us2), closeus2 (KO-5m, us2)."""
+import os,sys,json,gzip,glob,time,threading
+from concurrent.futures import ThreadPoolExecutor
+import requests,datetime as dt
+K=os.environ["THE_ODDS_API_KEY"]; B="https://api.the-odds-api.com/v4/historical/sports/americanfootball_nfl"
+MK="player_solo_tackles,player_tackles_assists"; CAP=int(sys.argv[1]); LIMIT=int(sys.argv[2]) if len(sys.argv)>2 else 10**9
+OUT="/workspace/tackle_coverage/hist"; lock=threading.Lock(); st={"used":0,"calls":0,"err":0,"rem":None}
+TAGS={"t6":(dt.timedelta(hours=6),"us,us2"),"t24us2":(dt.timedelta(hours=24),"us2"),"closeus2":(dt.timedelta(minutes=5),"us2")}
+jobs=[]
+for f in sorted(glob.glob("/workspace/soft/raw2/*__t24.json.gz")):
+    gid=os.path.basename(f).split("__")[0]
+    d=json.load(gzip.open(f,"rt")).get("data") or {}
+    if not d.get("id"): continue
+    ko=dt.datetime.fromisoformat(d["commence_time"].replace("Z","+00:00"))
+    for tag,(off,reg) in TAGS.items(): jobs.append((gid,d["id"],tag,ko-off,reg))
+jobs=jobs[:LIMIT]
+def job(j):
+    gid,eid,tag,ts,reg=j; fn=f"{OUT}/{gid}__{tag}.json.gz"
+    if os.path.exists(fn) or st["used"]>=CAP: return
+    for i in range(4):
+        r=requests.get(f"{B}/events/{eid}/odds",params={"apiKey":K,"date":ts.strftime("%Y-%m-%dT%H:%M:%SZ"),"regions":reg,"markets":MK,"oddsFormat":"american"},timeout=60)
+        if r.status_code==429: time.sleep(2+3*i); continue
+        break
+    with lock:
+        st["calls"]+=1; st["used"]+=int(r.headers.get("x-requests-last",0) or 0); st["rem"]=r.headers.get("x-requests-remaining")
+    if not r.ok:
+        with lock: st["err"]+=1
+        return
+    with gzip.open(fn,"wt") as fh: json.dump(r.json(),fh)
+print("jobs",len(jobs),flush=True)
+with ThreadPoolExecutor(6) as ex:
+    for i,_ in enumerate(ex.map(job,jobs)):
+        if i%300==0: print(i,st,flush=True)
+print("done",st,flush=True)

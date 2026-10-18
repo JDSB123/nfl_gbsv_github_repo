@@ -1,0 +1,791 @@
+{
+ "player_solo_tackles|baseline_t24_current_books": {
+  "test": {
+   "n": 1704,
+   "win": 0.5921,
+   "be": 0.5178,
+   "z": 6.18,
+   "roi": 0.1438,
+   "clv": 0.0028,
+   "clv_n": 1525,
+   "games": 365
+  },
+  "holdout_2026": {
+   "n": 54,
+   "win": 0.5556,
+   "be": 0.514,
+   "z": 0.62,
+   "roi": 0.0633,
+   "clv": 0.0058,
+   "clv_n": 41,
+   "games": 26
+  },
+  "gate": true
+ },
+ "player_solo_tackles|t24_plus_us_live(betonline,betrivers)": {
+  "test": {
+   "n": 1704,
+   "win": 0.5921,
+   "be": 0.5178,
+   "z": 6.18,
+   "roi": 0.1438,
+   "clv": 0.0028,
+   "clv_n": 1525,
+   "games": 365
+  },
+  "holdout_2026": {
+   "n": 54,
+   "win": 0.5556,
+   "be": 0.514,
+   "z": 0.62,
+   "roi": 0.0633,
+   "clv": 0.0058,
+   "clv_n": 41,
+   "games": 26
+  },
+  "gate": true
+ },
+ "player_solo_tackles|t24_plus_all_us+us2": {
+  "test": {
+   "n": 1679,
+   "win": 0.5884,
+   "be": 0.5215,
+   "z": 5.53,
+   "roi": 0.1275,
+   "clv": 0.003,
+   "clv_n": 1521,
+   "games": 368
+  },
+  "holdout_2026": {
+   "n": 54,
+   "win": 0.5741,
+   "be": 0.5133,
+   "z": 0.9,
+   "roi": 0.113,
+   "clv": 0.0083,
+   "clv_n": 43,
+   "games": 27
+  },
+  "gate": true
+ },
+ "player_solo_tackles|t6_only_current_books": {
+  "test": {
+   "n": 2370,
+   "win": 0.5861,
+   "be": 0.5169,
+   "z": 6.79,
+   "roi": 0.1334,
+   "clv": 0.0016,
+   "clv_n": 2172,
+   "games": 534
+  },
+  "holdout_2026": {
+   "n": 185,
+   "win": 0.5297,
+   "be": 0.5109,
+   "z": 0.52,
+   "roi": 0.0325,
+   "clv": 0.0051,
+   "clv_n": 159,
+   "games": 65
+  },
+  "gate": true
+ },
+ "player_solo_tackles|t6_only_all_books": {
+  "test": {
+   "n": 2344,
+   "win": 0.5828,
+   "be": 0.5184,
+   "z": 6.28,
+   "roi": 0.1231,
+   "clv": 0.0018,
+   "clv_n": 2180,
+   "games": 534
+  },
+  "holdout_2026": {
+   "n": 186,
+   "win": 0.5376,
+   "be": 0.5055,
+   "z": 0.88,
+   "roi": 0.069,
+   "clv": 0.0066,
+   "clv_n": 164,
+   "games": 66
+  },
+  "gate": true
+ },
+ "player_solo_tackles|t24_else_t6_current_books": {
+  "test": {
+   "n": 2293,
+   "win": 0.5949,
+   "be": 0.5162,
+   "z": 7.59,
+   "roi": 0.1508,
+   "clv": 0.0025,
+   "clv_n": 2055,
+   "games": 534
+  },
+  "holdout_2026": {
+   "n": 166,
+   "win": 0.5181,
+   "be": 0.5114,
+   "z": 0.17,
+   "roi": 0.0041,
+   "clv": 0.0074,
+   "clv_n": 137,
+   "games": 63
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 589,
+   "win": 0.6027,
+   "be": 0.5116,
+   "z": 4.45,
+   "roi": 0.1713,
+   "clv": 0.0014,
+   "clv_n": 530,
+   "games": 169
+  },
+  "holdout_fallback_only": {
+   "n": 112,
+   "win": 0.5,
+   "be": 0.5101,
+   "z": -0.21,
+   "roi": -0.0245,
+   "clv": 0.008,
+   "clv_n": 96,
+   "games": 37
+  }
+ },
+ "player_solo_tackles|t24_else_t6_plus_us_live": {
+  "test": {
+   "n": 2293,
+   "win": 0.5949,
+   "be": 0.5162,
+   "z": 7.59,
+   "roi": 0.1508,
+   "clv": 0.0025,
+   "clv_n": 2055,
+   "games": 534
+  },
+  "holdout_2026": {
+   "n": 166,
+   "win": 0.5181,
+   "be": 0.5114,
+   "z": 0.17,
+   "roi": 0.0041,
+   "clv": 0.0074,
+   "clv_n": 137,
+   "games": 63
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 589,
+   "win": 0.6027,
+   "be": 0.5116,
+   "z": 4.45,
+   "roi": 0.1713,
+   "clv": 0.0014,
+   "clv_n": 530,
+   "games": 169
+  },
+  "holdout_fallback_only": {
+   "n": 112,
+   "win": 0.5,
+   "be": 0.5101,
+   "z": -0.21,
+   "roi": -0.0245,
+   "clv": 0.008,
+   "clv_n": 96,
+   "games": 37
+  }
+ },
+ "player_solo_tackles|t24_else_t6_all_books": {
+  "test": {
+   "n": 2245,
+   "win": 0.5911,
+   "be": 0.5181,
+   "z": 6.97,
+   "roi": 0.1386,
+   "clv": 0.0028,
+   "clv_n": 2053,
+   "games": 531
+  },
+  "holdout_2026": {
+   "n": 166,
+   "win": 0.5301,
+   "be": 0.5073,
+   "z": 0.59,
+   "roi": 0.0444,
+   "clv": 0.0098,
+   "clv_n": 142,
+   "games": 65
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 566,
+   "win": 0.5989,
+   "be": 0.5079,
+   "z": 4.36,
+   "roi": 0.1716,
+   "clv": 0.0021,
+   "clv_n": 532,
+   "games": 163
+  },
+  "holdout_fallback_only": {
+   "n": 112,
+   "win": 0.5089,
+   "be": 0.5044,
+   "z": 0.1,
+   "roi": 0.0114,
+   "clv": 0.0104,
+   "clv_n": 99,
+   "games": 38
+  }
+ },
+ "player_solo_tackles|t24_else_t6_per_player_current_books": {
+  "test": {
+   "n": 2388,
+   "win": 0.5946,
+   "be": 0.5166,
+   "z": 7.68,
+   "roi": 0.1502,
+   "clv": 0.0025,
+   "clv_n": 2143,
+   "games": 536
+  },
+  "holdout_2026": {
+   "n": 185,
+   "win": 0.5189,
+   "be": 0.5113,
+   "z": 0.21,
+   "roi": 0.0081,
+   "clv": 0.007,
+   "clv_n": 154,
+   "games": 65
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 684,
+   "win": 0.6009,
+   "be": 0.5136,
+   "z": 4.6,
+   "roi": 0.1662,
+   "clv": 0.0016,
+   "clv_n": 618,
+   "games": 224
+  },
+  "holdout_fallback_only": {
+   "n": 131,
+   "win": 0.5038,
+   "be": 0.5102,
+   "z": -0.15,
+   "roi": -0.0147,
+   "clv": 0.0075,
+   "clv_n": 113,
+   "games": 47
+  }
+ },
+ "player_solo_tackles|t24_else_t6_per_player_plus_us_live": {
+  "test": {
+   "n": 2388,
+   "win": 0.5946,
+   "be": 0.5166,
+   "z": 7.68,
+   "roi": 0.1502,
+   "clv": 0.0025,
+   "clv_n": 2143,
+   "games": 536
+  },
+  "holdout_2026": {
+   "n": 185,
+   "win": 0.5189,
+   "be": 0.5113,
+   "z": 0.21,
+   "roi": 0.0081,
+   "clv": 0.007,
+   "clv_n": 154,
+   "games": 65
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 684,
+   "win": 0.6009,
+   "be": 0.5136,
+   "z": 4.6,
+   "roi": 0.1662,
+   "clv": 0.0016,
+   "clv_n": 618,
+   "games": 224
+  },
+  "holdout_fallback_only": {
+   "n": 131,
+   "win": 0.5038,
+   "be": 0.5102,
+   "z": -0.15,
+   "roi": -0.0147,
+   "clv": 0.0075,
+   "clv_n": 113,
+   "games": 47
+  }
+ },
+ "player_solo_tackles|t24_else_t6_per_player_all_books": {
+  "test": {
+   "n": 2338,
+   "win": 0.5902,
+   "be": 0.5182,
+   "z": 7.02,
+   "roi": 0.1378,
+   "clv": 0.0028,
+   "clv_n": 2137,
+   "games": 533
+  },
+  "holdout_2026": {
+   "n": 186,
+   "win": 0.5376,
+   "be": 0.5082,
+   "z": 0.81,
+   "roi": 0.0606,
+   "clv": 0.0086,
+   "clv_n": 161,
+   "games": 67
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 659,
+   "win": 0.5948,
+   "be": 0.5098,
+   "z": 4.4,
+   "roi": 0.1643,
+   "clv": 0.0024,
+   "clv_n": 616,
+   "games": 217
+  },
+  "holdout_fallback_only": {
+   "n": 132,
+   "win": 0.5227,
+   "be": 0.506,
+   "z": 0.39,
+   "roi": 0.0392,
+   "clv": 0.0087,
+   "clv_n": 118,
+   "games": 49
+  }
+ },
+ "player_tackles_assists|baseline_t24_current_books": {
+  "test": {
+   "n": 3078,
+   "win": 0.5608,
+   "be": 0.5291,
+   "z": 3.54,
+   "roi": 0.0605,
+   "clv": 0.0015,
+   "clv_n": 2618,
+   "games": 610
+  },
+  "holdout_2026": {
+   "n": 78,
+   "win": 0.5897,
+   "be": 0.5308,
+   "z": 1.05,
+   "roi": 0.1124,
+   "clv": 0.0027,
+   "clv_n": 54,
+   "games": 31
+  },
+  "gate": true
+ },
+ "player_tackles_assists|t24_plus_us_live(betonline,betrivers)": {
+  "test": {
+   "n": 3233,
+   "win": 0.5608,
+   "be": 0.5299,
+   "z": 3.54,
+   "roi": 0.0591,
+   "clv": 0.0011,
+   "clv_n": 2851,
+   "games": 632
+  },
+  "holdout_2026": {
+   "n": 79,
+   "win": 0.5696,
+   "be": 0.5204,
+   "z": 0.88,
+   "roi": 0.1006,
+   "clv": 0.0075,
+   "clv_n": 59,
+   "games": 31
+  },
+  "gate": true
+ },
+ "player_tackles_assists|t24_plus_all_us+us2": {
+  "test": {
+   "n": 3973,
+   "win": 0.5643,
+   "be": 0.5331,
+   "z": 3.96,
+   "roi": 0.0594,
+   "clv": 0.0014,
+   "clv_n": 3709,
+   "games": 775
+  },
+  "holdout_2026": {
+   "n": 80,
+   "win": 0.5625,
+   "be": 0.5207,
+   "z": 0.75,
+   "roi": 0.077,
+   "clv": 0.0105,
+   "clv_n": 71,
+   "games": 31
+  },
+  "gate": true
+ },
+ "player_tackles_assists|t6_only_current_books": {
+  "test": {
+   "n": 4003,
+   "win": 0.5568,
+   "be": 0.5286,
+   "z": 3.59,
+   "roi": 0.0554,
+   "clv": 0.0008,
+   "clv_n": 3488,
+   "games": 796
+  },
+  "holdout_2026": {
+   "n": 252,
+   "win": 0.5516,
+   "be": 0.5332,
+   "z": 0.59,
+   "roi": 0.0362,
+   "clv": 0.0005,
+   "clv_n": 204,
+   "games": 73
+  },
+  "gate": true
+ },
+ "player_tackles_assists|t6_only_all_books": {
+  "test": {
+   "n": 4475,
+   "win": 0.5596,
+   "be": 0.5319,
+   "z": 3.72,
+   "roi": 0.0522,
+   "clv": 0.0006,
+   "clv_n": 4257,
+   "games": 806
+  },
+  "holdout_2026": {
+   "n": 266,
+   "win": 0.5526,
+   "be": 0.5338,
+   "z": 0.62,
+   "roi": 0.0388,
+   "clv": 0.0028,
+   "clv_n": 259,
+   "games": 74
+  },
+  "gate": true
+ },
+ "player_tackles_assists|t24_else_t6_current_books": {
+  "test": {
+   "n": 3840,
+   "win": 0.5617,
+   "be": 0.5291,
+   "z": 4.07,
+   "roi": 0.063,
+   "clv": 0.0012,
+   "clv_n": 3245,
+   "games": 798
+  },
+  "holdout_2026": {
+   "n": 227,
+   "win": 0.5595,
+   "be": 0.5309,
+   "z": 0.87,
+   "roi": 0.0524,
+   "clv": 0.0033,
+   "clv_n": 175,
+   "games": 73
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 762,
+   "win": 0.5656,
+   "be": 0.529,
+   "z": 2.03,
+   "roi": 0.0731,
+   "clv": -0.0003,
+   "clv_n": 627,
+   "games": 188
+  },
+  "holdout_fallback_only": {
+   "n": 149,
+   "win": 0.5436,
+   "be": 0.531,
+   "z": 0.31,
+   "roi": 0.021,
+   "clv": 0.0035,
+   "clv_n": 121,
+   "games": 42
+  }
+ },
+ "player_tackles_assists|t24_else_t6_plus_us_live": {
+  "test": {
+   "n": 3757,
+   "win": 0.5619,
+   "be": 0.5298,
+   "z": 3.96,
+   "roi": 0.0617,
+   "clv": 0.0012,
+   "clv_n": 3310,
+   "games": 763
+  },
+  "holdout_2026": {
+   "n": 238,
+   "win": 0.5462,
+   "be": 0.5264,
+   "z": 0.62,
+   "roi": 0.0404,
+   "clv": 0.005,
+   "clv_n": 192,
+   "games": 75
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 524,
+   "win": 0.5687,
+   "be": 0.5295,
+   "z": 1.81,
+   "roi": 0.0778,
+   "clv": 0.0017,
+   "clv_n": 459,
+   "games": 131
+  },
+  "holdout_fallback_only": {
+   "n": 159,
+   "win": 0.5346,
+   "be": 0.5293,
+   "z": 0.13,
+   "roi": 0.0105,
+   "clv": 0.0038,
+   "clv_n": 133,
+   "games": 44
+  }
+ },
+ "player_tackles_assists|t24_else_t6_all_books": {
+  "test": {
+   "n": 4032,
+   "win": 0.5662,
+   "be": 0.5331,
+   "z": 4.23,
+   "roi": 0.0629,
+   "clv": 0.0014,
+   "clv_n": 3766,
+   "games": 797
+  },
+  "holdout_2026": {
+   "n": 240,
+   "win": 0.5542,
+   "be": 0.5286,
+   "z": 0.8,
+   "roi": 0.0485,
+   "clv": 0.0071,
+   "clv_n": 225,
+   "games": 74
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 59,
+   "win": 0.6949,
+   "be": 0.5346,
+   "z": 2.48,
+   "roi": 0.2908,
+   "clv": 0.0052,
+   "clv_n": 58,
+   "games": 22
+  },
+  "holdout_fallback_only": {
+   "n": 160,
+   "win": 0.55,
+   "be": 0.5326,
+   "z": 0.44,
+   "roi": 0.0342,
+   "clv": 0.0055,
+   "clv_n": 154,
+   "games": 43
+  }
+ },
+ "player_tackles_assists|t24_else_t6_per_player_current_books": {
+  "test": {
+   "n": 4014,
+   "win": 0.56,
+   "be": 0.5293,
+   "z": 3.92,
+   "roi": 0.0598,
+   "clv": 0.0013,
+   "clv_n": 3394,
+   "games": 799
+  },
+  "holdout_2026": {
+   "n": 249,
+   "win": 0.5622,
+   "be": 0.5331,
+   "z": 0.93,
+   "roi": 0.0552,
+   "clv": 0.0022,
+   "clv_n": 195,
+   "games": 73
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 936,
+   "win": 0.5577,
+   "be": 0.53,
+   "z": 1.7,
+   "roi": 0.0577,
+   "clv": 0.0003,
+   "clv_n": 776,
+   "games": 276
+  },
+  "holdout_fallback_only": {
+   "n": 171,
+   "win": 0.5497,
+   "be": 0.5341,
+   "z": 0.41,
+   "roi": 0.0291,
+   "clv": 0.002,
+   "clv_n": 141,
+   "games": 54
+  }
+ },
+ "player_tackles_assists|t24_else_t6_per_player_plus_us_live": {
+  "test": {
+   "n": 4002,
+   "win": 0.561,
+   "be": 0.5301,
+   "z": 3.93,
+   "roi": 0.0598,
+   "clv": 0.0013,
+   "clv_n": 3525,
+   "games": 793
+  },
+  "holdout_2026": {
+   "n": 263,
+   "win": 0.5475,
+   "be": 0.5279,
+   "z": 0.64,
+   "roi": 0.0427,
+   "clv": 0.004,
+   "clv_n": 216,
+   "games": 75
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 775,
+   "win": 0.5613,
+   "be": 0.5313,
+   "z": 1.68,
+   "roi": 0.0616,
+   "clv": 0.0022,
+   "clv_n": 679,
+   "games": 257
+  },
+  "holdout_fallback_only": {
+   "n": 184,
+   "win": 0.538,
+   "be": 0.5312,
+   "z": 0.19,
+   "roi": 0.0178,
+   "clv": 0.0026,
+   "clv_n": 157,
+   "games": 56
+  }
+ },
+ "player_tackles_assists|t24_else_t6_per_player_all_books": {
+  "test": {
+   "n": 4442,
+   "win": 0.5635,
+   "be": 0.5331,
+   "z": 4.07,
+   "roi": 0.0585,
+   "clv": 0.0013,
+   "clv_n": 4146,
+   "games": 805
+  },
+  "holdout_2026": {
+   "n": 267,
+   "win": 0.5581,
+   "be": 0.5305,
+   "z": 0.91,
+   "roi": 0.0525,
+   "clv": 0.0058,
+   "clv_n": 252,
+   "games": 74
+  },
+  "gate": true,
+  "test_fallback_only": {
+   "n": 478,
+   "win": 0.5544,
+   "be": 0.5332,
+   "z": 0.94,
+   "roi": 0.0455,
+   "clv": 0.0009,
+   "clv_n": 446,
+   "games": 214
+  },
+  "holdout_fallback_only": {
+   "n": 187,
+   "win": 0.5561,
+   "be": 0.5347,
+   "z": 0.59,
+   "roi": 0.0421,
+   "clv": 0.004,
+   "clv_n": 181,
+   "games": 56
+  }
+ },
+ "coverage_games_2023_25": {
+  "player_solo_tackles|current|t24": 372,
+  "player_solo_tackles|current|t6": 549,
+  "player_solo_tackles|current|close": 551,
+  "player_solo_tackles|current|t24_or_t6": 549,
+  "player_solo_tackles|plus_us_live|t24": 372,
+  "player_solo_tackles|plus_us_live|t6": 549,
+  "player_solo_tackles|plus_us_live|close": 551,
+  "player_solo_tackles|plus_us_live|t24_or_t6": 549,
+  "player_solo_tackles|all|t24": 377,
+  "player_solo_tackles|all|t6": 549,
+  "player_solo_tackles|all|close": 551,
+  "player_solo_tackles|all|t24_or_t6": 549,
+  "player_tackles_assists|current|t24": 618,
+  "player_tackles_assists|current|t6": 807,
+  "player_tackles_assists|current|close": 813,
+  "player_tackles_assists|current|t24_or_t6": 807,
+  "player_tackles_assists|plus_us_live|t24": 677,
+  "player_tackles_assists|plus_us_live|t6": 809,
+  "player_tackles_assists|plus_us_live|close": 813,
+  "player_tackles_assists|plus_us_live|t24_or_t6": 809,
+  "player_tackles_assists|all|t24": 791,
+  "player_tackles_assists|all|t6": 814,
+  "player_tackles_assists|all|close": 820,
+  "player_tackles_assists|all|t24_or_t6": 814
+ },
+ "books_seen": [
+  "ballybet",
+  "barstool",
+  "betmgm",
+  "betonlineag",
+  "betparx",
+  "betrivers",
+  "bovada",
+  "draftkings",
+  "espnbet",
+  "fanduel",
+  "fliff",
+  "hardrockbet",
+  "hardrockbet_fl",
+  "unibet_us",
+  "williamhill_us"
+ ]
+}

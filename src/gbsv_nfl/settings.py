@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # T-24h window (22-26h before any kickoff) and at forced
     # pregame checkpoints, us region only, to bound quota (~250 credits/event).
     odds_capture_enable_player_props: bool = True
+    # Extra named-book fetch (us2: ESPN BET/Fliff/Hard Rock/Bally/betPARX) for the tackle
+    # Under prop layers only; ~2 credits per event per props capture.
+    odds_capture_tackle_extra_books: bool = True
     # BetsAPI bet365 prematch props snapshot (raw storage only), same checkpoints.
     betsapi_props_capture_enabled: bool = True
     betsapi_token: SecretStr | None = None
