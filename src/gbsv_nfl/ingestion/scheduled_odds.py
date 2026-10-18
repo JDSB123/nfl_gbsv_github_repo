@@ -240,11 +240,17 @@ def run_scheduled_ingestion(
         pass
 
     if (
-        force_reason is not None
+        (
+            force_reason is not None
+            or _in_props_t24_window(schedule.records, now)
+            or _in_props_t6_window(schedule.records, now)
+            or _in_close_window(schedule.records, now)
+        )
         and settings.betsapi_props_capture_enabled
         and settings.betsapi_token
     ):
         from gbsv_nfl.ingestion.betsapi_props import capture_bet365_props
+        from gbsv_nfl.props.bet365_quotes import quotes_sink
         from gbsv_nfl.props.bet365_tackles import shadow_sink
 
         try:
@@ -253,7 +259,7 @@ def run_scheduled_ingestion(
                 raw_store,
                 now_utc=now,
                 max_events=settings.betsapi_props_max_events,
-                sink=shadow_sink(schedule.records),
+                sink=_fan_out(shadow_sink(schedule.records), quotes_sink(schedule.records)),
             )
         except Exception as error:  # research capture must never break odds
             logger.warning("bet365 props capture failed: %s", type(error).__name__)
@@ -387,3 +393,24 @@ def estimate_monthly_quota_usage(config: ScheduledIngestionConfig) -> dict[str, 
         "estimated_monthly_total": total_monthly,
         "note": "Conservative estimate; actual cost depends on provider response content",
     }
+
+
+def _in_close_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
+    """True when any game kicks off within 3h (bet365 closing prop snapshot)."""
+    return any(
+        0 < (r.game.scheduled_start_utc - now).total_seconds() / 3600 <= 3.0 for r in records
+    )
+
+
+def _fan_out(*sinks: Any) -> Any:
+    """One BetsAPI callback that feeds every sink; a failing sink never blocks the others."""
+    import logging
+
+    def sink(event: Any, prematch: Any, now: Any) -> None:
+        for each in sinks:
+            try:
+                each(event, prematch, now)
+            except Exception:
+                logging.getLogger(__name__).warning("bet365 sink failed", exc_info=True)
+
+    return sink
