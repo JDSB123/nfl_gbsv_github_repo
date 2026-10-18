@@ -138,6 +138,9 @@ def test_predict_joint_and_fallback() -> None:
     assert j is not None and p[0]["model_id"] == "stats_ensemble_v5_joint"
     assert p[0]["ensemble"]["home_margin"] == pytest.approx(j["qb_adjust"]["margin"], abs=0.01)
     assert j["pre_qb_adjust_margin"] == pytest.approx(j["stacked_margin"], abs=0.001)
+    rc = j["total_recal"]
+    assert rc["total"] == pytest.approx(j["qb_adjust"]["total"] + rc["offset"], abs=0.02)
+    assert p[0]["ensemble"]["total"] == pytest.approx(rc["total"], abs=0.1)
     assert j["stacked_margin"] > 0 and j["v3_total"] > 0
     assert set(stats_joint.UNIT_FEATURES) <= {k.rsplit("_", 1)[0] for k in j["features"]}
     assert p[1]["components"]["joint"]["qb_names"] == ["CCC Qb", "DDD Qb"]  # last starter

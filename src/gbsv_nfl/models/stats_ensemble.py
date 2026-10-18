@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust
+from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust, total_recal
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
 
@@ -582,6 +582,9 @@ def predict(
                     qb_total=(jctx["qbv_total"](qb_names[0]), jctx["qbv_total"](qb_names[1])),
                     backup=(jctx["backup"](h, qb_names[0]), jctx["backup"](a, qb_names[1])),
                 )
+                pre_recal_total = mu_t
+                recal_offset = total_recal.offset(g.season, g.week)
+                mu_t = mu_t + recal_offset
                 scale = mu_t / max(mu_h + mu_a, 1e-6)
                 mu_h, mu_a = mu_h * scale, mu_a * scale
                 total_sd = JOINT_TOTAL_SD
@@ -595,8 +598,14 @@ def predict(
                     "qb_adjust": {
                         "model_id": stats_qb_adjust.QB_ADJUST_ID,
                         "margin": round(spread, 3),
-                        "total": round(mu_t, 2),
+                        "total": round(pre_recal_total, 2),
                         **{k: round(v, 4) for k, v in qb_adj.items()},
+                    },
+                    "total_recal": {
+                        "model_id": total_recal.TOTAL_RECAL_ID,
+                        "pre_recal_total": round(pre_recal_total, 2),
+                        "offset": round(recal_offset, 3),
+                        "total": round(mu_t, 2),
                     },
                     "qb_names": list(qb_names),
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
