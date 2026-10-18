@@ -396,6 +396,7 @@ def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> 
                 away_qb=getattr(r, "away_qb_name", None),
                 div_game=bool(getattr(r, "div_game", False)),
                 gameday=g.scheduled_start_utc.astimezone(_EASTERN).date().isoformat(),
+                venue=getattr(r.venue_observation, "source_venue_id", None) or None,
             )
         )
     return rows

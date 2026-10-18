@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from gbsv_nfl.models import elo as elo_v2
 from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust, total_recal
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
@@ -25,7 +26,7 @@ MODEL_ID = "stats_ensemble_v4"
 JOINT_PUBLIC_ID = "stats_ensemble_v5_joint"
 # Tuned on 2016-2022 walk-forward only (see docs/audits/stats_ensemble_v2_tuning.md).
 MARGIN_SD = 11.75  # calibrated by win log-loss on 2016-2022
-ELO_K, ELO_HFA, ELO_REVERT = 20.0, 35.0, 0.5
+# Elo lives in gbsv_nfl.models.elo (elo_v2 params, tuned on 2005-2022).
 RIDGE_LAMBDA, RIDGE_TAU_WEEKS = 5.0, 10.0
 POISSON_LAMBDA, POISSON_TAU_WEEKS = 100.0, 8.0
 LOOKBACK_WEEKS = 60
@@ -88,6 +89,7 @@ class GameRow:
     away_qb: str | None = None
     div_game: bool = False
     gameday: str | None = None  # ET kickoff date YYYY-MM-DD
+    venue: str | None = None  # nflverse stadium id (elo_v2 travel / time zone)
 
     @property
     def completed(self) -> bool:
@@ -96,27 +98,6 @@ class GameRow:
 
 def _t(team: str) -> str:
     return _ALIASES.get(team, team)
-
-
-def _elo(history: list[GameRow], season: int) -> dict[str, float]:
-    ratings: dict[str, float] = {}
-    last = None
-    for g in history:
-        if g.season != last:
-            ratings = {k: 1505 + (v - 1505) * (1 - ELO_REVERT) for k, v in ratings.items()}
-            last = g.season
-        h, a = _t(g.home), _t(g.away)
-        rh, ra = ratings.get(h, 1505.0), ratings.get(a, 1505.0)
-        dr = rh - ra + (0 if g.neutral else ELO_HFA)
-        p = 1 / (1 + 10 ** (-dr / 400))
-        m = (g.home_score or 0) - (g.away_score or 0)
-        w = 1.0 if m > 0 else 0.5 if m == 0 else 0.0
-        mult = math.log(abs(m) + 1) * 2.2 / ((dr if m > 0 else -dr) * 0.001 + 2.2)
-        d = ELO_K * mult * (w - p)
-        ratings[h], ratings[a] = rh + d, ra - d
-    if last is not None and last < season:
-        ratings = {k: 1505 + (v - 1505) * (1 - ELO_REVERT) for k, v in ratings.items()}
-    return ratings
 
 
 def _weights(history: list[GameRow], season: int) -> np.ndarray:
@@ -356,10 +337,7 @@ def _joint_context(
             )
         )
     target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets)
-    ratings = stats_joint.elo_with_qb(hist, hist_flags, k=ELO_K, hfa=ELO_HFA, revert=ELO_REVERT)
-    last_season = hist[-1].season if hist else season
-    if last_season < season:
-        ratings = {t: 1505 + (v - 1505) * (1 - ELO_REVERT) for t, v in ratings.items()}
+    elo_model = elo_v2.fit(hist, hist_flags, schedule=targets)
     first_gameday: dict[tuple[int, int], str] = {}
     for g in [*hist, *targets]:
         if g.gameday:
@@ -368,7 +346,7 @@ def _joint_context(
     return {
         "units": units,
         "qb_flags": target_flags,
-        "elo": ratings,
+        "elo_model": elo_model,
         "last_qb": last_qb,
         "names": names,
         "overrides": overrides,
@@ -439,7 +417,9 @@ def predict(
         | {_t(g.home) for g in targets}
         | {_t(g.away) for g in targets}
     )
-    elo = _elo(hist, season)
+    # elo_v2: MOV/regression/QB/rest/travel inside Elo -> projected spread + win prob.
+    elo_target_flags, elo_hist_flags = stats_joint.qb_change_flags(hist, targets)
+    elo_model = elo_v2.fit(hist, elo_hist_flags, schedule=targets)
     mr, mh = _massey_decay(hist, targets, teams)
     od = _offdef(hist, targets, teams)
     pg = _offdef(hist, targets, teams, lam=POISSON_LAMBDA, tau=POISSON_TAU_WEEKS, poisson=True)
@@ -463,7 +443,8 @@ def predict(
             if indoor
             else -0.15 * max((g.wind or 0) - 10, 0) - (1.5 if (g.temp or 60) < 25 else 0)
         )
-        elo_sp = (elo.get(h, 1505) - elo.get(a, 1505) + ELO_HFA * hf) / 25
+        elo_proj = elo_model.project(g, elo_target_flags.get(g.game_id, (0, 0)))
+        elo_sp = elo_proj.home_spread_points
         massey_sp = mr[h] - mr[a] + mh * hf
         od_h, od_a = od(h, a, g.neutral)
         pg_h, pg_a = pg(h, a, g.neutral)
@@ -534,17 +515,9 @@ def predict(
                     + sa_["continuity"] * (ch - ca)
                 )
                 qh, qa = jctx["qb_flags"].get(g.game_id, (0, 0))
-                er = jctx["elo"]
                 epa_t, sr_t = eff[3](h, a)
                 feats: dict[str, float] = {
-                    "elo": (
-                        er.get(h, 1505.0)
-                        - er.get(a, 1505.0)
-                        + ELO_HFA * hf
-                        - stats_joint.QB_CHANGE_ELO * qh
-                        + stats_joint.QB_CHANGE_ELO * qa
-                    )
-                    / 25,
+                    "elo": jctx["elo_model"].project(g, (qh, qa)).home_spread_points,
                     "massey": massey_sp,
                     "od_m": od_h - od_a,
                     "od_t": od_h + od_a,
@@ -635,8 +608,8 @@ def predict(
                 "market_inputs_used": False,
                 "components": {
                     "elo": {
-                        "home_margin": round(elo_sp, 2),
-                        "home_win_prob": round(_norm_cdf(elo_sp / MARGIN_SD), 4),
+                        "model_id": "elo_v2",
+                        **elo_proj.as_dict(),
                     },
                     "massey": {
                         "home_margin": round(massey_sp, 2),
