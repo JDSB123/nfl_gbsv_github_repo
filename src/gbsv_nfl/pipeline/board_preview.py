@@ -10,8 +10,10 @@ Market probability is a two-way no-vig: p_a / (p_a + p_b) from both break-even
 probabilities. Only when the opposite price is missing does it fall back to the
 one-sided approximation (break-even minus half of ASSUMED_OVERROUND).
 
-Model probabilities use the Platt-calibrated P(side | no push) (intercept-free,
-see ``stats_joint_coefs``) and fall back to raw simulation. Published side
+Model probabilities come from the projection: P(side | no push) = normal(projection -
+line, sigma) with the 2018-2022 residual SDs (``board_pricing``). The former Platt map
+(over slope ~0.03) flattened every total to ~0.50, so a projection under the line could
+show an Over edge. Lines/prices are the board cell's own book. Published side
 probabilities are unconditional and symmetric:
     home_cover = p * (1 - push), away_cover = (1 - p) * (1 - push)
     over = q * (1 - push_t),     under = (1 - q) * (1 - push_t)
@@ -28,10 +30,14 @@ historical prices are not stored):
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-from gbsv_nfl.models import stats_joint_coefs
+from gbsv_nfl.pipeline.board_pricing import (
+    FG_SIGMA_MARGIN,
+    FG_SIGMA_TOTAL,
+    cover_probs,
+    fire,
+)
 
 ASSUMED_OVERROUND = 0.025
 FIRE_THRESHOLDS: tuple[tuple[float, int], ...] = ((0.037, 5), (0.025, 4), (0.016, 3), (0.009, 2))
@@ -63,10 +69,6 @@ def no_vig(price: Any, opposite: Any) -> tuple[float | None, str | None]:
     return None, None
 
 
-def _platt(edge: float, c: dict[str, float]) -> float:
-    return 1 / (1 + math.exp(-(c["a"] * edge / c["sd"] + c["b"])))
-
-
 def _r(x: float | None, n: int = 4) -> float | None:
     return None if x is None else round(x, n)
 
@@ -81,40 +83,32 @@ def build_game_preview(
     pred = prediction or {}
     ens = pred.get("ensemble") or {}
     cmp = pred.get("market_comparison") or {}
-    has_joint = (pred.get("components") or {}).get("joint") is not None
 
-    home_spread = cmp.get("home_spread")
+    # Price against the exact line shown (the board cell's book), never the schedule line.
+    home_spread = spread_cell.get("line")
     if home_spread is None:
-        home_spread = spread_cell.get("line")
-    total_line = cmp.get("total")
+        home_spread = cmp.get("home_spread")
+    total_line = total_cell.get("line")
     if total_line is None:
-        total_line = total_cell.get("line")
+        total_line = cmp.get("total")
     margin, total = ens.get("home_margin"), ens.get("total")
 
-    spread_edge = cmp.get("spread_edge_pts")
-    if spread_edge is None and margin is not None and home_spread is not None:
-        spread_edge = round(margin + home_spread, 2)
-    total_edge = cmp.get("total_edge_pts")
-    if total_edge is None and total is not None and total_line is not None:
-        total_edge = round(total - total_line, 2)
+    spread_edge = (
+        round(margin + home_spread, 2) if margin is not None and home_spread is not None else None
+    )
+    total_edge = (
+        round(total - total_line, 2) if total is not None and total_line is not None else None
+    )
 
-    push = float(cmp.get("push_prob") or 0.0)
-    push_t = 0.0
-    if cmp.get("over_prob") is not None and cmp.get("under_prob") is not None:
-        push_t = max(0.0, 1.0 - cmp["over_prob"] - cmp["under_prob"])
-
-    # Conditional (no-push) model probabilities.
+    # Conditional (no-push) probabilities straight from the projection: N(edge, sigma).
     p_home: float | None = None
     q_over: float | None = None
-    calibrated = False
-    if has_joint and spread_edge is not None:
-        p_home, calibrated = _platt(spread_edge, stats_joint_coefs.CAL_COVER), True
-    elif cmp.get("home_cover_prob") is not None and push < 1:
-        p_home = cmp["home_cover_prob"] / (1 - push)
-    if has_joint and total_edge is not None:
-        q_over, calibrated = _platt(total_edge, stats_joint_coefs.CAL_OVER), True
-    elif cmp.get("over_prob") is not None and push_t < 1:
-        q_over = cmp["over_prob"] / (1 - push_t)
+    push = push_t = 0.0
+    if spread_edge is not None:
+        p_home, push = cover_probs(spread_edge, FG_SIGMA_MARGIN, home_spread)
+    if total_edge is not None:
+        q_over, push_t = cover_probs(total_edge, FG_SIGMA_TOTAL, total_line)
+    calibrated = p_home is not None or q_over is not None
 
     mkt_home, spread_method = (
         no_vig(spread_cell.get("american_price"), spread_cell.get("opposite_american_price"))
@@ -143,7 +137,15 @@ def build_game_preview(
             None if q_over is None else 1 - q_over, None if mkt_over is None else 1 - mkt_over
         ),
     }
-    known = {k: v for k, v in edges.items() if v is not None}
+    # One projection drives every side: the shown side is the one the predicted score
+    # points to against the displayed line (spread first, then total); its edge and fire
+    # follow from N(projection - line, sigma). Nothing is hidden; a negative edge is fire 1.
+    projected = []
+    if spread_edge is not None and spread_edge != 0:
+        projected.append("home_cover" if spread_edge > 0 else "away_cover")
+    if total_edge is not None and total_edge != 0:
+        projected.append("over" if total_edge > 0 else "under")
+    known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
     hwp = ens.get("home_win_prob")
@@ -187,7 +189,7 @@ def build_game_preview(
         "under_prob": _r(None if q_over is None else (1 - q_over) * (1 - push_t)),
         "total_push_prob": _r(push_t),
         "probs_calibrated": calibrated,
-        "calibration_method": "platt_2018_2022_walk_forward_b0" if calibrated else None,
+        "calibration_method": "normal_projection_sigma_2018_2022" if calibrated else None,
         "spread_edge_pts": spread_edge,
         "total_edge_pts": total_edge,
         "market_home_cover_prob": _r(mkt_home),
@@ -201,6 +203,10 @@ def build_game_preview(
         "home_ml_edge_prob": _r(edge(hwp, mkt_home_ml)),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
-        "fire_rating": fire_rating(best),
+        "fire_rating": fire(best),
+        "pick_rule": "side_from_projected_score_vs_displayed_line",
+        "projected_spread_side": projected[0]
+        if projected and projected[0].endswith("cover")
+        else None,
         "staking_policy": pred.get("staking_policy", "PASS"),
     }

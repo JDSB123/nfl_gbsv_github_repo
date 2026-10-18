@@ -47,9 +47,10 @@ logger = logging.getLogger(__name__)
 MARKET = "player_solo_tackles"
 # Main books + extra US books with 2023-25 tackle history (Odds API us / us2). Validated in
 # the 2026-10-17 coverage backtest (median across these books, same honest rules).
+# Fliff is excluded: its tackle quotes are flat +100/+100 placeholders, not prices.
+EXCLUDED_BOOKS: frozenset[str] = frozenset({"fliff"})
 EXTRA_BOOKS: tuple[str, ...] = (
     "espnbet",
-    "fliff",
     "hardrockbet",
     "ballybet",
     "betparx",
@@ -311,6 +312,17 @@ def load_player_history(
     return hist
 
 
+def is_ambiguous(rows: list[dict[str, Any]]) -> bool:
+    """True when one name has rows for two teams in the same game week (a name collision)."""
+    seen: dict[tuple[int, int], str] = {}
+    for r in rows:
+        key = (int(r["season"]), int(r["week"]))
+        team = str(r.get("team"))
+        if seen.setdefault(key, team) != team:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- picks
 def compute_picks(
     quotes: dict[str, Any], hist: dict[str, list[dict[str, Any]]], now: datetime
@@ -325,6 +337,8 @@ def compute_picks(
     picks = []
     for player, sides in t24["lines"].items():
         rows = hist.get(norm_name(player)) or []
+        if is_ambiguous(rows):
+            continue  # two players share this name (e.g. Byron Young LAR/PHI): no pick
         prior = [r for r in rows if (r["season"], r["week"]) < (season, week)]
         if len(prior) < MIN_PRIOR_GAMES or _team_id(prior[-1]["team"]) not in teams:
             continue
@@ -332,7 +346,7 @@ def compute_picks(
         best: dict[str, Any] | None = None
         for side, points in sides.items():
             for point, raw_books in points.items():
-                books = {b: to_american(v) for b, v in raw_books.items()}
+                books = {b: to_american(v) for b, v in raw_books.items() if b not in EXCLUDED_BOOKS}
                 line = float(point)
                 price = median_price(books.values())
                 po = prob_over(proj, line)

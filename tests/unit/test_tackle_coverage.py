@@ -47,11 +47,11 @@ def _book(key: str, market: str, over: float, under: float, point: float) -> dic
 
 
 def test_book_sets_include_validated_extra_books_only() -> None:
-    for book in ("espnbet", "fliff", "hardrockbet", "betrivers", "betonlineag"):
+    for book in ("espnbet", "hardrockbet", "betrivers", "betonlineag"):
         assert book in solo.BOOKS and book in ta.BOOKS
-    for book in ("novig", "prophetx", "unibet", "tabtouch", "bet365"):
+    for book in ("novig", "prophetx", "unibet", "tabtouch", "bet365", "fliff"):
         assert book not in solo.BOOKS and book not in ta.BOOKS
-    assert set(TACKLE_EXTRA_BOOKMAKERS) <= set(solo.EXTRA_BOOKS)
+    assert set(TACKLE_EXTRA_BOOKMAKERS) <= set(solo.EXTRA_BOOKS) | solo.EXCLUDED_BOOKS
     assert len(TACKLE_EXTRA_BOOKMAKERS) <= 10  # one region-equivalent per market
 
 

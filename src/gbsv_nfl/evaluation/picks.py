@@ -164,6 +164,9 @@ def build_today_pick_card(
         max_quote_age_hours=max_quote_age_hours,
         unlock_staking=unlock_staking,
     )
+    tracking_leans, official_bets = _annotate_family_agreement(
+        data_dir, game_rows, tracking_leans, official_bets
+    )
     model_diagnostics = _build_model_diagnostics(
         candidate_records,
         feature_by_id=feature_by_id,
@@ -186,8 +189,9 @@ def build_today_pick_card(
             if isinstance(row.get("model_feature_family"), str)
         }
     )
-    
+
     from gbsv_nfl.tracking.ledger import BetRecordStore, compute_clv_summary
+
     clv_summary_dict: dict[str, Any] = {}
     try:
         ledger_store = BetRecordStore(data_dir)
@@ -205,7 +209,7 @@ def build_today_pick_card(
         }
     except Exception:
         pass
-    
+
     payload = _json_safe(
         {
             "schema_version": "nfl-pick-card-v2",
@@ -308,6 +312,74 @@ def _candidate_records(
             f"{MAX_CANDIDATE_GAMES}"
         )
     return candidate_records, f"{len(candidate_records)} scheduled games in window"
+
+
+FAMILY_CONFLICT_NOTE = "pick-card model disagrees with the board projected score on direction"
+
+
+def _board_direction(preview: dict[str, Any], segment: str, market: str) -> str | None:
+    """Direction the published board projection (stats ensemble) points for a cell."""
+    row = preview if segment == "FG" else (preview.get("segments") or {}).get(segment) or {}
+
+    def sign(value: Any, pos: str, neg: str) -> str | None:
+        v = _as_float(value)
+        return None if v is None or v == 0 else (pos if v > 0 else neg)
+
+    if market == "spread":
+        return sign(row.get("spread_edge_pts"), "home", "away")
+    if market == "total":
+        return sign(row.get("total_edge_pts"), "over", "under")
+    if market == "moneyline":
+        return sign(row.get("predicted_margin"), "home", "away")
+    if market in {"home_team_total", "away_team_total"}:
+        return sign(row.get(f"{market}_edge_pts"), "over", "under")
+    return None
+
+
+def _load_board(data_dir: Path) -> dict[str, Any]:
+    """Published board (local copy, else the blob the board run writes); {} if unavailable."""
+    path = data_dir / "predictions" / "latest.json"
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            from gbsv_nfl.storage.blob_sync import open_container
+
+            container = open_container()
+            raw = container.download_blob("predictions/latest.json") if container else None
+            loaded = json.loads(raw) if raw else {}
+    except Exception:  # the agreement gate must never break the card
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _annotate_family_agreement(
+    data_dir: Path,
+    game_rows: list[dict[str, Any]],
+    tracking_leans: list[dict[str, Any]],
+    official_bets: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Annotate (never hide) rows whose direction disagrees with the board projected score."""
+    board = _load_board(data_dir)
+    previews: dict[str, dict[str, Any]] = {}
+    for g in (board or {}).get("games") or []:
+        gid = (g.get("game") or {}).get("game_id")
+        if isinstance(gid, str) and isinstance(g.get("preview"), dict):
+            previews[gid] = g["preview"]
+    if not previews:
+        return tracking_leans, official_bets
+    for row in game_rows:
+        if row.get("decision") not in {"LEAN", "BET"}:
+            continue
+        preview = previews.get(str(row.get("game_id")))
+        if preview is None:
+            continue
+        direction = _board_direction(preview, str(row.get("segment")), str(row.get("market")))
+        row["board_direction"] = direction
+        row["family_conflict"] = direction is not None and row.get("side") not in (None, direction)
+        if row["family_conflict"]:
+            row.setdefault("warnings", []).append(FAMILY_CONFLICT_NOTE)
+    return tracking_leans, official_bets
 
 
 def _evaluate_candidates(

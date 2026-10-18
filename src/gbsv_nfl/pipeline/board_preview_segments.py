@@ -35,11 +35,12 @@ import random
 import statistics
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.evaluation.sharp_square import cell_quotes
+from gbsv_nfl.pipeline.board_pricing import cover_probs, fire
 from gbsv_nfl.pricing.sides import classify_quote_side
 
 MAIN_BOOKS: tuple[str, ...] = ("pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us")
@@ -49,7 +50,7 @@ N_SIMS = 10_000
 SINGLE_SIDE_OVERROUND = 0.025
 # segment: (home share of FG pred, away share, home resid sd, away resid sd, rho)
 SEGMENT_PARAMS: dict[str, tuple[float, float, float, float, float]] = {
-    "fg": (1.0185, 0.9929, 9.466, 9.285, 0.051),
+    "fg": (1.0, 1.0, 9.466, 9.285, 0.051),  # team totals must sum to the game score
     "1h": (0.5244, 0.4866, 6.901, 6.727, -0.149),
     "1q": (0.2052, 0.1861, 4.450, 4.221, -0.164),
 }
@@ -192,16 +193,20 @@ def _market(
         if probs:
             books = sorted(r[0] for r in main_rows)
             pref = next((r for r in main_rows if r[0] == "pinnacle"), main_rows[0])
+            ia, ib = _implied(pref[1]), _implied(pref[2])
+            pref_prob = (
+                ia / (ia + ib) if ia is not None and ib is not None and ia + ib > 0 else None
+            )
             return {
                 "line": line,
                 "price_a": pref[1],
                 "price_b": pref[2],
-                "prob_a": statistics.median(probs),
+                # Priced against the exact book and line displayed (not the cross-book median).
+                "prob_a": pref_prob if pref_prob is not None else statistics.median(probs),
+                "median_prob_a": statistics.median(probs),
                 "bookmaker": pref[0],
                 "books": books,
-                "method": "two_way_no_vig_median_main_books"
-                if any(b in MAIN_BOOKS for b in books)
-                else "two_way_no_vig_median_other_books",
+                "method": "two_way_no_vig_displayed_book",
             }
     price = cell.get("american_price")
     imp = _implied(price)
@@ -215,6 +220,16 @@ def _market(
         "bookmaker": cell.get("bookmaker"),
         "books": [cell.get("bookmaker")] if cell.get("bookmaker") else [],
         "method": "single_side_approx",
+    }
+
+
+def _sigmas(seg: str) -> dict[str, float]:
+    """Residual SDs of segment margin, total and team score from SEGMENT_PARAMS."""
+    _, _, sh, sa, rho = SEGMENT_PARAMS[seg]
+    return {
+        "margin": math.sqrt(sh * sh + sa * sa - 2 * rho * sh * sa),
+        "total": math.sqrt(sh * sh + sa * sa + 2 * rho * sh * sa),
+        "team": (sh + sa) / 2,
     }
 
 
@@ -258,17 +273,7 @@ def _block(
     p_a: float | None = None
     push: float | None = None
     edge_pts: float | None = None
-    if sims is not None and (mkt is not None or name == "moneyline"):
-        if name == "spread" and line is not None:
-            p_a, push = _cond([h - a + line for h, a in sims])
-        elif name == "moneyline":
-            p_a, push = _cond([h - a for h, a in sims])
-        elif line is not None:
-            idx = {"home_team_total": (0,), "away_team_total": (1,)}.get(name, (0, 1))
-            p_a, push = _cond([sum(s[i] for i in idx) - line for s in sims])
-    raw_p_a = p_a
-    if p_a is not None:
-        p_a = calibrate(seg, name, p_a)
+    sig = _sigmas(seg)
     if pred_h is not None and pred_a is not None and line is not None:
         if name == "spread":
             edge_pts = round(pred_h - pred_a + line, 2)
@@ -278,10 +283,21 @@ def _block(
             edge_pts = round(pred_h - line, 2)
         elif name == "away_team_total":
             edge_pts = round(pred_a - line, 2)
+    if sims is not None and pred_h is not None and pred_a is not None:
+        if name == "moneyline":
+            # Segment ML comes from the segment margin: P(home leads) = N(margin, sigma).
+            edge_pts = round(pred_h - pred_a, 2)
+            p_a, push = cover_probs(edge_pts, sig["margin"], 0.0)
+        elif edge_pts is not None:
+            key = {"spread": "margin", "total": "total"}.get(name, "team")
+            p_a, push = cover_probs(edge_pts, sig[key], line)
+    raw_p_a = p_a
     m_a = mkt["prob_a"] if mkt else None
     e_a = None if p_a is None or m_a is None else p_a - m_a
     e_b = None if p_a is None or m_a is None else (1 - p_a) - (1 - m_a)
-    known = {k: v for k, v in ((a_side, e_a), (b_side, e_b)) if v is not None}
+    # The shown side is the one the segment projection points to (ML: projected leader).
+    proj_side = None if edge_pts is None or edge_pts == 0 else (a_side if edge_pts > 0 else b_side)
+    known = {k: v for k, v in ((a_side, e_a), (b_side, e_b)) if v is not None and k == proj_side}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
     out: dict[str, Any] = {
@@ -298,10 +314,11 @@ def _block(
         "push_prob": _r(push),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
-        "fire_rating": segment_fire_rating(seg, name, best),
+        "fire_rating": fire(best),
+        "pick_rule": "side_from_projected_score_vs_displayed_line",
         "model_raw_prob": _r(raw_p_a),
         "probs_calibrated": p_a is not None,
-        "calibration_method": "platt_segment_2023_24" if p_a is not None else None,
+        "calibration_method": "normal_projection_segment_sigma" if p_a is not None else None,
         "staking_policy": STAKING_POLICY,
     }
     pa, pb = (mkt["price_a"], mkt["price_b"]) if mkt else (None, None)
@@ -371,7 +388,7 @@ def build_preview_segments(
         if isinstance(hp, (int, float)) and isinstance(ap, (int, float)):
             kh, ka = SEGMENT_PARAMS[seg][:2]
             pred_h, pred_a = kh * hp, ka * ap
-            sims = _simulate(gid, hp, ap, seg)
+            sims = cast(list[tuple[int, int]], [])  # analytic pricing (board_pricing)
         out[seg] = {}
         for name in names:
             market = _MARKETS[name]
@@ -472,21 +489,20 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     row.update({k: sp.get(k) for k in _SPREAD_KEYS})
     row.update({k: tot.get(k) for k in _TOTAL_KEYS})
     row.update({k: ml.get(k) for k in _ML_KEYS})
+    shown = {sp.get("best_edge_side"), tot.get("best_edge_side")}
     edges = {
         k: row[f"{k}_edge_prob"]
         for k in ("home_cover", "away_cover", "over", "under")
-        if row.get(f"{k}_edge_prob") is not None
+        if k in shown and row.get(f"{k}_edge_prob") is not None
     }
     best_side = max(edges, key=edges.__getitem__) if edges else None
     best = edges.get(best_side) if best_side else None
     row.update(
         best_edge_side=best_side,
         best_edge_prob=best,
-        fire_rating=(sp if best_side in {"home_cover", "away_cover"} else tot).get("fire_rating", 1)
-        if best_side
-        else 1,
+        fire_rating=fire(best),
         probs_calibrated=any(b.get("probs_calibrated") for b in (sp, tot, ml)),
-        calibration_method="platt_segment_2023_24"
+        calibration_method="normal_projection_segment_sigma"
         if any(b.get("probs_calibrated") for b in (sp, tot, ml))
         else None,
         moneyline_fire_rating=ml.get("fire_rating", 1),
