@@ -28,6 +28,23 @@ HOME = "Indianapolis Colts"
 AWAY = "Baltimore Ravens"
 
 
+@pytest.fixture(autouse=True)
+def _artifact_projection_source(request: pytest.FixtureRequest) -> Any:
+    """Pricing-mechanics tests drive mu/sigma through the artifact directly.
+
+    Production overlays every projection with the board's stats-only score
+    (``overlay_stats_predictions``); tests marked ``stats_source`` exercise that path.
+    """
+    if request.node.get_closest_marker("stats_source"):
+        yield
+        return
+    with patch(
+        "gbsv_nfl.evaluation.picks.overlay_stats_predictions",
+        side_effect=lambda by_game, _board, _ids: by_game,
+    ):
+        yield
+
+
 def _record(
     game_id: str = "game-1",
     scheduled_start_utc: datetime = KICKOFF,
@@ -1289,3 +1306,55 @@ def test_pick_card_no_candidate_games_skips_store_read(
     )
     assert store.calls == []
     assert result.payload["pick_count"] == 0
+
+
+@pytest.mark.stats_source
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_card_projects_from_board_stats_score_not_market_family(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    # Artifact (market-input family) says away by 4; the board's stats score says home by 3.
+    _write_artifacts(
+        tmp_path,
+        [
+            _regression_prediction("home_cover_1h", mu=-4.0, sigma=6.0),
+            _regression_prediction("over_1h", mu=30.0, sigma=7.0),
+        ],
+    )
+    board = {
+        "games": [
+            {
+                "game": {"game_id": "game-1"},
+                "preview": {
+                    "model_id": "stats_ensemble_v5_joint",
+                    "predicted_home_score": 26.0,
+                    "predicted_away_score": 20.0,
+                    "segments": {
+                        "1H": {"predicted_home_score": 13.0, "predicted_away_score": 10.0}
+                    },
+                },
+            }
+        ]
+    }
+    (tmp_path / "predictions").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "predictions" / "latest.json").write_text(json.dumps(board), encoding="utf-8")
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.SPREAD, p_home=0.5, line=-1.5),
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.TOTAL, p_home=0.5, line=24.5),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1H", "spread")
+    assert spread["model_mu"] == pytest.approx(3.0)
+    assert spread["side"] == "home"
+    assert spread["model_feature_family"] == "stats_ensemble_v5_joint"
+    total = _cell(result.payload, "1H", "total")
+    assert total["model_mu"] == pytest.approx(23.0)
+    assert total["side"] == "under"
+    # Existing promotion gate still applies.
+    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    assert result.payload["model_version"] == "stats_ensemble_v5_joint"

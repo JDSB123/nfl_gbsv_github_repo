@@ -1,0 +1,72 @@
+"""The pick card projects from the board's stats-only predicted score (one source)."""
+
+from __future__ import annotations
+
+import math
+
+from gbsv_nfl.evaluation.stats_card_source import (
+    STATS_FAMILY,
+    overlay_stats_predictions,
+    stats_projection,
+)
+
+PREVIEW = {
+    "model_id": "stats_ensemble_v5_joint",
+    "predicted_home_score": 27.3,
+    "predicted_away_score": 23.6,
+    "home_win_prob": 0.624,
+    "segments": {
+        "1H": {"predicted_home_score": 14.32, "predicted_away_score": 11.48},
+        "1Q": {"predicted_home_score": 5.6, "predicted_away_score": 4.4, "home_win_prob": 0.55},
+    },
+}
+BOARD = {"games": [{"game": {"game_id": "g1"}, "preview": PREVIEW}]}
+
+
+def _artifact(kind: str, family: str = "ridgecv_market_anchor_v2_pit") -> dict[str, object]:
+    return {
+        "model_kind": kind,
+        "mu": -0.53,
+        "sigma": 13.0,
+        "p_calibrated": 0.506,
+        "line_used": 1.6,
+        "model_feature_family": family,
+        "model_quality": "walk_forward_logistic_stub",
+        "model_variant": "independent:curated_ridge",
+    }
+
+
+def test_fg_cells_follow_board_score() -> None:
+    sp = stats_projection(PREVIEW, "FG", "spread")
+    tot = stats_projection(PREVIEW, "FG", "total")
+    home = stats_projection(PREVIEW, "FG", "home_team_total")
+    away = stats_projection(PREVIEW, "FG", "away_team_total")
+    assert sp and tot and home and away
+    assert math.isclose(sp["mu"], 3.7, abs_tol=1e-6)
+    assert math.isclose(tot["mu"], 50.9, abs_tol=1e-6)
+    assert math.isclose(home["mu"] + away["mu"], tot["mu"], abs_tol=1e-6)
+    assert math.isclose(home["mu"] - away["mu"], sp["mu"], abs_tol=1e-6)
+    assert sp["sigma"] > 0 and tot["sigma"] > 0
+
+
+def test_moneyline_uses_board_probability_and_has_no_line() -> None:
+    ml = stats_projection(PREVIEW, "FG", "moneyline")
+    assert ml == {"model_kind": "classification", "p_calibrated": 0.624, "mu": None, "sigma": None}
+    h1 = stats_projection(PREVIEW, "1H", "moneyline")
+    assert h1 and 0.5 < h1["p_calibrated"] < 1.0  # home leads 1H -> > 0.5
+
+
+def test_overlay_replaces_market_family_and_keeps_gate_metadata() -> None:
+    artifact = {
+        "g1": {"home_cover": _artifact("regression"), "home_win": _artifact("classification")},
+        "g2": {"home_cover": _artifact("regression")},
+    }
+    out = overlay_stats_predictions(artifact, BOARD, ["g1", "g2"])
+    cover = out["g1"]["home_cover"]
+    assert cover["model_feature_family"] == STATS_FAMILY
+    assert cover["artifact_feature_family"] == "ridgecv_market_anchor_v2_pit"
+    assert math.isclose(cover["mu"], 3.7, abs_tol=1e-6)  # was -0.53 (opposite direction)
+    assert cover["model_quality"] == "walk_forward_logistic_stub"  # gate unchanged
+    assert out["g1"]["home_win"]["line_used"] is None
+    # No board projection -> no market-family fallback.
+    assert out["g2"] == {}

@@ -41,6 +41,7 @@ packages = ["src/gbsv_nfl"]
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
+markers = ["stats_source: exercise the board stats-ensemble projection overlay on the pick card"]
 pythonpath = "."
 
 [tool.coverage.run]
