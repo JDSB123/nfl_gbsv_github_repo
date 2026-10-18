@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from gbsv_nfl.pipeline.board_preview_segments import coherent_points
 from gbsv_nfl.pipeline.board_pricing import (
     FG_SIGMA_MARGIN,
     FG_SIGMA_TOTAL,
@@ -92,6 +93,7 @@ def build_game_preview(
     if total_line is None:
         total_line = cmp.get("total")
     margin, total = ens.get("home_margin"), ens.get("total")
+    pts = coherent_points(ens)
 
     spread_edge = (
         round(margin + home_spread, 2) if margin is not None and home_spread is not None else None
@@ -159,8 +161,8 @@ def build_game_preview(
         "home_team_id": game.get("home_team_id"),
         "away_team_id": game.get("away_team_id"),
         "model_id": pred.get("model_id"),
-        "predicted_home_score": ens.get("home_points"),
-        "predicted_away_score": ens.get("away_points"),
+        "predicted_home_score": None if pts[0] is None else round(pts[0], 1),
+        "predicted_away_score": None if pts[1] is None else round(pts[1], 1),
         "predicted_margin": margin,
         "predicted_total": total,
         "home_win_prob": hwp,
