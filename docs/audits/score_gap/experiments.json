@@ -1,0 +1,218 @@
+{
+ "protocol": "Step 3: candidate improvements, tuned ONLY on <=2022, tested once on 2023-25 (2026 unused).",
+ "margin": {
+  "base_identity": 10.012914027149321,
+  "base_recal": 10.031768476539753,
+  "base_intercept_only": 10.018683257918552,
+  "refit_components": 10.087071901043815,
+  "refit_components_elo_v2": 10.099042164476435,
+  "refit_components_elo_v2_only": 10.085658864875029,
+  "stack_plus_elo_v2": 10.028535651872078,
+  "qb_value_backup": [
+   10.024192992344942,
+   {
+    "h": 4,
+    "k": 50,
+    "r": 0.0,
+    "rb": -0.2
+   }
+  ],
+  "oppadj_epa": [
+   10.00712867983132,
+   [
+    "pred_margin",
+    "epa_t4_g16_l300_d",
+    "sr_t4_g16_l300_d"
+   ]
+  ],
+  "early_shrink": [
+   10.026032725661967,
+   1
+  ]
+ },
+ "total": {
+  "base_identity": 10.668054298642534,
+  "base_recal": 10.705552904922653,
+  "base_intercept_only": 10.705701357466063,
+  "refit_components": 10.809366458085426,
+  "pace": [
+   10.648051296593174,
+   [
+    "pred_total",
+    "plays_t8_s"
+   ]
+  ],
+  "oppadj_epa": [
+   10.619642563996239,
+   [
+    "pred_total",
+    "epa_t12_g0_l900_s",
+    "pass_t12_g0_l900_s",
+    "rush_t12_g0_l900_s"
+   ]
+  ],
+  "qb_value_backup": [
+   10.740192252772768,
+   {
+    "h": 8,
+    "k": 150,
+    "r": 0.0,
+    "rb": -0.1
+   }
+  ],
+  "weather": 10.746053293112116,
+  "early_shrink": [
+   10.683697794947191,
+   6
+  ]
+ },
+ "margin_groups_cv": {
+  "refit_components": 10.087071901043815,
+  "refit_components_elo_v2": 10.099042164476435,
+  "refit_components_elo_v2_only": 10.085658864875029,
+  "stack_plus_elo_v2": 10.028535651872078,
+  "qb": 10.024192992344942,
+  "oppadj": 10.00712867983132,
+  "early": 10.026032725661967
+ },
+ "final": {
+  "margin": {
+   "selected": [],
+   "cv_path": [
+    [
+     "base_identity",
+     10.012914027149321
+    ]
+   ],
+   "residual_layer": true,
+   "coefs": null,
+   "meta": {}
+  },
+  "total": {
+   "selected": [
+    "oppadj",
+    "pace"
+   ],
+   "cv_path": [
+    [
+     "base_identity",
+     10.668054298642534
+    ],
+    [
+     "oppadj",
+     10.619642563996239
+    ],
+    [
+     "pace",
+     10.594674474622995
+    ]
+   ],
+   "residual_layer": true,
+   "coefs": {
+    "epa_t12_g0_l900_s": 120.69323,
+    "pass_t12_g0_l900_s": -92.51129,
+    "rush_t12_g0_l900_s": -80.73611,
+    "plays_t8_s": 0.28265,
+    "intercept": -36.90517
+   },
+   "meta": {
+    "oppadj": {},
+    "pace": {}
+   }
+  },
+  "test_2023_25": {
+   "base": {
+    "n": 855,
+    "margin_mae": 10.0994,
+    "close_margin_mae": 9.786,
+    "total_mae": 10.3263,
+    "close_total_mae": 10.1199,
+    "ats_w": 429,
+    "ats_n": 835,
+    "ats_pct": 0.5138,
+    "ats_z": 0.7959,
+    "ou_w": 415,
+    "ou_n": 838,
+    "ou_pct": 0.4952,
+    "ou_z": -0.2764,
+    "margin_gap": 0.3135,
+    "margin_gap_se": 0.0951,
+    "total_gap": 0.2064,
+    "total_gap_se": 0.0861
+   },
+   "best": {
+    "n": 855,
+    "margin_mae": 10.0994,
+    "close_margin_mae": 9.786,
+    "total_mae": 10.4132,
+    "close_total_mae": 10.1199,
+    "ats_w": 429,
+    "ats_n": 835,
+    "ats_pct": 0.5138,
+    "ats_z": 0.7959,
+    "ou_w": 420,
+    "ou_n": 848,
+    "ou_pct": 0.4953,
+    "ou_z": -0.2747,
+    "margin_gap": 0.3135,
+    "margin_gap_se": 0.0951,
+    "total_gap": 0.2933,
+    "total_gap_se": 0.0917
+   }
+  },
+  "disclosure_single_groups_on_test": {
+   "margin:refit_components": {
+    "cv": 10.0871,
+    "test_mae": 10.0946
+   },
+   "margin:refit_components_elo_v2": {
+    "cv": 10.099,
+    "test_mae": 10.1216
+   },
+   "margin:refit_components_elo_v2_only": {
+    "cv": 10.0857,
+    "test_mae": 10.1341
+   },
+   "margin:stack_plus_elo_v2": {
+    "cv": 10.0285,
+    "test_mae": 10.0786
+   },
+   "margin:qb": {
+    "cv": 10.0242,
+    "test_mae": 10.0719
+   },
+   "margin:oppadj": {
+    "cv": 10.0071,
+    "test_mae": 10.1252
+   },
+   "margin:early": {
+    "cv": 10.026,
+    "test_mae": 10.1273
+   },
+   "total:refit_components": {
+    "cv": 10.8094,
+    "test_mae": 10.333
+   },
+   "total:pace": {
+    "cv": 10.6481,
+    "test_mae": 10.3615
+   },
+   "total:oppadj": {
+    "cv": 10.6196,
+    "test_mae": 10.3307
+   },
+   "total:qb": {
+    "cv": 10.7402,
+    "test_mae": 10.3214
+   },
+   "total:weather": {
+    "cv": 10.7461,
+    "test_mae": 10.3055
+   },
+   "total:early": {
+    "cv": 10.6837,
+    "test_mae": 10.3426
+   }
+  }
+ }
+}
