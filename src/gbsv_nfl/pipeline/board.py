@@ -410,6 +410,27 @@ def _weather_input(rec: Any, pick: ForecastPick | None) -> dict[str, Any]:
     return {"source": None, "temp": None, "wind": None}
 
 
+def _espn_injury_fallback(
+    ctx: NflverseQbContext, injuries: list[Any], targets: list[GameRow], season: int
+) -> tuple[Any, ...]:
+    """ESPN's live report for the current week when nflverse has not published it yet.
+
+    nflverse injuries lag about a week (e.g. on a Sunday it may stop at the previous week),
+    which zeroed ``inj_d`` for every game of the week being bet. Only the earliest unpublished
+    target week is filled: ESPN's report describes the next game, not later weeks.
+    """
+    published = {r.week for r in injuries if r.season == season}
+    missing = sorted({t.week for t in targets if t.season == season} - published)
+    if not missing:
+        return ()
+    week = missing[0]
+    try:
+        return ctx.espn_injury_report(season=season, week=week)
+    except Exception as error:
+        logging.getLogger(__name__).warning("espn injury fallback failed: %s", error)
+        return ()
+
+
 def _stats_ensemble_predictions(
     raw_store: RawObjectStore,
     records: Any,
@@ -499,7 +520,8 @@ def _stats_ensemble_predictions(
                 *NflverseSnapCounts(raw_store).fetch(season - 1),
                 *NflverseSnapCounts(raw_store).fetch(season),
             ]
-            injuries = NflverseInjuries(raw_store).fetch(season)
+            injuries = list(NflverseInjuries(raw_store).fetch(season))
+            injuries.extend(_espn_injury_fallback(ctx, injuries, targets, season))
             for tgt in targets:
                 for team in (tgt.home, tgt.away):
                     availability[(tgt.game_id, team)] = team_availability(

@@ -197,6 +197,41 @@ def parse_espn_qb_injuries(payload: bytes) -> dict[str, list[str]]:
     return {t: sorted(v) for t, v in out.items()}
 
 
+INJURY_REPORT_STATUSES = frozenset({"Out", "Doubtful", "Questionable"})
+
+
+@dataclass(frozen=True, slots=True)
+class EspnInjuryRow:
+    """Current ESPN injury-report entry, shaped like an nflverse injury row."""
+
+    team: str
+    full_name: str
+    report_status: str
+    position: str
+    season: int = 0
+    week: int = 0
+
+
+def parse_espn_injury_report(payload: bytes) -> list[dict[str, str]]:
+    """All Out/Doubtful/Questionable players on ESPN's current report (IR excluded:
+    nflverse weekly reports, which the availability model was fit on, do not list IR)."""
+    doc = json.loads(payload)
+    out: list[dict[str, str]] = []
+    for team in doc.get("injuries", []):
+        for inj in team.get("injuries", []):
+            status = inj.get("status")
+            if status not in INJURY_REPORT_STATUSES:
+                continue
+            athlete = inj.get("athlete") or {}
+            abbr = ((athlete.get("team") or {}).get("abbreviation") or "").strip()
+            abbr = _ESPN_TEAMS.get(abbr, abbr)
+            name = (athlete.get("displayName") or "").strip()
+            if abbr and name:
+                pos = ((athlete.get("position") or {}).get("abbreviation") or "").strip()
+                out.append({"team": abbr, "full_name": name, "status": status, "position": pos})
+    return out
+
+
 class NflverseQbContext:
     def __init__(self, raw_store: RawObjectStore, *, client: httpx.Client | None = None) -> None:
         self._raw_store = raw_store
@@ -268,3 +303,24 @@ class NflverseQbContext:
             final=False,
         )
         return {t: frozenset(v) for t, v in data.items()}
+
+    def espn_injury_report(self, *, season: int, week: int) -> tuple[EspnInjuryRow, ...]:
+        """ESPN's current injury report stamped as (season, week) for availability fallback."""
+        data = cached_aggregate(
+            "espn_injury_report_v1",
+            None,
+            lambda: parse_espn_injury_report(self._get(ESPN_INJURIES_URL, "espn_injuries")),
+            ttl_seconds=3600,
+            final=False,
+        )
+        return tuple(
+            EspnInjuryRow(
+                team=r["team"],
+                full_name=r["full_name"],
+                report_status=r["status"],
+                position=r["position"],
+                season=season,
+                week=week,
+            )
+            for r in data
+        )
