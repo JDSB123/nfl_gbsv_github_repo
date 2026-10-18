@@ -1,0 +1,367 @@
+[
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "6639170"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 5823,
+  "file": "v1_event_view__event_id-6639170.json"
+ },
+ {
+  "endpoint": "GET v1/bet365/result",
+  "params": {
+   "event_id": "137560447"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 5823,
+  "file": "v1_bet365_result__event_id-137560447.json"
+ },
+ {
+  "endpoint": "GET v1/bet365/prematch",
+  "params": {
+   "FI": "137560447"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 81,
+  "file": "v1_bet365_prematch__FI-137560447.json"
+ },
+ {
+  "endpoint": "GET v2/bet365/prematch",
+  "params": {
+   "FI": "137560447"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 81,
+  "file": "v2_bet365_prematch__FI-137560447.json"
+ },
+ {
+  "endpoint": "GET v3/bet365/prematch",
+  "params": {
+   "FI": "137560447"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 81,
+  "file": "v3_bet365_prematch__FI-137560447.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "137560447"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 81,
+  "file": "v4_bet365_prematch__FI-137560447.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "137560447",
+   "raw": 1
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 81,
+  "file": "v4_bet365_prematch__FI-137560447_raw-1.json"
+ },
+ {
+  "endpoint": "GET v1/bet365/event",
+  "params": {
+   "FI": "137560447"
+  },
+  "http": 200,
+  "success": 0,
+  "error": "PARAM_INVALID",
+  "error_detail": "FI",
+  "n_results": null,
+  "bytes": 57,
+  "file": "v1_bet365_event__FI-137560447.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds/summary",
+  "params": {
+   "event_id": "6639170"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 12,
+  "bytes": 6279,
+  "file": "v2_event_odds_summary__event_id-6639170.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 248191,
+  "file": "v2_event_odds__event_id-6639170_source-bet365.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "4"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-4.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "5"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-5.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "6"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-6.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "7"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-7.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "8"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-8.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "9"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-9.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "10"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-10.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "11"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-11.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "12"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-12.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "13"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-13.json"
+ },
+ {
+  "endpoint": "GET v2/event/odds",
+  "params": {
+   "event_id": "6639170",
+   "source": "bet365",
+   "odds_market": "20"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 79,
+  "file": "v2_event_odds__event_id-6639170_source-bet365_odds_market-20.json"
+ },
+ {
+  "endpoint": "GET v1/bet365/upcoming",
+  "params": {
+   "sport_id": 12,
+   "league_id": "10037219",
+   "day": "20230910"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 13,
+  "bytes": 3892,
+  "file": "v1_bet365_upcoming__sport_id-12_league_id-10037219_day-20230910.json"
+ },
+ {
+  "endpoint": "GET v1/bet365/upcoming",
+  "params": {
+   "sport_id": 12,
+   "day": "20230910"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 27,
+  "bytes": 8090,
+  "file": "v1_bet365_upcoming__sport_id-12_day-20230910.json"
+ },
+ {
+  "endpoint": "GET v1/event/history",
+  "params": {
+   "event_id": "6639170"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 3,
+  "bytes": 6000,
+  "file": "v1_event_history__event_id-6639170.json"
+ },
+ {
+  "endpoint": "GET v1/event/stats_trend",
+  "params": {
+   "event_id": "6639170"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 0,
+  "bytes": 26,
+  "file": "v1_event_stats_trend__event_id-6639170.json"
+ },
+ {
+  "endpoint": "GET v1/event/lineup",
+  "params": {
+   "event_id": "6639170"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 2,
+  "bytes": 8652,
+  "file": "v1_event_lineup__event_id-6639170.json"
+ }
+]

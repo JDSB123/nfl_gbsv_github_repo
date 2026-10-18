@@ -1,0 +1,39 @@
+"""BetsAPI probe for historical bet365 player props. Token from env BETSAPI_TOKEN (never printed)."""
+import os, json, time, requests
+T = os.environ["BETSAPI_TOKEN"]; H = "https://api.b365api.com"
+log = []
+def call(path, **p):
+    r = requests.get(f"{H}/{path}", params={**p, "token": T}, timeout=60)
+    try: j = r.json()
+    except Exception: j = {"_nonjson": r.text[:200]}
+    fn = f"{path.replace('/','_')}__{'_'.join(f'{k}-{v}' for k,v in p.items())}.json"
+    json.dump(j, open(fn, "w"))
+    res = j.get("results") if isinstance(j, dict) else None
+    summ = dict(endpoint=f"GET {path}", params=p, http=r.status_code, success=j.get("success") if isinstance(j, dict) else None,
+                error=j.get("error") if isinstance(j, dict) else None, error_detail=j.get("error_detail") if isinstance(j, dict) else None,
+                n_results=(len(res) if isinstance(res, list) else (len(res) if isinstance(res, dict) else None)), bytes=len(r.content), file=fn)
+    log.append(summ); print(json.dumps(summ)); time.sleep(0.3); return j
+EV = "6639170"  # 2023_01 DET-KC (BetsAPI event id)
+v = call("v1/event/view", event_id=EV)
+fi = None
+try:
+    r0 = v["results"][0]; fi = r0.get("bet365_id"); print("bet365_id field:", fi, "keys:", sorted(r0.keys()))
+except Exception as e: print("view err", e)
+call("v1/bet365/result", event_id=fi or EV)
+if fi:
+    for ver in ("v1", "v2", "v3", "v4"):
+        call(f"{ver}/bet365/prematch", FI=fi)
+    call("v4/bet365/prematch", FI=fi, raw=1)
+    call("v1/bet365/event", FI=fi)
+call("v2/event/odds/summary", event_id=EV)
+j = call("v2/event/odds", event_id=EV, source="bet365")
+try: print("odds markets:", sorted(j["results"]["odds"].keys()))
+except Exception: pass
+for m in ("4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "20"):
+    call("v2/event/odds", event_id=EV, source="bet365", odds_market=m)
+call("v1/bet365/upcoming", sport_id=12, league_id="10037219", day="20230910")
+call("v1/bet365/upcoming", sport_id=12, day="20230910")
+call("v1/event/history", event_id=EV)
+call("v1/event/stats_trend", event_id=EV)
+call("v1/event/lineup", event_id=EV)
+json.dump(log, open("probe_log.json", "w"), indent=1)

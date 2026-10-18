@@ -1,0 +1,41 @@
+{
+ "solo_tackles_under": {
+  "games": 11,
+  "bet365_players": 140,
+  "oddsapi_players": 126,
+  "overlap_players_same_snapshot": 178,
+  "same_line_share": 0.865,
+  "bet365_hold_median": 0.0725,
+  "under_price_adv_vs_median_book": 0.0124,
+  "n_under": 154,
+  "over_price_adv_vs_median_book": -0.0175,
+  "n_over": 154,
+  "under_bet365_better_share": 0.578
+ },
+ "tackles_assists_under": {
+  "games": 0,
+  "bet365_players": 0,
+  "oddsapi_players": 127,
+  "overlap_players_same_snapshot": 0,
+  "same_line_share": null,
+  "bet365_hold_median": null,
+  "under_price_adv_vs_median_book": null,
+  "n_under": 0,
+  "over_price_adv_vs_median_book": null,
+  "n_over": 0,
+  "under_bet365_better_share": null
+ },
+ "rec_yds_over": {
+  "games": 0,
+  "bet365_players": 0,
+  "oddsapi_players": 162,
+  "overlap_players_same_snapshot": 0,
+  "same_line_share": null,
+  "bet365_hold_median": null,
+  "under_price_adv_vs_median_book": null,
+  "n_under": 0,
+  "over_price_adv_vs_median_book": null,
+  "n_over": 0,
+  "under_bet365_better_share": null
+ }
+}

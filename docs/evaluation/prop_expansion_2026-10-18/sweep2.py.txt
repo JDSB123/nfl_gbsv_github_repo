@@ -1,0 +1,196 @@
+"""Prop-expansion sweep (2026-10-18). Pre-registered; market lines are never projection inputs.
+
+Projection per market (stats only): EWMA(alpha) of the player's graded stat over prior played games
+(>=3), x (recent 2-game snap share / EWMA snap share)^beta (clipped 0.5-1.5), x q_mult if the player
+is listed Questionable/Doubtful on that week's injury report. (alpha, beta, q_mult) tuned per market
+on <=2022 MAE only (grid alpha .05/.1/.2/.3, beta 0/.5/1, q 1/.9/.8).
+P(over/under) = empirical outcome distribution of the 500 nearest <=2022 projections (same market).
+Rule (fixed, not tuned on lines): bet the side with the larger edge if edge >= 0.04 vs the median
+main-book (DK/FD/MGM/Caesars) implied probability at the modal line of the snapshot; one bet per
+player-market-game. Snapshots tested separately: T-24h, T-6h. Graded on ESPN box (DNP -> void,
+pushes dropped). CLV = implied(close median, same line & side) - implied(bet). Test 2023-25 once;
+2026 wk1-5 holdout reported only. Gate: win > breakeven at actual prices, z >= Bonferroni-adjusted
+critical value (one-sided alpha 0.02275 / number of cells tested), CLV > 0.
+"""
+import glob, gzip, json, math, os, re, pickle
+import numpy as np, pandas as pd
+from scipy.stats import norm
+
+C = '/workspace/paper_trade/nflverse_cache/'
+OUT = '/workspace/propexp/out'; os.makedirs(OUT, exist_ok=True)
+def nk(s):
+    s = re.sub(r'\b(jr|sr|ii|iii|iv|v)\b\.?', '', str(s).lower()); return re.sub(r'[^a-z]', '', s)
+
+# ---------- stats (ESPN box), snaps, injuries ----------
+P = pd.read_pickle('/workspace/propsweep/espn_players.pkl'); P['nk'] = P.name.map(nk)
+P = P.groupby(['game_id', 'nk'], as_index=False).sum(numeric_only=True)
+sn = pd.concat([pd.read_csv(C + f'snap_counts_{s}.csv', usecols=['game_id', 'season', 'week', 'player', 'team',
+     'offense_snaps', 'offense_pct', 'defense_snaps', 'defense_pct', 'st_snaps']) for s in range(2015, 2027)])
+sn['nk'] = sn.player.map(nk)
+sn = sn[(sn.offense_snaps + sn.defense_snaps + sn.st_snaps) > 0]
+sn = sn.sort_values('offense_snaps').drop_duplicates(['game_id', 'nk'], keep='last')
+g = pd.read_csv(C + 'games.csv', low_memory=False)[['game_id', 'gameday']]
+D = sn.merge(g, on='game_id').merge(P.drop(columns=['season', 'week'], errors='ignore'), on=['game_id', 'nk'], how='left')
+inj = pd.concat([pd.read_csv(C + f'injuries_{s}.csv', usecols=['season', 'week', 'team', 'full_name', 'report_status'])
+                 for s in range(2015, 2027) if os.path.exists(C + f'injuries_{s}.csv')])
+inj['nk'] = inj.full_name.map(nk)
+inj['q'] = inj.report_status.isin(['Questionable', 'Doubtful']).astype(int)
+inj = inj.groupby(['season', 'week', 'team', 'nk']).q.max().reset_index()
+D = D.merge(inj, on=['season', 'week', 'team', 'nk'], how='left'); D['q'] = D.q.fillna(0)
+D = D.sort_values(['gameday', 'game_id']).reset_index(drop=True)
+f = lambda c: D[c].fillna(0) if c in D else pd.Series(0.0, index=D.index)
+TD = f('rushing.rushingTouchdowns') + f('receiving.receivingTouchdowns') + f('kickReturns.kickReturnTouchdowns') + f('puntReturns.puntReturnTouchdowns')
+STAT = {'player_pass_yds': f('passing.passingYards'), 'player_pass_attempts': f('passing.passingAttempts'),
+        'player_pass_completions': f('passing.completions'), 'player_pass_tds': f('passing.passingTouchdowns'),
+        'player_pass_interceptions': f('passing.interceptions'), 'player_pass_longest_completion': f('passing.longPassing') if 'passing.longPassing' in D else None,
+        'player_rush_yds': f('rushing.rushingYards'), 'player_rush_attempts': f('rushing.rushingAttempts'),
+        'player_rush_longest': f('rushing.longRushing'), 'player_reception_yds': f('receiving.receivingYards'),
+        'player_receptions': f('receiving.receptions'), 'player_reception_longest': f('receiving.longReception'),
+        'player_rush_reception_yds': f('rushing.rushingYards') + f('receiving.receivingYards'),
+        'player_pass_rush_yds': f('passing.passingYards') + f('rushing.rushingYards'),
+        'player_anytime_td': TD, 'player_kicking_points': f('kicking.totalKickingPoints'),
+        'player_field_goals': f('kicking.fieldGoalsMade'), 'player_pats': f('kicking.extraPointsMade'),
+        'player_sacks': f('defensive.sacks'), 'player_solo_tackles': f('defensive.soloTackles'),
+        'player_tackles_assists': f('defensive.totalTackles')}
+STAT = {k: v for k, v in STAT.items() if v is not None}
+FAM = {'pass': 'passing.passingAttempts', 'rush': 'rushing.rushingAttempts', 'rec': 'receiving.receivingTargets',
+       'kick': 'kicking.fieldGoalAttempts', 'def': 'defensive.totalTackles'}
+def fam(m):
+    if m in ('player_anytime_td', 'player_rush_reception_yds'): return 'rec'
+    if 'pass' in m: return 'pass'
+    if any(k in m for k in ('kicking', 'field', 'pats')): return 'kick'
+    if any(k in m for k in ('tackle', 'sack')): return 'def'
+    if 'recep' in m: return 'rec'
+    return 'rush'
+SNAP = {'pass': 'offense_pct', 'rush': 'offense_pct', 'rec': 'offense_pct', 'def': 'defense_pct', 'kick': None}
+
+def ewma(x, keys, a):
+    out = np.full(len(x), np.nan); cnt = np.zeros(len(x)); st = {}
+    for i, (k, v) in enumerate(zip(keys, x)):
+        s = st.get(k)
+        if s: out[i] = s[0]; cnt[i] = s[1]
+        st[k] = (v if not s else s[0] * (1 - a) + v * a, (s[1] if s else 0) + 1)
+    return out, cnt
+def recent2(x, keys):
+    out = np.full(len(x), np.nan); st = {}
+    for i, (k, v) in enumerate(zip(keys, x)):
+        h = st.get(k, [])
+        if h: out[i] = np.mean(h[-2:])
+        st[k] = (h + [v])[-2:]
+    return out
+
+keys = D.nk.values; TUNE = {}; PROJ = {}
+for m, y in STAT.items():
+    fm = fam(m); fcol = FAM[fm]
+    act = (D[fcol].fillna(0) > 0) if fcol in D else pd.Series(False, index=D.index)
+    ever = act.astype(int).groupby(D.nk).transform(lambda x: x.cummax().shift(fill_value=0)).astype(bool).values
+    sc = SNAP[fm]
+    if sc:
+        s_ew = {a: ewma(D[sc].fillna(0).values, keys, a)[0] for a in (.05, .1, .2, .3)}
+        s_r2 = recent2(D[sc].fillna(0).values, keys)
+    best = None
+    for a in (.05, .1, .2, .3):
+        base, cnt = ewma(y.values, keys, a)
+        ratio = np.clip(s_r2 / np.where(s_ew[a] > 0, s_ew[a], np.nan), .5, 1.5) if sc else np.ones(len(D))
+        ratio = np.where(np.isnan(ratio), 1.0, ratio)
+        for beta in ((0, .5, 1) if sc else (0,)):
+            for qm in (1, .9, .8):
+                pr = base * ratio ** beta * np.where(D.q.values > 0, qm, 1.0)
+                ok = (cnt >= 3) & (D.season.values <= 2022) & ever
+                mae = np.mean(np.abs(y.values[ok] - pr[ok]))
+                if best is None or mae < best[0]: best = (mae, a, beta, qm, pr, cnt)
+    mae, a, beta, qm, pr, cnt = best
+    TUNE[m] = dict(alpha=a, beta=beta, q_mult=qm, mae_le2022=round(mae, 3))
+    PROJ[m] = pd.DataFrame({'game_id': D.game_id, 'nk': D.nk, 'season': D.season, 'proj': pr, 'n': cnt, 'y': y.values, 'ever': ever})
+print(json.dumps(TUNE, indent=0))
+
+# ---------- quotes ----------
+def parse(paths, tag_map):
+    rows = []
+    for fpath in paths:
+        gid, tag = os.path.basename(fpath)[:-8].split('__')
+        tag = tag_map.get(tag, tag)
+        try: e = json.load(gzip.open(fpath, 'rt')).get('data') or {}
+        except Exception: continue
+        for b in e.get('bookmakers', []):
+            for mk in b['markets']:
+                for o in mk['outcomes']:
+                    rows.append((gid, tag, b['key'], mk['key'], o['name'], o.get('description'), o.get('point'), o.get('price')))
+    return pd.DataFrame(rows, columns='game_id tag book market name player point price'.split())
+Q = pd.concat([pd.read_pickle('/workspace/soft/quotes.pkl'), pd.read_pickle('/workspace/soft/quotes2.pkl')])[
+    'game_id tag book market name player point price'.split()]
+Q6 = parse(glob.glob('/workspace/propexp/t6/*__t6.json.gz'), {})
+QT6 = parse(glob.glob('/workspace/tackle_coverage/hist/*__t6.json.gz'), {})
+Q = pd.concat([Q, Q6, QT6], ignore_index=True)
+MB = ['draftkings', 'fanduel', 'betmgm', 'williamhill_us']
+Q = Q[Q.player.notna() & Q.market.isin(list(STAT)) & Q.tag.isin(['t24', 't6', 'close'])].copy()
+Q['nk'] = Q.player.map(nk); Q['side'] = Q.name.map({'Over': 'O', 'Under': 'U', 'Yes': 'O', 'No': 'U'})
+Q.loc[Q.market == 'player_anytime_td', 'point'] = 0.5
+Q = Q[Q.side.notna() & Q.point.notna() & (Q.price.abs() >= 100)]
+Q['imp'] = np.where(Q.price > 0, 100 / (Q.price + 100), -Q.price / (-Q.price + 100))
+INV = Q.assign(season=Q.game_id.str[:4]).groupby(['market', 'tag', 'season']).agg(games=('game_id', 'nunique'), players=('nk', 'nunique'), quotes=('price', 'size')).reset_index()
+INV.to_csv(f'{OUT}/inventory_quotes.csv', index=False)
+QM = Q[Q.book.isin(MB)]
+CL = QM[QM.tag == 'close'].groupby(['game_id', 'market', 'nk', 'point', 'side']).imp.median().rename('cimp').reset_index().rename(columns={'point': 'line'})
+
+def priced(T):
+    bk = T.pivot_table(index=['game_id', 'market', 'nk', 'book', 'point'], columns='side', values='imp', aggfunc='median').dropna().reset_index()
+    bk['bal'] = (bk.O - bk.U).abs(); bk = bk.sort_values('bal').groupby(['game_id', 'market', 'nk', 'book']).head(1)
+    mode = bk.groupby(['game_id', 'market', 'nk']).point.agg(lambda s: s.value_counts().idxmax()).rename('line').reset_index()
+    atd = T[T.market == 'player_anytime_td'][['game_id', 'market', 'nk']].drop_duplicates().assign(line=0.5)
+    mode = pd.concat([mode[mode.market != 'player_anytime_td'], atd])
+    T = T.merge(mode, on=['game_id', 'market', 'nk']); T = T[T.point == T.line]
+    px = T.groupby(['game_id', 'market', 'nk', 'line', 'side']).agg(imp=('imp', 'median'), nb=('book', 'nunique')).reset_index()
+    px = px.merge(CL, on=['game_id', 'market', 'nk', 'line', 'side'], how='left')
+    W = px.pivot_table(index=['game_id', 'market', 'nk', 'line'], columns='side', values=['imp', 'cimp']).reset_index()
+    W.columns = ['_'.join([c for c in col if c]) for col in W.columns]
+    if 'imp_U' not in W: W['imp_U'] = np.nan
+    ov = W.imp_O + W.imp_U
+    return W[(W.market == 'player_anytime_td') | ((ov >= 1.0) & (ov <= 1.15))]
+
+def bets_for(W):
+    out = []
+    for m in STAT:
+        pj = PROJ[m]; pool = pj[(pj.season <= 2022) & (pj.n >= 3) & pj.ever].sort_values('proj')
+        pp, py = pool.proj.values, pool.y.values
+        w = W[W.market == m].merge(pj[['game_id', 'nk', 'season', 'proj', 'n', 'y']], on=['game_id', 'nk'], how='left')
+        for r in w.itertuples():
+            if pd.isna(r.y) or not (r.n >= 3) or pd.isna(r.proj): continue
+            i = np.searchsorted(pp, r.proj); ys = py[max(0, i - 250):min(len(pp), i + 250)]
+            po = (ys > r.line).mean(); pu = (ys < r.line).mean(); pv = 1 - po - pu
+            if pv < 1: po, pu = po / (1 - pv), pu / (1 - pv)
+            for side, p in (('O', po), ('U', pu)):
+                imp = getattr(r, f'imp_{side}', np.nan)
+                if pd.isna(imp): continue
+                out.append(dict(market=m, side=side, game_id=r.game_id, nk=r.nk, season=r.season, line=r.line, proj=r.proj,
+                                p=p, imp=imp, cimp=getattr(r, f'cimp_{side}', np.nan), edge=p - imp, y=r.y))
+    B = pd.DataFrame(out)
+    B = B[B.edge >= 0.04].sort_values('edge').groupby(['game_id', 'market', 'nk']).tail(1)
+    B['res'] = np.where(B.side == 'O', np.sign(B.y - B.line), np.sign(B.line - B.y)); B = B[B.res != 0]
+    B['win'] = (B.res > 0).astype(int); B['profit'] = np.where(B.win == 1, 1 / B.imp - 1, -1); B['clv'] = B.cimp - B.imp
+    return B
+
+ALL = []
+for snap in ('t24', 't6'):
+    B = bets_for(priced(QM[QM.tag == snap])); B['snapshot'] = snap; ALL.append(B)
+B = pd.concat(ALL); B.to_csv(f'{OUT}/bets.csv.gz', index=False)
+def summ(x):
+    n = len(x)
+    if n == 0: return dict(n=0)
+    w = x.win.sum(); z = (w - x.imp.sum()) / math.sqrt((x.imp * (1 - x.imp)).sum())
+    return dict(n=n, games=int(x.game_id.nunique()), win=round(w / n, 4), be=round(x.imp.mean(), 4), z=round(z, 2),
+                roi=round(x.profit.mean(), 4), clv=round(x.clv.mean(), 4), clv_n=int(x.clv.notna().sum()))
+rows = []
+for (m, s, snap), b in B.groupby(['market', 'side', 'snapshot']):
+    t = summ(b[b.season.between(2023, 2025)]); h = summ(b[b.season == 2026])
+    rows.append(dict(market=m, side=s, snapshot=snap, **t, **{f'h26_{k}': v for k, v in h.items()}))
+R = pd.DataFrame(rows)
+tested = R[R.n >= 30]; ncell = len(tested); zb = norm.isf(0.02275 / ncell)
+R['tested'] = R.n >= 30
+R['gate_raw'] = (R.win > R.be) & (R.z >= 2) & (R.clv > 0)
+R['gate_bonf'] = R.tested & (R.win > R.be) & (R.z >= zb) & (R.clv > 0)
+R = R.sort_values('z', ascending=False); R.to_csv(f'{OUT}/cells.csv', index=False)
+json.dump(dict(tune=TUNE, n_cells_tested=ncell, z_bonferroni=round(zb, 3), main_books=MB, edge_min=0.04), open(f'{OUT}/meta.json', 'w'), indent=1)
+pd.set_option('display.width', 250); pd.set_option('display.max_rows', 200)
+print('cells', ncell, 'zb', round(zb, 2))
+print(R[['market', 'side', 'snapshot', 'n', 'games', 'win', 'be', 'z', 'roi', 'clv', 'gate_raw', 'gate_bonf', 'h26_n', 'h26_z']].to_string(index=False))
