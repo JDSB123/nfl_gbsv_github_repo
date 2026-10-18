@@ -102,3 +102,23 @@ def test_grade_pick_matches_canonical_game_by_season_week() -> None:
     hist = {"p1": [{"season": 2026, "week": 6, "game_id": "2026_06_SEA_DEN", "yds": 55.0}]}
     r.grade_pick(pick, hist, None)
     assert pick["status"] == "won" and pick["actual"] == 55.0
+
+
+def test_rec_yds_dnp_voids_once_team_week_is_final() -> None:
+    from gbsv_nfl.props import rec_yds_over as r
+
+    pick: dict[str, Any] = {
+        "player_id": "00-0040715",
+        "game_id": "nfl-g",
+        "season": 2026,
+        "week": 6,
+        "team": "NYG",
+        "line": 9.5,
+        "price": -115,
+    }
+    hist = {"other": [{"season": 2026, "week": 6, "game_id": "x", "team": "NO", "yds": 5.0}]}
+    r.grade_pick(pick, hist, None)
+    assert "status" not in pick  # NYG not final yet
+    hist["mate"] = [{"season": 2026, "week": 6, "game_id": "x", "team": "NYG", "yds": 40.0}]
+    r.grade_pick(pick, hist, None)
+    assert pick["status"] == "void" and pick["void_reason"].startswith("dnp")

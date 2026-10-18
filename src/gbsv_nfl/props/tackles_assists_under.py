@@ -40,6 +40,7 @@ import httpx
 
 from gbsv_nfl.props import solo_tackles_under as solo
 from gbsv_nfl.props.rec_yds_over import (
+    _load_week_stats,
     _Store,
     _team_id,
     implied,
@@ -55,6 +56,7 @@ BOOKS: tuple[str, ...] = (*MAIN_BOOKS, *solo.EXTRA_BOOKS)
 ALPHA = 0.2
 MIN_PRIOR_GAMES = 3
 EDGE_MIN = 0.04
+GRADE_AFTER_HOURS = solo.GRADE_AFTER_HOURS
 K_HALF = 250
 OVERROUND = (1.0, 1.15)
 PREFIX = "props/tackles_assists_under"
@@ -107,6 +109,74 @@ def probs(projection: float, line: float) -> tuple[float, float]:
     if pv < 1:
         po, pu = po / (1 - pv), pu / (1 - pv)
     return po, pu
+
+
+def outcome_median(projection: float) -> float:
+    """Median outcome of the K nearest 2015-22 projections.
+
+    The side is chosen in probability space at the price: tackle counts are right-skewed,
+    so with an EWMA mean just above the line the median outcome (and P(under)) can still
+    sit below it. Publishing the median next to the mean shows why such an Under is
+    consistent with the projection.
+    """
+    pp, py = pool()
+    i = bisect.bisect_left(pp, projection)
+    ys = sorted(py[max(0, i - K_HALF) : min(len(pp), i + K_HALF)])
+    return float(statistics.median(ys))
+
+
+# ---------------------------------------------------------------- identity
+Identity = dict[str, dict[str, Any]]  # nk -> {"team", "player_id", "espn_id"}
+
+
+def player_identities(
+    season: int,
+    box: dict[str, Any],
+    data_dir: Path | None = None,
+) -> Identity:
+    """Latest team plus nflverse gsis id / ESPN athlete id per player key."""
+    out: Identity = {}
+    for g in sorted((box.get("games") or {}).values(), key=lambda g: int(g["week"])):
+        for r in g["rows"]:
+            ent = out.setdefault(nk(r["name"]), {})
+            team = _team_id(str(r.get("team") or ""))
+            if team:
+                ent["team"] = team
+            if r.get("espn_id"):
+                ent["espn_id"] = str(r["espn_id"])
+    if data_dir is not None:
+        try:
+            rows = _load_week_stats(season, data_dir / "cache" / "nflverse_stats")
+        except Exception:  # identity enrichment must never block picks
+            rows = []
+        by_key: dict[str, dict[str, str]] = {}
+        for row in rows:
+            try:
+                wk = int(row.get("week") or 0)
+            except ValueError:
+                continue
+            key = nk(row.get("player_display_name") or row.get("player_name") or "")
+            if key and wk >= int(by_key.get(key, {}).get("week") or 0):
+                by_key[key] = row
+        for key, row in by_key.items():
+            found = out.get(key)
+            team = _team_id(row.get("team") or "")
+            if found is None or not team or found.get("team") not in (None, team):
+                continue  # only attach a gsis id when the team agrees with ESPN
+            found["team"] = team
+            if row.get("player_id"):
+                found["player_id"] = row["player_id"]
+    return out
+
+
+def enrich_identity(pick: dict[str, Any], ids: Identity, teams: set[Any]) -> None:
+    ent = ids.get(nk(pick["player"])) or {}
+    team = ent.get("team")
+    if team and (not teams or team in teams) and not pick.get("team"):
+        pick["team"] = team
+    for k in ("player_id", "espn_id"):
+        if ent.get(k) and not pick.get(k) and pick.get("team") == team:
+            pick[k] = ent[k]
 
 
 # ---------------------------------------------------------------- state / history
@@ -289,6 +359,7 @@ def compute_picks(
     state: State,
     now: datetime,
     ambiguous: frozenset[str] = frozenset(),
+    ids: Identity | None = None,
 ) -> list[dict[str, Any]]:
     priced_snap = solo.pricing_snapshot(quotes)
     if priced_snap is None:
@@ -330,6 +401,7 @@ def compute_picks(
                 "best_book": best_book,
                 "best_price": books[best_book],
                 "projection": round(float(st[0]), 3),
+                "projection_median": outcome_median(float(st[0])),
                 "prior_games": int(st[1]),
                 "priced_at_utc": t24["snap_utc"],
                 "price_snapshot": snap_tag,
@@ -337,6 +409,8 @@ def compute_picks(
                 "status": "pending",
             }
         )
+        enrich_identity(picks[-1], ids or {}, {quotes.get("home"), quotes.get("away")} - {None})
+        picks[-1]["identity_checked"] = True
     return picks
 
 
@@ -414,15 +488,26 @@ def publish_and_grade(
         priced = solo.pricing_snapshot(quotes) if quotes else None
         if quotes and priced and gid not in ledger["games_priced"]:
             state = season_state(box(), snaps(), int(quotes["week"]))
-            for pick in compute_picks(quotes, state, now, ambiguous_names(box())):
+            ids = player_identities(season, box(), data_dir)
+            for pick in compute_picks(quotes, state, now, ambiguous_names(box()), ids):
                 ledger["picks"].setdefault(pick["pick_id"], pick)
             ledger["games_priced"][gid] = priced[1]["snap_utc"]
             changed = True
         for pick in ledger["picks"].values():
             if pick["game_id"] != gid or pick["status"] != "pending":
                 continue
+            if quotes and not pick.get("identity_checked"):
+                if "ids" not in cache:
+                    cache["ids"] = player_identities(season, box(), data_dir)
+                pick["identity_checked"] = True
+                enrich_identity(
+                    pick, cache["ids"], {quotes.get("home"), quotes.get("away")} - {None}
+                )
+                if "projection_median" not in pick and pick.get("projection") is not None:
+                    pick["projection_median"] = outcome_median(float(pick["projection"]))
+                changed = True  # identity_checked (and any ids found) must persist
             kickoff = datetime.fromisoformat(pick["kickoff_utc"])
-            if now < kickoff + timedelta(hours=5):
+            if now < kickoff + timedelta(hours=GRADE_AFTER_HOURS):
                 continue
             grade_pick(pick, box(), snaps(), quotes)
             if pick["status"] == "pending" and now > kickoff + timedelta(days=5):

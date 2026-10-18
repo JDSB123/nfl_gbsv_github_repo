@@ -136,3 +136,11 @@ def test_name_collision_and_fliff_excluded() -> None:
     ]
     assert s.is_ambiguous(rows) and not s.is_ambiguous(rows[:1])
     assert "fliff" not in s.BOOKS and "fliff" in s.EXCLUDED_BOOKS
+
+
+def test_projection_median_explains_under_above_mean() -> None:
+    from gbsv_nfl.props import solo_tackles_under as s
+
+    # Akeem Davis-Gaither 2026-10-18: EWMA 3.631 vs 3.5 Under; P(over) < 0.5 at the price.
+    assert s.prob_over(3.631, 3.5) < 0.5
+    assert s.projection_median(3.631) < 3.631

@@ -331,7 +331,17 @@ def grade_pick(
         or (r["season"] == pick["season"] and r["week"] == pick["week"])
     ]
     if not rows:
-        return  # not final / did not play yet; voided after 4 days by caller
+        team = pick.get("team")
+        team_final = bool(team) and any(
+            r["season"] == pick["season"] and r["week"] == pick["week"] and r["team"] == team
+            for player_rows in hist.values()
+            for r in player_rows
+        )
+        if team_final:
+            # The team's week is published but the player has no row: inactive / DNP.
+            pick["status"] = "void"
+            pick["void_reason"] = "dnp: not in nflverse weekly stats for a final game"
+        return  # otherwise not final yet; voided after 4 days by caller
     actual = rows[0]["yds"]
     pick["actual"] = actual
     pick["status"] = (

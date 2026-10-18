@@ -70,8 +70,19 @@ def test_publish_freeze_grade_zero_and_dnp(tmp_path: Path, monkeypatch: pytest.M
     snaps = {w: {"joelinebacker"} for w in range(1, 7)}
     monkeypatch.setattr(solo, "refresh_season_box_scores", lambda *a, **k: box)
     monkeypatch.setattr(t, "load_snap_weeks", lambda *a, **k: snaps)
+    stats = [
+        {
+            "player_id": "00-0099999",
+            "player_display_name": "Joe Linebacker",
+            "team": "KC",
+            "week": "6",
+        }
+    ]
+    monkeypatch.setattr(t, "_load_week_stats", lambda *a, **k: stats)
     out = t.publish_and_grade(2026, ["nfl-g7"], tmp_path, now=kick - timedelta(hours=23))
     (pick,) = out["picks"]
+    assert pick["team"] == "KC" and pick["player_id"] == "00-0099999"
+    assert pick["projection_median"] <= pick["projection"] + 1
     assert pick["side"] == "Under" and pick["line"] == 7.5 and pick["edge"] >= t.EDGE_MIN
     assert pick["implied_prob"] == pytest.approx(1 / 1.95, abs=2e-3)
     # frozen
@@ -118,3 +129,30 @@ def test_ambiguous_names_and_fliff_ignored() -> None:
     }
     priced = t.price_player(sides)
     assert priced is not None and priced["imp_over"] == pytest.approx(110 / 210)
+
+
+def test_under_with_mean_above_line_is_probability_not_side_bug() -> None:
+    # Jarvis Brownlee 2026-10-18: EWMA 3.728 vs line 3.5. Counts are right-skewed, so the
+    # median outcome of comparable projections is below the line and P(under) > 0.5.
+    po, pu = t.probs(3.728, 3.5)
+    assert pu > 0.5 > po
+    assert t.outcome_median(3.728) < 3.5
+
+
+def test_identity_backfill_on_existing_pending_pick() -> None:
+    box = {
+        "games": {
+            "e": {
+                "week": 6,
+                "teams": ["DAL", "GB"],
+                "rows": [{"name": "DaRon Bland", "team": "DAL", "espn_id": "4360174"}],
+            }
+        }
+    }
+    ids = t.player_identities(2026, box, None)
+    pick: dict[str, Any] = {"player": "DaRon Bland"}
+    t.enrich_identity(pick, ids, {"DAL", "GB"})
+    assert pick == {"player": "DaRon Bland", "team": "DAL", "espn_id": "4360174"}
+    other: dict[str, Any] = {"player": "DaRon Bland"}
+    t.enrich_identity(other, ids, {"KC", "BUF"})  # team not in this game -> no identity
+    assert "team" not in other

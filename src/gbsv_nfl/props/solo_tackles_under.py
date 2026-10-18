@@ -21,6 +21,7 @@ import csv
 import gzip
 import json
 import logging
+import statistics
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -66,6 +67,7 @@ T6_WINDOW_HOURS = (5.5, 6.5)
 ALPHA = 0.1
 MIN_PRIOR_GAMES = 3
 EDGE_MIN = 0.04
+GRADE_AFTER_HOURS = 5  # ESPN only lists completed games; 5h covers OT + box lag
 PREFIX = "props/solo_tackles_under"
 ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary"
@@ -103,6 +105,12 @@ def ratio_quantiles() -> list[float]:
         path = Path(__file__).with_name("solo_tackles_ratio_quantiles.json")
         _RATIOS = [float(v) for v in json.loads(path.read_text())["quantiles"]]
     return _RATIOS
+
+
+def projection_median(projection: float) -> float:
+    """Median outcome implied by the ratio quantiles (the side is chosen on P at the price)."""
+    q = sorted(ratio_quantiles())
+    return round(projection * statistics.median(q), 3)
 
 
 def prob_over(projection: float, line: float) -> float:
@@ -230,18 +238,20 @@ def parse_box_score(boxscore: dict[str, Any], season: int, week: int) -> list[di
                     total: float | None = float(stats.get("totalTackles"))  # type: ignore[arg-type]
                 except (TypeError, ValueError):
                     total = None
-                name = (a.get("athlete") or {}).get("displayName")
+                athlete = a.get("athlete") or {}
+                name = athlete.get("displayName")
                 if name:
-                    rows.append(
-                        {
-                            "season": season,
-                            "week": week,
-                            "team": abbr,
-                            "name": name,
-                            "solo": solo,
-                            "total": total,
-                        }
-                    )
+                    row: dict[str, Any] = {
+                        "season": season,
+                        "week": week,
+                        "team": abbr,
+                        "name": name,
+                        "solo": solo,
+                        "total": total,
+                    }
+                    if athlete.get("id"):
+                        row["espn_id"] = str(athlete["id"])
+                    rows.append(row)
     return rows
 
 
@@ -378,6 +388,7 @@ def compute_picks(
                 "team": _team_id(prior[-1]["team"]),
                 "market": MARKET,
                 "projection": round(proj, 3),
+                "projection_median": projection_median(proj),
                 "prior_games": len(prior),
                 "priced_at_utc": t24["snap_utc"],
                 "price_snapshot": snap_tag,
@@ -457,7 +468,7 @@ def publish_and_grade(
             if pick["game_id"] != gid or pick["status"] != "pending":
                 continue
             kickoff = datetime.fromisoformat(pick["kickoff_utc"])
-            if now < kickoff + timedelta(hours=5):
+            if now < kickoff + timedelta(hours=GRADE_AFTER_HOURS):
                 continue
             grade_pick(pick, box(), quotes)
             if pick["status"] == "pending" and now > kickoff + timedelta(days=4):
