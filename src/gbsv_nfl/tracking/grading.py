@@ -21,6 +21,7 @@ def grade_game_bets(
     q1_home: int | None = None,
     q1_away: int | None = None,
     graded_at_utc: datetime | None = None,
+    store: BetRecordStore | None = None,
 ) -> int:
     """Grade all bets for a completed game; returns count of graded bets.
 
@@ -38,7 +39,7 @@ def grade_game_bets(
     from datetime import UTC
 
     graded_at = (graded_at_utc or datetime.now(UTC)).astimezone(UTC)
-    store = BetRecordStore(data_dir)
+    store = store if store is not None else BetRecordStore(data_dir)
     records = store.for_game(game_id)
 
     if not records:

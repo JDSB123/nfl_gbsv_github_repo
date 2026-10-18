@@ -24,6 +24,7 @@ def attach_closing_lines(
     kickoff_utc: datetime,
     home_team_id: str,
     away_team_id: str,
+    store: BetRecordStore | None = None,
 ) -> int:
     """Attach closing lines to existing bet records for a game; returns update count.
 
@@ -33,7 +34,7 @@ def attach_closing_lines(
 
     Closing line is the last pre-kickoff two-sided quote on the same line.
     """
-    store = BetRecordStore(data_dir)
+    store = store if store is not None else BetRecordStore(data_dir)
     records = store.for_game(game_id)
     if not records:
         logger.debug("No bet records found for game %s", game_id)

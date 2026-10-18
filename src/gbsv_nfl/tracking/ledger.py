@@ -16,6 +16,8 @@ import logging
 import os
 import sqlite3
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -152,9 +154,7 @@ class BetRecord:
             result_segment_home=data.get("result_segment_home"),
             result_segment_away=data.get("result_segment_away"),
             graded_at_utc=(
-                datetime.fromisoformat(data["graded_at_utc"])
-                if data.get("graded_at_utc")
-                else None
+                datetime.fromisoformat(data["graded_at_utc"]) if data.get("graded_at_utc") else None
             ),
             clv_points=data.get("clv_points"),
             clv_probability=data.get("clv_probability"),
@@ -198,7 +198,7 @@ class ClvSummary:
 
 class BetRecordStore:
     """Append-only storage for paper-trade bet records.
-    
+
     Production: Blob-backed SQLite with lock-protected merge-append.
     Local dev: Local SQLite without blob sync.
     """
@@ -209,6 +209,53 @@ class BetRecordStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.local_path = root / "tracking" / "bet_ledger.sqlite3"
+        # Set inside batch() (or a single blob update): the downloaded working copy
+        # that reads and updates use instead of local_path.
+        self._session_path: Path | None = None
+        self._session_dirty = False
+
+    def _db_path(self) -> Path:
+        return self._session_path if self._session_path is not None else self.local_path
+
+    def _discard_read_copy(self, path: Path) -> None:
+        if path not in (self.local_path, self._session_path):
+            path.unlink(missing_ok=True)
+
+    @contextmanager
+    def batch(self) -> Iterator["BetRecordStore"]:
+        """Hold the ledger lock and one downloaded copy for many reads/updates.
+
+        Downloads the blob ledger once, applies every update_closing/update_result
+        and for_game read to that copy, and uploads once on exit (only if something
+        changed). Without blob storage this is a no-op over the local ledger.
+        """
+        if self._session_path is not None or not self._blob_configured():
+            yield self
+            return
+        clients = self._get_blob_clients()
+        if clients is None:
+            yield self
+            return
+        from gbsv_nfl.concurrency.locks import DistributedLock
+
+        blob_service, container_name = clients
+        lock_blob_client = blob_service.get_blob_client(container_name, self.LOCK_BLOB)
+        ledger_blob_client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+        lock = DistributedLock(lock_blob_client, "tracking-ledger", duration_seconds=60)
+        lock.acquire(wait=True, wait_timeout_seconds=30)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+            tmp_path = Path(tmp_file.name)
+        try:
+            tmp_path.write_bytes(ledger_blob_client.download_blob().readall())
+            self._session_path, self._session_dirty = tmp_path, False
+            yield self
+            if self._session_dirty:
+                ledger_blob_client.upload_blob(tmp_path.read_bytes(), overwrite=True)
+                logger.info("Uploaded ledger to blob after batch update")
+        finally:
+            self._session_path, self._session_dirty = None, False
+            tmp_path.unlink(missing_ok=True)
+            lock.release()
 
     def _blob_configured(self) -> bool:
         """Check if blob storage is configured."""
@@ -244,7 +291,7 @@ class BetRecordStore:
 
     def persist(self, records: tuple[BetRecord, ...]) -> tuple[int, int]:
         """Persist bet records with blob-backed lock-protected merge.
-        
+
         Returns (inserted, duplicate) counts.
         """
         if not self._blob_configured():
@@ -345,7 +392,7 @@ class BetRecordStore:
         closing_timestamp_utc: datetime,
     ) -> bool:
         """Update closing line for a bet record; returns True if updated."""
-        if not self._blob_configured():
+        if self._session_path is not None or not self._blob_configured():
             return self._update_closing_local(
                 bet_id,
                 closing_bookmaker=closing_bookmaker,
@@ -374,8 +421,9 @@ class BetRecordStore:
         closing_timestamp_utc: datetime,
     ) -> bool:
         """Local-only update without blob sync."""
-        self.local_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.local_path)
+        db_path = self._db_path()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(db_path)
         try:
             self._initialize(connection)
             row = connection.execute(
@@ -392,9 +440,7 @@ class BetRecordStore:
                 record.implied_probability_book is not None
                 and closing_implied_probability is not None
             ):
-                clv_probability = (
-                    closing_implied_probability - record.implied_probability_book
-                )
+                clv_probability = closing_implied_probability - record.implied_probability_book
 
             updated = BetRecord(
                 bet_id=record.bet_id,
@@ -439,6 +485,7 @@ class BetRecordStore:
                 (json.dumps(updated.to_dict()), bet_id),
             )
             connection.commit()
+            self._session_dirty = True
             return True
         finally:
             connection.close()
@@ -485,14 +532,20 @@ class BetRecordStore:
                 logger.warning("No existing ledger in blob for closing update")
                 return False
 
-            result = self._update_closing_local(
-                bet_id,
-                closing_bookmaker=closing_bookmaker,
-                closing_line=closing_line,
-                closing_american_price=closing_american_price,
-                closing_implied_probability=closing_implied_probability,
-                closing_timestamp_utc=closing_timestamp_utc,
-            )
+            # Update the downloaded copy (the old code updated local_path, so the
+            # upload re-sent the unchanged blob and closing lines never persisted).
+            self._session_path = tmp_path
+            try:
+                result = self._update_closing_local(
+                    bet_id,
+                    closing_bookmaker=closing_bookmaker,
+                    closing_line=closing_line,
+                    closing_american_price=closing_american_price,
+                    closing_implied_probability=closing_implied_probability,
+                    closing_timestamp_utc=closing_timestamp_utc,
+                )
+            finally:
+                self._session_path, self._session_dirty = None, False
 
             if result:
                 merged_data = tmp_path.read_bytes()
@@ -518,7 +571,7 @@ class BetRecordStore:
         graded_at_utc: datetime,
     ) -> bool:
         """Update result for a bet record; returns True if updated."""
-        if not self._blob_configured():
+        if self._session_path is not None or not self._blob_configured():
             return self._update_result_local(
                 bet_id,
                 result=result,
@@ -553,8 +606,9 @@ class BetRecordStore:
         graded_at_utc: datetime,
     ) -> bool:
         """Local-only result update without blob sync."""
-        self.local_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.local_path)
+        db_path = self._db_path()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(db_path)
         try:
             self._initialize(connection)
             row = connection.execute(
@@ -618,12 +672,15 @@ class BetRecordStore:
                 (json.dumps(updated.to_dict()), bet_id),
             )
             connection.commit()
+            self._session_dirty = True
             return True
         finally:
             connection.close()
 
     def _get_read_connection(self) -> tuple[sqlite3.Connection, Path]:
         """Get a read connection, downloading from blob if configured."""
+        if self._session_path is not None:
+            return sqlite3.connect(self._session_path), self._session_path
         if not self._blob_configured():
             self.local_path.parent.mkdir(parents=True, exist_ok=True)
             return sqlite3.connect(self.local_path), self.local_path
@@ -659,8 +716,7 @@ class BetRecordStore:
             ).fetchall()
         finally:
             connection.close()
-            if tmp_path != self.local_path:
-                tmp_path.unlink(missing_ok=True)
+            self._discard_read_copy(tmp_path)
         return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
 
     def for_season(self, season: int) -> tuple[BetRecord, ...]:
@@ -675,8 +731,7 @@ class BetRecordStore:
             ).fetchall()
         finally:
             connection.close()
-            if tmp_path != self.local_path:
-                tmp_path.unlink(missing_ok=True)
+            self._discard_read_copy(tmp_path)
         return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
 
     def for_game(self, game_id: str) -> tuple[BetRecord, ...]:
@@ -691,8 +746,7 @@ class BetRecordStore:
             ).fetchall()
         finally:
             connection.close()
-            if tmp_path != self.local_path:
-                tmp_path.unlink(missing_ok=True)
+            self._discard_read_copy(tmp_path)
         return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
 
     def for_segment_market(self, segment: Segment, market: Market) -> tuple[BetRecord, ...]:
@@ -707,8 +761,7 @@ class BetRecordStore:
             ).fetchall()
         finally:
             connection.close()
-            if tmp_path != self.local_path:
-                tmp_path.unlink(missing_ok=True)
+            self._discard_read_copy(tmp_path)
         records = tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows)
         return tuple(r for r in records if r.segment == segment.value and r.market == market.value)
 
@@ -758,9 +811,7 @@ class BetRecordStore:
                 logger.warning("No existing ledger in blob for result update")
                 return False
 
-            # Temporarily set local_path to tmp for the local update
-            old_path = self.local_path
-            self.local_path = tmp_path
+            self._session_path = tmp_path
             try:
                 update_result = self._update_result_local(
                     bet_id,
@@ -773,7 +824,7 @@ class BetRecordStore:
                     graded_at_utc=graded_at_utc,
                 )
             finally:
-                self.local_path = old_path
+                self._session_path, self._session_dirty = None, False
 
             if update_result:
                 merged_data = tmp_path.read_bytes()
@@ -796,9 +847,7 @@ class BetRecordStore:
             "published_date TEXT NOT NULL, "
             "record_json TEXT NOT NULL)"
         )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS bet_records_by_game ON bet_records(game_id)"
-        )
+        connection.execute("CREATE INDEX IF NOT EXISTS bet_records_by_game ON bet_records(game_id)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS bet_records_by_season ON bet_records(season)"
         )
@@ -843,9 +892,7 @@ def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
     )
 
     beat_close_count = sum(
-        1
-        for r in records
-        if r.clv_probability is not None and r.clv_probability > 0
+        1 for r in records if r.clv_probability is not None and r.clv_probability > 0
     )
     beat_close_rate = beat_close_count / bets_with_closing if bets_with_closing > 0 else None
 
