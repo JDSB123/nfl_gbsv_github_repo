@@ -167,6 +167,19 @@ def week_totals(box: dict[str, Any]) -> dict[int, dict[str, float]]:
     return out
 
 
+def ambiguous_names(box: dict[str, Any]) -> frozenset[str]:
+    """Player keys seen on two different teams in the same week (name collisions)."""
+    seen: dict[tuple[int, str], str] = {}
+    out: set[str] = set()
+    for g in (box.get("games") or {}).values():
+        for r in g["rows"]:
+            key = (int(g["week"]), nk(r["name"]))
+            team = str(r.get("team"))
+            if seen.setdefault(key, team) != team:
+                out.add(key[1])
+    return frozenset(out)
+
+
 def season_state(box: dict[str, Any], snaps: dict[int, set[str]], before_week: int) -> State:
     """Seed state (through 2025) advanced through current-season weeks < ``before_week``."""
     state = seed_state()
@@ -240,7 +253,14 @@ def record_quotes_sink() -> Any:
 
 def price_player(sides: dict[str, dict[str, dict[str, float]]]) -> dict[str, Any] | None:
     """Modal balanced line and median implied probability per side (sweep pricing)."""
-    over, under = sides.get("Over") or {}, sides.get("Under") or {}
+
+    def keep(side: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+        return {
+            p: {b: v for b, v in books.items() if b not in solo.EXCLUDED_BOOKS}
+            for p, books in side.items()
+        }
+
+    over, under = keep(sides.get("Over") or {}), keep(sides.get("Under") or {})
     best_by_book: dict[str, tuple[float, str]] = {}
     for point in set(over) & set(under):
         for book in set(over[point]) & set(under[point]):
@@ -264,7 +284,12 @@ def _american_from_prob(p: float) -> float:
 
 
 # ---------------------------------------------------------------- picks
-def compute_picks(quotes: dict[str, Any], state: State, now: datetime) -> list[dict[str, Any]]:
+def compute_picks(
+    quotes: dict[str, Any],
+    state: State,
+    now: datetime,
+    ambiguous: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
     priced_snap = solo.pricing_snapshot(quotes)
     if priced_snap is None:
         return []
@@ -272,6 +297,8 @@ def compute_picks(quotes: dict[str, Any], state: State, now: datetime) -> list[d
     gid = quotes["game_id"]
     picks = []
     for player, sides in t24["lines"].items():
+        if nk(player) in ambiguous:
+            continue  # name collision across teams: never merge two players' tackles
         st = state.get(nk(player))
         if st is None or st[1] < MIN_PRIOR_GAMES:
             continue
@@ -387,7 +414,7 @@ def publish_and_grade(
         priced = solo.pricing_snapshot(quotes) if quotes else None
         if quotes and priced and gid not in ledger["games_priced"]:
             state = season_state(box(), snaps(), int(quotes["week"]))
-            for pick in compute_picks(quotes, state, now):
+            for pick in compute_picks(quotes, state, now, ambiguous_names(box())):
                 ledger["picks"].setdefault(pick["pick_id"], pick)
             ledger["games_priced"][gid] = priced[1]["snap_utc"]
             changed = True

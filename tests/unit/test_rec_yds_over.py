@@ -60,7 +60,7 @@ def test_record_publish_grade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
             "team": "KC",
             "name": "Joe Receiver",
         }
-        for w in range(1, 6)
+        for w in range(1, 7)
     ]
     hist = {"P1": rows}
     monkeypatch.setattr(r, "load_player_history", lambda season, cache: hist)

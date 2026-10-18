@@ -100,3 +100,21 @@ def test_seed_and_pool_load() -> None:
     assert len(t.seed_state()) > 1000
     pp, py = t.pool()
     assert len(pp) == len(py) > 100000 and pp == sorted(pp)
+
+
+def test_ambiguous_names_and_fliff_ignored() -> None:
+    from gbsv_nfl.props import tackles_assists_under as t
+
+    box = {
+        "games": {
+            "1": {"week": 3, "rows": [{"name": "Byron Young", "team": "LAR", "total": 4}]},
+            "2": {"week": 3, "rows": [{"name": "Byron Young", "team": "PHI", "total": 2}]},
+        }
+    }
+    assert t.ambiguous_names(box) == frozenset({t.nk("Byron Young")})
+    sides = {
+        "Over": {"5.5": {"fliff": 100.0, "draftkings": -110.0}},
+        "Under": {"5.5": {"fliff": 100.0, "draftkings": -110.0}},
+    }
+    priced = t.price_player(sides)
+    assert priced is not None and priced["imp_over"] == pytest.approx(110 / 210)

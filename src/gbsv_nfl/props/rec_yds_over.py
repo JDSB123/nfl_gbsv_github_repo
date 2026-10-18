@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 MARKET = "player_reception_yds"
 MAIN_BOOKS = ("pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us")
 ALPHA = 0.1
-MIN_PRIOR_GAMES = 3
+MIN_PRIOR_GAMES = 6  # 3 prior games produced implausible edges (2026-10-18 audit)
 EDGE_MIN = 0.04
 T24_WINDOW_HOURS = (22.0, 26.0)
 CLOSE_WINDOW_HOURS = 3.0
@@ -47,7 +47,7 @@ PREFIX = "props/rec_yds_over"
 RULES = {
     "market": MARKET,
     "side": "Over",
-    "projection": "EWMA(alpha=0.1) prior receiving yards, games with targets>0, >=3 prior",
+    "projection": "EWMA(alpha=0.1) prior receiving yards, games with targets>0, >=6 prior",
     "probability": "projection x 2015-22 actual/projection ratio quantiles",
     "price": "median main-book American price at T-24h snapshot (22-26h pre-kickoff)",
     "main_books": list(MAIN_BOOKS),
@@ -257,13 +257,17 @@ def compute_picks(
     gid = quotes["game_id"]
     teams = {quotes["home"], quotes["away"]}
     by_name: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    ambiguous: set[str] = set()
     for pid, rows in hist.items():
         prior = [r for r in rows if r["game_id"] != gid]
         if prior and _team_id(prior[-1]["team"]) in teams:
-            by_name[norm_name(prior[-1]["name"])] = (pid, prior)
+            key = norm_name(prior[-1]["name"])
+            if key in by_name and by_name[key][0] != pid:
+                ambiguous.add(key)
+            by_name[key] = (pid, prior)
     picks = []
     for player, sides in t24["lines"].items():
-        match = by_name.get(norm_name(player))
+        match = None if norm_name(player) in ambiguous else by_name.get(norm_name(player))
         if match is None:
             continue
         pid, prior = match

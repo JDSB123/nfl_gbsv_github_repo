@@ -55,7 +55,7 @@ def test_segments_filled_two_way_no_vig_and_pass() -> None:
     out = build_preview_segments(GAME, cells, pred, obs, NOW, KICK)
     sp = out["1h"]["spread"]
     assert sp["market_home_spread"] == -1.5 and sp["market_home_cover_prob"] == 0.5
-    assert sp["market_probability_method"] == "two_way_no_vig_median_main_books"
+    assert sp["market_probability_method"] == "two_way_no_vig_displayed_book"
     assert 0 < sp["home_cover_prob"] < 1 and sp["best_edge_side"] in {"home_cover", "away_cover"}
     assert sp["staking_policy"] == "PASS_GATE_NOT_MET" and 1 <= sp["fire_rating"] <= 5
     tot = out["1q"]["total"]
@@ -140,3 +140,32 @@ def test_segment_fire_thresholds_and_calibration() -> None:
     assert segment_fire_rating("fg", "moneyline", None) == 1
     # raw 1Q total over-skew is pulled back toward the realised rate
     assert calibrate("1q", "total", 0.6) < 0.55
+
+
+def test_segment_ml_follows_segment_margin_and_team_totals_sum() -> None:
+    from gbsv_nfl.pipeline.board_preview_segments import _block
+
+    # Home projected +4 in the 1H; market has home -385 / away +317.
+    mkt = {
+        "line": None,
+        "price_a": -385,
+        "price_b": 317,
+        "prob_a": 0.768,
+        "bookmaker": "pinnacle",
+        "books": ["pinnacle"],
+        "method": "two_way_no_vig_displayed_book",
+    }
+    b = _block("1h", "moneyline", [], mkt, 14.0, 10.0)
+    assert b["home_win_prob"] > 0.6
+    assert b["best_edge_side"] != "away_ml"  # no dog ML against the projected segment leader
+    tt = {
+        "line": 27.5,
+        "price_a": -110,
+        "price_b": -110,
+        "prob_a": 0.5,
+        "bookmaker": "pinnacle",
+        "books": ["pinnacle"],
+        "method": "two_way_no_vig_displayed_book",
+    }
+    h = _block("fg", "home_team_total", [], tt, 27.0, 21.0)
+    assert h["predicted_team_score"] == 27.0

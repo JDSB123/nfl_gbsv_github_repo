@@ -125,3 +125,14 @@ def test_ratio_quantiles_and_seed_load() -> None:
 def test_espn_weeks_include_playoffs() -> None:
     post = [w for w in s.ESPN_WEEKS if w[0] == 3]
     assert post == [(3, 1, 19), (3, 2, 20), (3, 3, 21), (3, 5, 22)]
+
+
+def test_name_collision_and_fliff_excluded() -> None:
+    from gbsv_nfl.props import solo_tackles_under as s
+
+    rows = [
+        {"season": 2026, "week": 1, "team": "LAR", "name": "Byron Young", "solo": 2.0},
+        {"season": 2026, "week": 1, "team": "PHI", "name": "Byron Young", "solo": 1.0},
+    ]
+    assert s.is_ambiguous(rows) and not s.is_ambiguous(rows[:1])
+    assert "fliff" not in s.BOOKS and "fliff" in s.EXCLUDED_BOOKS

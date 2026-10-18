@@ -82,7 +82,9 @@ def test_symmetric_probs_with_push() -> None:
 
 
 def test_zero_edge_is_coin_flip() -> None:
-    row = build_game_preview(GAME, CELLS, _pred(spread_edge=0.0, total_edge=0.0))
+    pred = _pred()
+    pred["ensemble"].update(home_margin=-2.5, total=40.5)  # projection exactly on the lines
+    row = build_game_preview(GAME, CELLS, pred)
     assert row["home_cover_prob"] == pytest.approx(0.5)
     assert row["over_prob"] == pytest.approx(row["under_prob"] + 0.0, abs=0.011)
 
@@ -91,3 +93,43 @@ def test_preview_without_prediction_or_market() -> None:
     row = build_game_preview(GAME, [], None)
     assert row["status"] == "preview" and row["fire_rating"] == 1
     assert row["home_cover_prob"] is None and row["best_edge_prob"] is None
+
+
+def _game_with(margin: float, total: float, over: int = -102, under: int = -118) -> dict[str, Any]:
+    cells = [
+        _cell("spread", 2.5, -110, -110),
+        _cell("total", 51.5, over, under),
+        _cell("moneyline", None, 124, -134),
+    ]
+    pred = _pred()
+    pred["ensemble"].update(home_margin=margin, total=total)
+    return build_game_preview(GAME, cells, pred)
+
+
+def test_projection_under_line_never_shows_over_edge() -> None:
+    # ARI@LAR: projected 49.4 vs 51.5. The market leans Under (no-vig over < 0.5).
+    row = _game_with(margin=-2.5, total=49.4, over=-102, under=-118)
+    assert row["over_prob"] < 0.5 and row["total_edge_pts"] == pytest.approx(-2.1)
+    assert row["over_edge_prob"] < 0
+    assert row["best_edge_side"] != "over"
+
+
+def test_shown_side_follows_projection_even_with_negative_edge() -> None:
+    # Projection slightly under; the market prices Under heavily, so the Under edge is < 0.
+    row = _game_with(margin=-2.5, total=51.3, over=120, under=-150)
+    assert row["total_edge_pts"] < 0 and row["under_edge_prob"] < 0
+    assert row["best_edge_side"] in (None, "under") and row["fire_rating"] == 1
+
+
+def test_prices_against_displayed_line() -> None:
+    row = _game_with(margin=1.0, total=55.0)
+    assert row["market_home_spread"] == 2.5 and row["spread_edge_pts"] == pytest.approx(3.5)
+    assert row["market_total"] == 51.5 and row["total_edge_pts"] == pytest.approx(3.5)
+
+
+def test_fire_monotone_in_edge() -> None:
+    from gbsv_nfl.pipeline.board_pricing import fire
+
+    edges = [i / 1000 for i in range(0, 200)]
+    ratings = [fire(e) for e in edges]
+    assert ratings == sorted(ratings) and fire(0.5, consistent=False) == 1
