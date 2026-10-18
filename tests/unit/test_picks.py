@@ -1265,14 +1265,14 @@ def test_pick_card_reads_configured_sql_store_with_latest_quote(
 
     from gbsv_nfl.evaluation.picks import _latest_quotes
 
-    kept = _latest_quotes(store, [_record()], NOW.replace(hour=0), NOW)
+    kept = _latest_quotes(cast(Any, store), [_record()], NOW.replace(hour=0), NOW)
     assert all(not o.is_live for o in kept)
     assert {o.provider_timestamp_utc for o in kept if o.market == Market.MONEYLINE} == {QUOTE_TS}
     newer_spread = _two_sided(
         segment=Segment.FULL_GAME, market=Market.SPREAD, p_home=0.5, line=-3.5
     )
     store.rows.extend(newer_spread)
-    kept = _latest_quotes(store, [_record()], NOW.replace(hour=0), NOW)
+    kept = _latest_quotes(cast(Any, store), [_record()], NOW.replace(hour=0), NOW)
     assert {o.line for o in kept if o.market == Market.SPREAD} == {-3.5, 3.5}
     assert result.payload["source_artifacts"]["observations"] == "_FakeSqlStore"
 
@@ -1285,7 +1285,7 @@ def test_pick_card_no_candidate_games_skips_store_read(
     store = _FakeSqlStore([])
     mock_schedules.return_value.fetch.return_value.records = ()  # type: ignore[attr-defined]
     result = build_today_pick_card(
-        tmp_path, season=2026, now_utc=NOW, lookahead_hours=24, observation_store=store
+        tmp_path, season=2026, now_utc=NOW, lookahead_hours=24, observation_store=cast(Any, store)
     )
     assert store.calls == []
     assert result.payload["pick_count"] == 0
