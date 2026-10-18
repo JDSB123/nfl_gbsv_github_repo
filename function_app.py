@@ -241,7 +241,7 @@ def _run_scheduled_odds_ingestion(
 
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"
-    r"(features|model_quality|predictions|pipeline_run)\.json)$"
+    r"(features|model_quality|predictions|pipeline_run|weather_forecast)\.json)$"
 )
 
 

@@ -35,6 +35,7 @@ from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
     build_preview_segments,
 )
+from gbsv_nfl.pipeline.forecast_weather import ForecastPick, load_snapshot, pick_forecast
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -181,7 +182,12 @@ def run_prediction_board(
         now,
     )
     stats_predictions = _stats_ensemble_predictions(
-        raw_store, schedule.records, selected, season, now
+        raw_store,
+        schedule.records,
+        selected,
+        season,
+        now,
+        forecasts=_forecast_picks(settings.gbsv_nfl_data_dir, selected, now),
     )
     games: list[CanonicalGame] = []
     prediction_rows: list[tuple[CanonicalGame, tuple[PredictionCell, ...]]] = []
@@ -339,10 +345,37 @@ def run_prediction_board(
     )
 
 
-def _to_rows(records: Any) -> list[GameRow]:
+def _forecast_picks(data_dir: Path, selected: Any, now: datetime) -> dict[str, ForecastPick]:
+    """Forecast weather per upcoming game, as of ``now``. Never raises."""
+    try:
+        from gbsv_nfl.storage.blob_sync import open_container
+
+        try:
+            container = open_container()
+        except Exception:  # blob is optional; local snapshot may still exist
+            container = None
+        snapshot = load_snapshot(data_dir, now, container)
+        picks: dict[str, ForecastPick] = {}
+        for rec in selected:
+            venue = getattr(rec.venue_observation, "venue_id", None)
+            pick = pick_forecast(snapshot, venue, rec.game.scheduled_start_utc, now)
+            if pick is not None:
+                picks[rec.game.game_id] = pick
+        return picks
+    except Exception as error:
+        logging.getLogger(__name__).warning("forecast weather unavailable: %s", error)
+        return {}
+
+
+def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> list[GameRow]:
+    """Schedule rows; upcoming games take forecast temp/wind when nflverse has none."""
     rows = []
     for r in records:
         g = r.game
+        temp, wind = r.temp, r.wind
+        pick = (forecasts or {}).get(g.game_id)
+        if pick is not None and temp is None and wind is None:
+            temp, wind = pick.temp, pick.wind
         rows.append(
             GameRow(
                 game_id=g.game_id,
@@ -357,8 +390,8 @@ def _to_rows(records: Any) -> list[GameRow]:
                 neutral=r.is_neutral_site,
                 roof=str(getattr(getattr(r.venue_observation, "roof", None), "value", "") or "")
                 or None,
-                temp=r.temp,
-                wind=r.wind,
+                temp=temp,
+                wind=wind,
                 home_qb=getattr(r, "home_qb_name", None),
                 away_qb=getattr(r, "away_qb_name", None),
                 div_game=bool(getattr(r, "div_game", False)),
@@ -368,8 +401,21 @@ def _to_rows(records: Any) -> list[GameRow]:
     return rows
 
 
+def _weather_input(rec: Any, pick: ForecastPick | None) -> dict[str, Any]:
+    if rec.temp is not None or rec.wind is not None:
+        return {"source": "nflverse_schedule", "temp": rec.temp, "wind": rec.wind}
+    if pick is not None:
+        return pick.as_dict()
+    return {"source": None, "temp": None, "wind": None}
+
+
 def _stats_ensemble_predictions(
-    raw_store: RawObjectStore, records: Any, selected: Any, season: int, now: datetime
+    raw_store: RawObjectStore,
+    records: Any,
+    selected: Any,
+    season: int,
+    now: datetime,
+    forecasts: dict[str, ForecastPick] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Stats-only predictions keyed by game_id. Never raises; market lines are not inputs."""
     try:
@@ -383,7 +429,8 @@ def _stats_ensemble_predictions(
             for row, rec in zip(current, records, strict=True)
             if row.completed and rec.game.scheduled_start_utc < now
         ]
-        targets = _to_rows(selected)
+        forecasts = forecasts or {}
+        targets = _to_rows(selected, forecasts)
         team_eff: list[Any] = []
         qb_eff: list[Any] = []
         units: list[Any] = []
@@ -475,7 +522,9 @@ def _stats_ensemble_predictions(
             strict=False,
         ):
             home_spread = -rec.spread_line if rec.spread_line is not None else None
-            out[pred["game_id"]] = attach_market_comparison(pred, home_spread, rec.total_line)
+            pred = attach_market_comparison(pred, home_spread, rec.total_line)
+            pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
+            out[pred["game_id"]] = pred
         timings["predict"] = time.monotonic() - t0
         logging.getLogger(__name__).info(
             "stats ensemble timings_s=%s missing=%s",

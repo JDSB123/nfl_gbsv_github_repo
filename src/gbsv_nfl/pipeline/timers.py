@@ -18,6 +18,7 @@ from gbsv_nfl.concurrency.locks import (
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
 from gbsv_nfl.pipeline.board import run_prediction_board
+from gbsv_nfl.pipeline.forecast_weather import write_snapshot
 from gbsv_nfl.pipeline.kickoff_windows import (
     KICKOFF_LEAD_TIME_MINUTES,
     PREGAME_BOARD_LEAD_TIME_MINUTES,
@@ -85,6 +86,12 @@ def _upload_pipeline_artifacts_after_execution(
                 "status": "skipped",
                 "reason": f"pipeline_dir does not exist: {pipeline_dir}",
             }
+
+        # Forecast weather snapshot for the board's stats model (best effort).
+        try:
+            write_snapshot(settings.gbsv_nfl_data_dir, pipeline_dir, datetime.now(UTC))
+        except Exception as error:
+            logger.warning("weather forecast snapshot failed: %s", error)
 
         # Upload artifacts using publish_artifacts (uploads latest pipeline folder only)
         uploaded_count = publish_artifacts(
