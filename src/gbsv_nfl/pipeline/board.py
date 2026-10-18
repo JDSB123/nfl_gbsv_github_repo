@@ -35,6 +35,7 @@ from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
     build_preview_segments,
 )
+from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import ForecastPick, load_snapshot, pick_forecast
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
@@ -293,6 +294,13 @@ def run_prediction_board(
 
         logging.getLogger(__name__).warning("tackles_assists_under props failed: %s", error)
         player_props["tackles_assists_under"] = {"error": type(error).__name__}
+    # Production guard: live stats-model feature coverage. Diagnostic only; never blocks.
+    payload["feature_health"] = safe_feature_health(
+        games_payload,
+        {record.game.game_id: _roof(record) for record in selected},
+        board_family=STATS_MODEL_ID,
+        run_id=run_id,
+    )
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest
     (out_dir / "board.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -365,6 +373,11 @@ def _forecast_picks(data_dir: Path, selected: Any, now: datetime) -> dict[str, F
     except Exception as error:
         logging.getLogger(__name__).warning("forecast weather unavailable: %s", error)
         return {}
+
+
+def _roof(record: Any) -> str | None:
+    value = getattr(getattr(record.venue_observation, "roof", None), "value", None)
+    return str(value) if value else None
 
 
 def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> list[GameRow]:
@@ -732,6 +745,7 @@ def public_board_view(
         "season": payload.get("season"),
         "game_count": payload.get("game_count"),
         "board_sha256": payload.get("board_sha256"),
+        "feature_health": payload.get("feature_health"),
         "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
         "capture": capture if isinstance(capture, dict) else None,
         "quoted_cell_games": quoted_cell_games,
