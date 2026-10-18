@@ -1,0 +1,158 @@
+"""Coverage backtest for the tackle Under layers: extra books and a T-6h fallback snapshot.
+Same honest rules as production research: tune <=2022, test 2023-25 (gate win>BE, z>=2, CLV>0),
+2026 holdout; DNP void; played-but-absent = 0 (T+A); one side per player-game, Under only.
+solo  = recyds_bt/bt3.py logic (median American price per side/point).
+T+A   = propsweep/sweep.py logic (modal balanced line, median implied, overround 1.00-1.15)."""
+import pandas as pd,numpy as np,math,json,re,glob,gzip,os,pickle,sys
+C='/workspace/paper_trade/nflverse_cache/'
+def am(o):
+    o=np.asarray(o,dtype=float); return np.where(o>0,100/(np.abs(o)+100),np.abs(o)/(np.abs(o)+100))
+# ---------------- quotes: historical us t24/close + new pulls
+TK=['player_solo_tackles','player_tackles_assists']
+if not os.path.exists('q_tk.pkl'):
+    q=pd.concat([pd.read_pickle('/workspace/soft/quotes.pkl'),pd.read_pickle('/workspace/soft/quotes2.pkl')])
+    q=q[q.market.isin(TK)&q.player.notna()][['game_id','tag','book','market','name','player','point','price']]
+    rows=[]
+    for f in glob.glob('hist/*.json.gz'):
+        gid,tag=os.path.basename(f)[:-8].split('__')
+        e=(json.load(gzip.open(f,'rt')).get('data') or {})
+        for b in e.get('bookmakers',[]):
+            for m in b['markets']:
+                if m['key'] not in TK: continue
+                for o in m['outcomes']:
+                    rows.append((gid,{'t24us2':'t24','closeus2':'close'}.get(tag,tag),b['key'],m['key'],o['name'],o.get('description'),o.get('point'),o.get('price')))
+    h=pd.DataFrame(rows,columns=['game_id','tag','book','market','name','player','point','price'])
+    q=pd.concat([q,h]).drop_duplicates(['game_id','tag','book','market','player','name','point'])
+    q.to_pickle('q_tk.pkl')
+Q=pd.read_pickle('q_tk.pkl'); Q=Q[Q.point.notna()&Q.price.notna()&Q.name.isin(['Over','Under'])].copy(); Q['price']=Q.price.astype(float)
+CUR_SOLO=['pinnacle','draftkings','fanduel','betmgm','williamhill_us']
+CUR_TA=['draftkings','fanduel','betmgm','williamhill_us']
+US_LIVE=['betonlineag','betrivers']                       # us region, carry T+A live today
+US_HIST=['bovada','unibet_us','barstool','pointsbetus','fanatics','betus','lowvig','mybookieag','superbook','wynnbet','twinspires','betparx','espnbet','fliff','hardrockbet','ballybet']
+US2=['espnbet','fliff','hardrockbet','ballybet','betparx','windcreek','betanysports','rebet','hardrockbet_fl']
+def stats(s,imp='imp'):
+    n=len(s)
+    if not n: return dict(n=0)
+    w=s.win.sum(); v=(s[imp]*(1-s[imp])).sum()
+    return dict(n=int(n),win=round(w/n,4),be=round(s[imp].mean(),4),z=round((w-s[imp].sum())/math.sqrt(v),2),roi=round(s.profit.mean(),4),clv=round(s.clv.mean(),4),clv_n=int(s.clv.notna().sum()),games=int(s.gid.nunique()))
+def gate(st): return bool(st.get('n') and st['win']>st['be'] and st['z']>=2 and st['clv']>0)
+# ---------------- solo (bt3)
+nz=lambda s: re.sub(r'\s+',' ',re.sub(r'[^a-z ]','',re.sub(r'\b(jr|sr|ii|iii|iv)\b\.?','',str(s).lower()))).strip()
+def solo_frame():
+    g=pd.read_csv(C+'games.csv',low_memory=False)[['game_id','season','gameday']]
+    sn=pd.concat([pd.read_csv(f,usecols=['game_id','season','player','team','offense_snaps','defense_snaps']) for f in sorted(glob.glob(C+'snap_counts_*.csv'))])
+    sn['k']=sn.player.map(nz); sn=sn.drop_duplicates(['game_id','k'])
+    ed=pd.read_csv('/workspace/elo538/espn_def.csv'); ed['k']=ed.name.map(nz); ed['soloTackles']=pd.to_numeric(ed.soloTackles,errors='coerce')
+    s=sn[sn.defense_snaps>0][['game_id','k','season']]; col='soloTackles'
+    st=ed[['game_id','k',col]].dropna(subset=['k']).drop_duplicates(['game_id','k'])
+    x=s.merge(st,on=['game_id','k'],how='left'); x[col]=x[col].fillna(0)
+    x=x.merge(g[['game_id','gameday']],on='game_id').sort_values(['gameday','game_id']); x['n']=x.groupby('k').cumcount()
+    a=0.1; x['proj']=x.groupby('k')[col].transform(lambda z:z.shift().ewm(alpha=a,min_periods=1).mean())
+    tr=x[(x.season<=2022)&(x.n>=3)&(x.proj>0.2)]; qs=np.quantile((tr[col]/tr.proj).values,np.linspace(0.005,0.995,200))
+    return x.rename(columns={col:'y'}),qs
+def solo_bets(price_q,close_q,X,qs):
+    c=price_q.groupby(['game_id','market','player','name','point']).agg(price=('price','median'),books=('book',lambda b:','.join(sorted(set(b))))).reset_index(); c.loc[c.price.abs()<100,'price']=-100
+    cl=close_q.groupby(['game_id','market','player','name','point']).price.median().rename('cp').reset_index(); cl.loc[cl.cp.abs()<100,'cp']=-100
+    t=c.merge(cl,on=['game_id','market','player','name','point'],how='left'); t['k']=t.player.map(nz)
+    tt=t.merge(X[['game_id','k','proj','y','n','season']],on=['game_id','k'],how='inner'); tt=tt[tt.n>=3]
+    rows=[]
+    for r in tt.itertuples():
+        if r.y==r.point: continue
+        po=float((r.proj*qs>r.point).mean()); p=po if r.name=='Over' else 1-po; imp=float(am(r.price))
+        if p-imp<0.04: continue
+        dec=1+(r.price/100 if r.price>0 else 100/-r.price); w=int((r.y>r.point)==(r.name=='Over'))
+        rows.append(dict(season=r.season,side=r.name,gid=r.game_id,k=r.k,edge=p-imp,imp=imp,win=w,profit=dec-1 if w else -1,clv=float(am(r.cp))-imp if not pd.isna(r.cp) else np.nan,books=r.books))
+    B=pd.DataFrame(rows)
+    if B.empty: return B
+    B=B.sort_values('edge',ascending=False).drop_duplicates(['gid','k']); return B[B.side=='Under']
+# ---------------- T+A (sweep)
+def nk(s): s=re.sub(r'\b(jr|sr|ii|iii|iv|v)\b\.?','',str(s).lower()); return re.sub(r'[^a-z]','',s)
+def ta_frame():
+    S=pickle.load(open('/workspace/propsweep/sweep_state.pkl','rb')); pj=S['PROJ']['player_tackles_assists']
+    pool=pj[(pj.season<=2022)&(pj.n>=3)&pj.ever].sort_values('proj'); return pj,pool.proj.values,pool.y.values
+def ta_bets(price_q,close_q,pj,pp,py):
+    T=price_q.copy(); CL=close_q.copy()
+    for d in (T,CL):
+        d['nk']=d.player.map(nk); d['side']=d.name.map({'Over':'O','Under':'U'}); d.drop(d[d.price.abs()<100].index,inplace=True); d['imp']=am(d.price)
+    bk=T.pivot_table(index=['game_id','nk','book','point'],columns='side',values='imp',aggfunc='median').dropna().reset_index()
+    if bk.empty: return pd.DataFrame()
+    bk['bal']=(bk.O-bk.U).abs(); bk=bk.sort_values('bal').groupby(['game_id','nk','book']).head(1)
+    mode=bk.groupby(['game_id','nk']).point.agg(lambda s:s.value_counts().sort_index().idxmax()).rename('line').reset_index()
+    T=T.merge(mode,on=['game_id','nk']); T=T[T.point==T.line]
+    px=T.groupby(['game_id','nk','line','side']).agg(imp=('imp','median'),books=('book',lambda b:','.join(sorted(set(b))))).reset_index()
+    cpx=CL.groupby(['game_id','nk','point','side']).imp.median().rename('cimp').reset_index().rename(columns={'point':'line'})
+    px=px.merge(cpx,on=['game_id','nk','line','side'],how='left')
+    W=px.pivot_table(index=['game_id','nk','line'],columns='side',values=['imp','cimp'],aggfunc='first').reset_index()
+    W.columns=['_'.join([c for c in col if c]) for col in W.columns]
+    bks=px[px.side=='U'].set_index(['game_id','nk','line']).books
+    if 'imp_O' not in W or 'imp_U' not in W: return pd.DataFrame()
+    ov=W.imp_O+W.imp_U; W=W[(ov>=1.0)&(ov<=1.15)]
+    w=W.merge(pj[['game_id','nk','season','proj','n','y']],on=['game_id','nk'],how='inner')
+    rows=[]
+    for r in w.itertuples():
+        if not (r.n>=3) or pd.isna(r.proj): continue
+        i=np.searchsorted(pp,r.proj); ys=py[max(0,i-250):min(len(pp),i+250)]
+        po=(ys>r.line).mean(); pu=(ys<r.line).mean(); pv=1-po-pu
+        if pv<1: po,pu=po/(1-pv),pu/(1-pv)
+        eo,eu=po-r.imp_O,pu-r.imp_U
+        if max(eo,eu)<0.04 or eo>=eu: continue
+        res=np.sign(r.line-r.y)
+        if res==0: continue
+        win=int(res>0); dec=1/r.imp_U
+        rows.append(dict(season=r.season,side='Under',gid=r.game_id,k=r.nk,edge=eu,imp=r.imp_U,win=win,profit=dec-1 if win else -1,clv=getattr(r,'cimp_U',np.nan)-r.imp_U,books=bks.get((r.game_id,r.nk,r.line),'')))
+    return pd.DataFrame(rows)
+# ---------------- scenarios
+def sel(tag,market,books): return Q[(Q.tag==tag)&(Q.market==market)&Q.book.isin(books)]
+def run(market,books,price_tag,fallback_tag=None,close_books=None,per_player=False):
+    close_books=close_books or books
+    cq=sel('close',market,close_books)
+    pq=sel(price_tag,market,books)
+    if fallback_tag:
+        fq=sel(fallback_tag,market,books)
+        if per_player:
+            have=set(zip(pq.game_id,pq.player)); fq=fq[[(g,p) not in have for g,p in zip(fq.game_id,fq.player)]]
+        else:
+            fq=fq[~fq.game_id.isin(set(pq.game_id))]
+        pq=pd.concat([pq.assign(src=price_tag),fq.assign(src=fallback_tag)])
+    if market=='player_solo_tackles': B=solo_bets(pq,cq,*SOLO)
+    else: B=ta_bets(pq,cq,*TA)
+    if B.empty: return {},B
+    if fallback_tag:
+        fk=set(zip(pq[pq.src==fallback_tag].game_id,pq[pq.src==fallback_tag].player.map(nz if market=='player_solo_tackles' else nk)))
+        B['src']=[fallback_tag if (g,k) in fk else price_tag for g,k in zip(B.gid,B.k)]
+    te=B[B.season.between(2023,2025)]; ho=B[B.season==2026]
+    out=dict(test=stats(te),holdout_2026=stats(ho)); out['gate']=gate(out['test'])
+    if fallback_tag:
+        f=te[te.src==fallback_tag]; out['test_fallback_only']=stats(f); out['holdout_fallback_only']=stats(ho[ho.src==fallback_tag])
+    return out,B
+SOLO=solo_frame(); TA=ta_frame()
+ALLB=sorted(set(Q.book))
+R={}
+for m,cur in (('player_solo_tackles',CUR_SOLO),('player_tackles_assists',CUR_TA)):
+    sc={
+     'baseline_t24_current_books':(cur,'t24',None),
+     't24_plus_us_live(betonline,betrivers)':(cur+US_LIVE,'t24',None),
+     't24_plus_all_us+us2':(sorted(set(cur+US_LIVE+US_HIST+US2)),'t24',None),
+     't6_only_current_books':(cur,'t6',None),
+     't6_only_all_books':(sorted(set(cur+US_LIVE+US_HIST+US2)),'t6',None),
+     't24_else_t6_current_books':(cur,'t24','t6'),
+     't24_else_t6_plus_us_live':(cur+US_LIVE,'t24','t6'),
+     't24_else_t6_all_books':(sorted(set(cur+US_LIVE+US_HIST+US2)),'t24','t6'),
+    }
+    sc['t24_else_t6_per_player_current_books']=(cur,'t24','t6',True)
+    sc['t24_else_t6_per_player_plus_us_live']=(cur+US_LIVE,'t24','t6',True)
+    sc['t24_else_t6_per_player_all_books']=(sorted(set(cur+US_LIVE+US_HIST+US2)),'t24','t6',True)
+    for name,args in sc.items():
+        out,B=run(m,args[0],args[1],args[2],per_player=len(args)>3 and args[3]); R[f'{m}|{name}']=out; B.to_csv(f'bets/{m}__{name.replace("/","_")}.csv',index=False)
+        print(m,name,json.dumps(out),flush=True)
+# coverage: games with any priced line per tag/books (2023-25)
+cov={}
+for m,cur in (('player_solo_tackles',CUR_SOLO),('player_tackles_assists',CUR_TA)):
+    for name,bk in (('current',cur),('plus_us_live',cur+US_LIVE),('all',sorted(set(cur+US_LIVE+US_HIST+US2)))):
+        for tag in ('t24','t6','close'):
+            s=sel(tag,m,bk); s=s[s.game_id.str[:4].isin(['2023','2024','2025'])]
+            cov[f'{m}|{name}|{tag}']=int(s.game_id.nunique())
+        a=set(sel('t24',m,bk).game_id)|set(sel('t6',m,bk).game_id); cov[f'{m}|{name}|t24_or_t6']=len([g for g in a if g[:4] in ('2023','2024','2025')])
+R['coverage_games_2023_25']=cov; R['books_seen']=ALLB
+print(json.dumps(cov,indent=0))
+json.dump(R,open('bt_cov_result.json','w'),indent=1,default=str)

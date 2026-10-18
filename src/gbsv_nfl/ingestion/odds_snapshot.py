@@ -18,6 +18,7 @@ from gbsv_nfl.providers.the_odds_api import (
     DOCUMENTED_REQUEST_MARKET_KEYS,
     EXCHANGE_BATCH,
     PLAYER_PROP_MARKET_KEYS,
+    TACKLE_PROP_MARKET_KEYS,
     US_MAIN_BATCH,
     TheOddsApi,
     validate_regions,
@@ -300,6 +301,7 @@ def capture_next_odds_snapshots_enhanced(
     enable_exchange_batch: bool = True,
     enable_player_props: bool = False,
     props_sink: PropsSink | None = None,
+    tackle_extra_bookmakers: tuple[str, ...] = (),
 ) -> OddsSnapshotMultiIngestion:
     """Enhanced capture with market precheck and batched bookmaker requests.
 
@@ -333,6 +335,7 @@ def capture_next_odds_snapshots_enhanced(
                 enable_exchange_batch=enable_exchange_batch,
                 enable_player_props=enable_player_props,
                 props_sink=props_sink,
+                tackle_extra_bookmakers=tackle_extra_bookmakers,
             )
         except ValueError as error:
             skipped.append(
@@ -396,6 +399,48 @@ def _capture_event(
     )
 
 
+def merge_tackle_extra_books(
+    adapter: TheOddsApi,
+    provider_event_id: str,
+    payload: dict[str, Any] | None,
+    bookmakers: tuple[str, ...],
+    quota_names: set[str],
+) -> dict[str, Any] | None:
+    """Add tackle-prop quotes from named extra books (e.g. us2) to the props payload.
+
+    One named-bookmaker request for the two tackle markets only (~2 credits). Books already
+    in ``payload`` are kept as-is; the input payload is never mutated. Failures leave the
+    payload unchanged (the props side-channel must never break odds capture).
+    """
+    try:
+        response = adapter.fetch_event_odds_with_bookmakers(
+            provider_event_id, TACKLE_PROP_MARKET_KEYS, bookmakers[:10]
+        )
+    except (httpx.HTTPError, ValueError):
+        logger.warning("tackle extra-book fetch failed for event %s", provider_event_id)
+        return payload
+    quota_names.update(response.quota)
+    extra = response.data if isinstance(response.data, dict) else {}
+    extra_books = [b for b in extra.get("bookmakers") or [] if isinstance(b, dict)]
+    if not extra_books:
+        return payload
+    base = (
+        dict(payload)
+        if payload is not None
+        else {
+            k: extra[k]
+            for k in ("id", "sport_key", "commence_time", "home_team", "away_team")
+            if k in extra
+        }
+    )
+    present = {b.get("key") for b in base.get("bookmakers") or [] if isinstance(b, dict)}
+    base["bookmakers"] = [
+        *(base.get("bookmakers") or []),
+        *(b for b in extra_books if b.get("key") not in present),
+    ]
+    return base
+
+
 def capture_event_with_precheck_and_batching(
     adapter: TheOddsApi,
     provider_event_id: str,
@@ -409,6 +454,7 @@ def capture_event_with_precheck_and_batching(
     enable_exchange_batch: bool = True,
     enable_player_props: bool = False,
     props_sink: PropsSink | None = None,
+    tackle_extra_bookmakers: tuple[str, ...] = (),
 ) -> OddsSnapshotIngestion:
     """Enhanced event capture with market precheck and batched bookmaker requests.
 
@@ -529,22 +575,29 @@ def capture_event_with_precheck_and_batching(
         prop_keys = tuple(
             key for key in PLAYER_PROP_MARKET_KEYS if key in availability.available_markets
         )
+        props_payload: dict[str, Any] | None = None
         if prop_keys:
             try:
                 # Player props are US-book markets; request "us" only to bound quota.
                 props_response = adapter.fetch_event_odds(provider_event_id, prop_keys, region="us")
                 all_quota_names.update(props_response.quota)
-                if props_sink is not None and isinstance(props_response.data, dict):
-                    try:
-                        props_sink(record, props_response.data, now)
-                    except Exception:  # props side-channel must never break odds capture
-                        logging.getLogger(__name__).warning("props sink failed", exc_info=True)
+                if isinstance(props_response.data, dict):
+                    props_payload = props_response.data
                 # Raw payload is persisted by the adapter (raw/provider=the_odds_api) and
                 # synced to blob after capture; props are history for research, not inputs.
             except (httpx.HTTPStatusError, ValueError):
                 logger.warning(
                     "player props fetch failed for event %s", provider_event_id, exc_info=True
                 )
+        if tackle_extra_bookmakers:
+            props_payload = merge_tackle_extra_books(
+                adapter, provider_event_id, props_payload, tackle_extra_bookmakers, all_quota_names
+            )
+        if props_sink is not None and props_payload is not None:
+            try:
+                props_sink(record, props_payload, now)
+            except Exception:  # props side-channel must never break odds capture
+                logging.getLogger(__name__).warning("props sink failed", exc_info=True)
 
     if not all_observations:
         raise ValueError("no observations captured from any batch")

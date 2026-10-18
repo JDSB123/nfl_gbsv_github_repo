@@ -112,6 +112,18 @@ PLAYER_PROP_MARKET_KEYS: tuple[str, ...] = (
     "player_kicking_points",
 )
 
+# Tackle prop layers: extra books fetched by name (1 region-equivalent, ~2 credits/event).
+# us2 books not covered by the region="us" props call; validated in the 2023-25 coverage
+# backtest (docs/research/tackle_coverage). Named-bookmaker requests ignore ``regions``.
+TACKLE_PROP_MARKET_KEYS: tuple[str, ...] = ("player_solo_tackles", "player_tackles_assists")
+TACKLE_EXTRA_BOOKMAKERS: tuple[str, ...] = (
+    "espnbet",
+    "fliff",
+    "hardrockbet",
+    "ballybet",
+    "betparx",
+)
+
 DOCUMENTED_REQUEST_MARKET_KEYS: tuple[str, ...] = tuple(
     key for segment in ("1Q", "1H", "FG") for key in DOCUMENTED_MARKET_KEYS[segment]
 )
