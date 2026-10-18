@@ -13,6 +13,8 @@ QB modes:
            so this is mildly optimistic for surprise QB changes).
   blind  - target-week starter unknown: last starter, replaced only if listed Out/Doubtful
            on that week's nflverse injury report (depth order proxied by recent dropbacks).
+  pregame - blind + no target-game temp/wind (nflverse fills them only after the game, so the
+           production board never has them): the prediction-time-faithful base.
 
 Usage: python backtest_joint.py SEASON [--mode sched|blind] [--elo-v2-src PATH]
 Data: nflverse cache dir (NFLVERSE_CACHE, default /workspace/paper_trade/nflverse_cache).
@@ -25,7 +27,7 @@ import argparse
 import os
 import sys
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import pandas as pd
@@ -137,11 +139,11 @@ def depth_proxy(qb_eff, season: int, week: int) -> dict[str, tuple[str, ...]]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("season", type=int)
-    ap.add_argument("--mode", default="sched", choices=["sched", "blind", "scores"])
+    ap.add_argument("--mode", default="sched", choices=["sched", "blind", "scores", "pregame"])
     ap.add_argument("--elo-v2-src", default=os.environ.get("ELO_V2_SRC", ""))
     ap.add_argument("--out", default="/workspace/scoregap_out")
     args = ap.parse_args()
-    s, blind = args.season, args.mode == "blind"
+    s, blind = args.season, args.mode in ("blind", "pregame")
     elo_v2 = None
     if args.elo_v2_src:  # PR 878 checkout's src dir; module is self-contained
         import importlib.util
@@ -179,6 +181,8 @@ def main() -> None:
         hist = [row(g) for g in hist_df.itertuples()]
         tdf = G[(G.season == s) & (G.week == w) & G.result.notna()]
         tg = [row(g, blind) for g in tdf.itertuples()]
+        if args.mode == "pregame":  # nflverse temp/wind are filled post-game; prod never sees them
+            tg = [replace(t, temp=None, wind=None) for t in tg]
         qb_out = nflverse_qb_out(ij, season=s, week=w)
         dq = depth_proxy(qe, s, w)
         av = {
