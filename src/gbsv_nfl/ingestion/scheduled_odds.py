@@ -211,7 +211,11 @@ def run_scheduled_ingestion(
             enable_exchange_batch=settings.odds_capture_enable_exchange_batch,
             enable_player_props=(
                 settings.odds_capture_enable_player_props
-                and (force_reason is not None or _in_props_t24_window(schedule.records, now))
+                and (
+                    force_reason is not None
+                    or _in_props_t24_window(schedule.records, now)
+                    or _in_props_t6_window(schedule.records, now)
+                )
             ),
             props_sink=_rec_yds_props_sink(),
             tackle_extra_bookmakers=(
@@ -291,6 +295,24 @@ def _in_props_t24_window(records: Sequence[NflverseScheduleRecord], now: datetim
     for record in records:
         hours = (record.game.scheduled_start_utc - now).total_seconds() / 3600
         if 22 <= hours <= 26:
+            return True
+    return False
+
+
+# T-6h tackle fallback snapshot window (matches props.solo_tackles_under.T6_WINDOW_HOURS).
+PROPS_T6_WINDOW_HOURS = (5.5, 6.5)
+
+
+def _in_props_t6_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
+    """True when any game kicks off 5.5-6.5h from now (T-6h prop fallback snapshot).
+
+    The hourly pull fires at :00, the same instant as the model timer's forced T-6h
+    capture for :00 kickoffs; whichever wins the store lock must fetch props.
+    """
+    lo, hi = PROPS_T6_WINDOW_HOURS
+    for record in records:
+        hours = (record.game.scheduled_start_utc - now).total_seconds() / 3600
+        if lo <= hours <= hi:
             return True
     return False
 
