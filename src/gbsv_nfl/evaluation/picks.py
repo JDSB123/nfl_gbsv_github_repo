@@ -1464,7 +1464,11 @@ def _score_row(
         "market_book_count": quote.book_count,
         "market_books": list(quote.books),
         "market_quote_asof_utc": quote.quote_asof_utc.isoformat(),
-        "line_used": _json_safe(prediction.get("line_used")),
+        # A moneyline has no line; the artifact's line_used there is a stale decimal
+        # price from training time, so it is never published as a market line.
+        "line_used": (
+            None if config.market == "moneyline" else _json_safe(prediction.get("line_used"))
+        ),
         "line_convention": _json_safe(prediction.get("line_convention")),
         "close_line": _json_safe(prediction.get("close_line")),
         "clv": _json_safe(prediction.get("clv")),
@@ -1625,13 +1629,15 @@ def _cell_projection_text(
     line: float | None,
     away_team: str,
     home_team: str,
+    price: int | float | None = None,
 ) -> str | None:
     """Plain-English description of the engine's own projection for one market."""
     line_text = "no market line" if line is None else f"market line {line:g}"
     if market == "moneyline":
         if prob is None:
             return None
-        return f"{home_team} win probability {prob * 100:.0f}% ({line_text})"
+        price_text = "no market price" if price is None else f"market price {int(price):+d}"
+        return f"{home_team} win probability {prob * 100:.0f}% ({price_text})"
     if mu is None:
         return None
     if market == "spread":
@@ -1681,14 +1687,27 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
             quality = model.get("quality")
             validated = quality == CLV_CANDIDATE_QUALITY
             validated_total += int(validated)
+            # Show the same live line the card is priced at (quote_context), not the
+            # training-time artifact line; a moneyline shows its live price, never a line.
+            quote_ctx = cell.get("quote_context") or {}
+            live = bool(quote_ctx.get("available"))
+            if mkt == "moneyline":
+                shown_line = None
+                shown_price = quote_ctx.get("selected_price") if live else None
+            else:
+                shown_line = _as_float(quote_ctx.get("line")) if live else None
+                if shown_line is None:
+                    shown_line = _as_float(model.get("artifact_line"))
+                shown_price = None
             text = _cell_projection_text(
                 market=mkt,
                 kind=model.get("kind"),
                 mu=_as_float(model.get("mu")),
                 prob=_as_float(model.get("p_calibrated_at_artifact_line")),
-                line=_as_float(model.get("artifact_line")),
+                line=shown_line,
                 away_team=away,
                 home_team=home,
+                price=_as_float(shown_price),
             )
             projections.append(
                 {
@@ -1699,7 +1718,8 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
                     "projection": text,
                     "model_probability": _as_float(model.get("p_calibrated_at_artifact_line")),
                     "model_value": _as_float(model.get("mu")),
-                    "market_line": _as_float(model.get("artifact_line")),
+                    "market_line": shown_line,
+                    "market_price": _as_float(shown_price),
                     "validated_vs_closing_line": validated,
                 }
             )

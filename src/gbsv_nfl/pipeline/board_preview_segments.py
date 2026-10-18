@@ -365,6 +365,22 @@ def _block(
     return out
 
 
+def coherent_points(ens: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Home/away points that sum to the projected total and differ by the projected margin.
+
+    The ensemble's ``home_points``/``away_points`` are Monte Carlo means of rounded,
+    zero-clamped integer scores, so they drift 0.1-0.3 pts from the analytic margin and
+    total. Every displayed score, team total and segment is derived from these instead.
+    """
+    margin, total = ens.get("home_margin"), ens.get("total")
+    if isinstance(margin, (int, float)) and isinstance(total, (int, float)):
+        return (total + margin) / 2, (total - margin) / 2
+    hp, ap = ens.get("home_points"), ens.get("away_points")
+    if isinstance(hp, (int, float)) and isinstance(ap, (int, float)):
+        return float(hp), float(ap)
+    return None, None
+
+
 def build_preview_segments(
     game: dict[str, Any],
     cells: list[dict[str, Any]],
@@ -374,10 +390,7 @@ def build_preview_segments(
     kickoff: datetime,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     ens = (prediction or {}).get("ensemble") or {}
-    hp, ap = ens.get("home_points"), ens.get("away_points")
-    if (hp is None or ap is None) and ens.get("home_margin") is not None and ens.get("total"):
-        hp = (ens["total"] + ens["home_margin"]) / 2
-        ap = (ens["total"] - ens["home_margin"]) / 2
+    hp, ap = coherent_points(ens)
     by_cell = {(c.get("segment"), c.get("market")): c for c in cells}
     gid, home, away = game.get("game_id") or "", game["home_team_id"], game["away_team_id"]
     out: dict[str, dict[str, dict[str, Any]]] = {}
