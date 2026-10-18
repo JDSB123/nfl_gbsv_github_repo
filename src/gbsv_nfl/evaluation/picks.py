@@ -30,6 +30,7 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
+from gbsv_nfl.evaluation.stats_card_source import overlay_stats_predictions
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
@@ -150,6 +151,13 @@ def build_today_pick_card(
     prediction_by_game_target = _index_predictions(predictions)
     schedule = NflverseSchedules(RawObjectStore(data_dir)).fetch(season)
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
+    # One source everywhere: every card projection is the board's stats-only predicted
+    # score. Market lines are used only for pricing, edge and CLV.
+    prediction_by_game_target = overlay_stats_predictions(
+        prediction_by_game_target,
+        _load_board(data_dir),
+        [record.game.game_id for record in candidate_records],
+    )
 
     quote_window_start = now - timedelta(hours=max_quote_age_hours)
     # Quotes come from the configured odds store (Azure SQL in production, which
@@ -191,7 +199,8 @@ def build_today_pick_card(
     model_families = sorted(
         {
             str(row["model_feature_family"])
-            for row in predictions
+            for targets in prediction_by_game_target.values()
+            for row in targets.values()
             if isinstance(row.get("model_feature_family"), str)
         }
     )
