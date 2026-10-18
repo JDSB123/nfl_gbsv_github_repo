@@ -110,6 +110,9 @@ def scheduled_odds_ingestion(timer: func.TimerRequest) -> None:
     _run_scheduled_odds_ingestion(past_due=timer.past_due)
 
 
+FORCED_ODDS_LOCK_WAIT_SECONDS = 180
+
+
 def _run_scheduled_odds_ingestion(
     *, force_reason: str | None = None, past_due: bool = False
 ) -> None:
@@ -163,7 +166,12 @@ def _run_scheduled_odds_ingestion(
 
         lock = DistributedLock(lock_blob, "observation-store-timer", duration_seconds=60)
         try:
-            lock.acquire(wait=False)
+            # Pregame checkpoints (T-6h/T-90m/close) must not be skipped when the hourly
+            # pull holds the lock (both fire at :00): wait up to ~3 min for it.
+            if force_reason is not None:
+                lock.acquire(wait=True, wait_timeout_seconds=FORCED_ODDS_LOCK_WAIT_SECONDS)
+            else:
+                lock.acquire(wait=False)
         except LockAcquisitionError as error:
             logger.warning("Scheduled odds ingestion skipped: lock held: %s", error)
             if past_due:
