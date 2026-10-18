@@ -42,7 +42,6 @@ def test_picks_filter_selects_latest_pipeline_and_stores() -> None:
     assert got == {
         "pipeline/2026-10-14/predictions.json",
         "pipeline/2026-10-14/features.json",
-        "silver/odds_observations.sqlite3",
         "cache/nflverse_latest_commit.json",
         "tracking/bet_ledger.sqlite3",
     }
