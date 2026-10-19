@@ -1,0 +1,66 @@
+{
+  "recorded_at_utc": "2026-10-19T22:22:28.275308+00:00",
+  "base_revision": "563a1cb8c88b986fb9feb414d5e3f961d1f50d80",
+  "affected_build_id": 4889,
+  "affected_build_url": "https://dev.azure.com/greenbiercapital/gbsv-dashboard/_build/results?buildId=4889",
+  "live_worker_evidence": {
+    "status": "alive",
+    "release": {
+      "status": "INVALID",
+      "reason": "PermissionError"
+    }
+  },
+  "refresh_log_evidence": {
+    "log_id": 39,
+    "result": "canceled",
+    "failure": "worker has no verified bundled release provenance",
+    "board_refresh_reached": false,
+    "cancelled_at_utc": "2026-10-19T22:20:10Z"
+  },
+  "package_mode_proof": {
+    "method": "Reproduce prior ZipFile.write/writestr builder and fixed builder against the same main runtime tree; extract both with unzip and inspect actual POSIX modes.",
+    "nonowner_execution_limit": "Subprocess UID/GID change is denied by the local sandbox; readability is established from extracted mode bits, not a claimed successful UID-switch execution.",
+    "packages": {
+      "before": {
+        "entries": 149,
+        "archive_modes": {
+          "0o600": 1,
+          "0o644": 148
+        },
+        "extracted_manifest_mode": "0o600",
+        "extracted_manifest_owner_uid": 0,
+        "manifest_readable_by_nonowner": false,
+        "extracted_files_without_other_read": [
+          "release_manifest.json"
+        ]
+      },
+      "after": {
+        "entries": 149,
+        "archive_modes": {
+          "0o644": 149
+        },
+        "extracted_manifest_mode": "0o644",
+        "extracted_manifest_owner_uid": 0,
+        "manifest_readable_by_nonowner": true,
+        "extracted_files_without_other_read": []
+      }
+    }
+  },
+  "focused_validation": {
+    "command": "PYTHONPATH=src .venv/bin/python -m pytest tests/unit/test_release_corrections.py -q --no-cov",
+    "passed": 55,
+    "duration_seconds": 13.04,
+    "new_permission_cases": 3,
+    "ruff": "passed",
+    "prior_package_rejected_by_fixed_verifier": "release package entries must be regular files with Unix mode 0644"
+  },
+  "release_state": "Local fix verified; normal required PR CI and deployment still required. Runtime hash verification and board freshness/provenance gates remain enforced.",
+  "verified_runtime_metadata": {
+    "status": "VERIFIED",
+    "schema_version": "nfl-release-v1",
+    "source_revision": "563a1cb8c88b986fb9feb414d5e3f961d1f50d80",
+    "requirements_sha256": "f0a3efec3ffc435bdbd2e8c43dcd9d6c9e6f83a7b015f1587818fbdc8c9aedda",
+    "uv_lock_sha256": "1debe9610ba47c3902ce55354eb337a3701d865b276ef485c2d3b391935e1745",
+    "source_tree_sha256": "4af26dbdab4b54ce3227f9f0af7f251192c1a0128d46979df5823a031d621486"
+  }
+}

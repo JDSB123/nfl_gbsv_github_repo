@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import stat
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -94,12 +95,46 @@ def test_release_package_rejects_modified_runtime_file(source_tree: Path, tmp_pa
     build_package(source_tree, package, _REVISION)
     tampered = tmp_path / "tampered.zip"
     with ZipFile(package) as original, ZipFile(tampered, "w") as changed:
-        for name in original.namelist():
+        for info in original.infolist():
             changed.writestr(
-                name, b"tampered" if name == "requirements.txt" else original.read(name)
+                info,
+                b"tampered" if info.filename == "requirements.txt" else original.read(info),
             )
     with pytest.raises(ValueError, match="do not match"):
         verify_package(tampered, _REVISION)
+
+
+def test_release_package_is_readable_by_worker_after_owner_changes(
+    source_tree: Path, tmp_path: Path
+) -> None:
+    # Build inputs can have a restrictive umask; extraction need not preserve
+    # the CI owner's identity. Every runtime file, including the generated
+    # manifest, must grant read access to the eventual unprivileged worker.
+    (source_tree / "function_app.py").chmod(0o600)
+    package = tmp_path / "worker-readable.zip"
+    build_package(source_tree, package, _REVISION)
+    with ZipFile(package) as archive:
+        assert MANIFEST_NAME in archive.namelist()
+        for info in archive.infolist():
+            assert info.create_system == 3, info.filename
+            assert info.external_attr >> 16 == stat.S_IFREG | 0o644, info.filename
+    assert verify_package(package, _REVISION)["status"] == "VERIFIED"
+
+
+@pytest.mark.parametrize("restricted_name", [MANIFEST_NAME, "function_app.py"])
+def test_release_package_rejects_owner_only_member_with_valid_content_hashes(
+    source_tree: Path, tmp_path: Path, restricted_name: str
+) -> None:
+    package = tmp_path / "package.zip"
+    build_package(source_tree, package, _REVISION)
+    restricted = tmp_path / "owner-only.zip"
+    with ZipFile(package) as original, ZipFile(restricted, "w") as changed:
+        for info in original.infolist():
+            if info.filename == restricted_name:
+                info.external_attr = (stat.S_IFREG | 0o600) << 16
+            changed.writestr(info, original.read(info))
+    with pytest.raises(ValueError, match="Unix mode 0644"):
+        verify_package(restricted, _REVISION)
 
 
 def _payloads() -> tuple[dict[str, Any], ...]:
