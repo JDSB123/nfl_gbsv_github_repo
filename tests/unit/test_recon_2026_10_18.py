@@ -33,3 +33,40 @@ def test_moneyline_projection_never_shows_decimal_as_line() -> None:
     )
     assert text == "GB win probability 51% (market price -111)"
     assert "market line" not in text
+
+
+def test_moneyline_projection_shows_home_price_when_away_is_picked() -> None:
+    from gbsv_nfl.evaluation.picks import _model_projection, _public_quote_context
+
+    # NE@CHI 2026-10-18: the card picked NE (+121) but the text states CHI's win
+    # probability, so it must show CHI's price, not the picked side's.
+    row = {
+        "market_quote_asof_utc": "2026-10-19T00:40:00+00:00",
+        "side": "away",
+        "selected_price": 121,
+        "primary_price": -140,
+        "p_model_home": 0.46,
+    }
+    diagnostics = {
+        "games": [
+            {
+                "away_team_id": "NE",
+                "home_team_id": "CHI",
+                "cells": [
+                    {
+                        "segment": "FG",
+                        "market": "moneyline",
+                        "model": {
+                            "available": True,
+                            "kind": "classification",
+                            "p_calibrated_at_artifact_line": 0.46,
+                        },
+                        "quote_context": _public_quote_context(row),
+                    }
+                ],
+            }
+        ]
+    }
+    (proj,) = _model_projection(diagnostics)["games"][0]["projections"]
+    assert proj["market_price"] == -140
+    assert proj["projection"] == "CHI win probability 46% (market price -140)"

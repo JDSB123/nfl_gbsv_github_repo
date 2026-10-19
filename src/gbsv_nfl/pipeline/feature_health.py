@@ -11,7 +11,9 @@ Checks (rates are over games on the board):
 * ``weather``: outdoor games (roof not dome/closed, matching the model's ``indoor`` rule)
   whose ``weather_input.source`` is null. A null source means the model saw wind=0/cold=0.
 * ``injuries``: games whose joint feature ``inj_d`` is exactly 0. A slate where nearly
-  every game has inj_d == 0 means the injury/snap availability feed did not load.
+  every game has inj_d == 0 means the injury/snap availability feed did not load. Games
+  whose week has no injury report yet (``availability_input.injury_report`` is False,
+  e.g. weeks 8-9 on a week-7 Sunday) are excluded: a zero there is expected.
 * ``qb_resolution``: games where either starting QB name is unresolved (null).
 * ``elo`` / ``epa``: games whose Elo (``features.elo`` + ``components.elo``) or EPA
   (``features.epa_m`` + ``components.pbp_efficiency.epa_matchup``) inputs are null.
@@ -95,7 +97,7 @@ def compute_feature_health(
     card = _card_family() if card_family is None else card_family
     n = 0
     outdoor = weather_missing = 0
-    inj_seen = inj_zero = 0
+    inj_seen = inj_zero = inj_no_report = 0
     qb_unresolved = elo_null = epa_null = joint_missing = 0
     weather_sources: dict[str, int] = {}
     prediction_families: dict[str, int] = {}
@@ -135,10 +137,13 @@ def compute_feature_health(
                 offenders["weather_missing_outdoor"].append(gid)
 
         inj = _num(feats.get("inj_d"))
-        # A missing inj_d is a zero for the model (availability falls back to (0, 1)).
-        inj_seen += 1
-        if inj is None or inj == 0.0:
-            inj_zero += 1
+        if _dict(pred.get("availability_input")).get("injury_report") is False:
+            inj_no_report += 1  # no report published for that week yet: zero is expected
+        else:
+            # A missing inj_d is a zero for the model (availability falls back to (0, 1)).
+            inj_seen += 1
+            if inj is None or inj == 0.0:
+                inj_zero += 1
 
         names = joint.get("qb_names")
         if not (
@@ -196,6 +201,7 @@ def compute_feature_health(
             "weather_missing_outdoor": weather_missing,
             "inj_d_zero": inj_zero,
             "inj_d_nonzero": inj_seen - inj_zero,
+            "inj_d_no_report": inj_no_report,
             "qb_unresolved": qb_unresolved,
             "elo_null": elo_null,
             "epa_null": epa_null,

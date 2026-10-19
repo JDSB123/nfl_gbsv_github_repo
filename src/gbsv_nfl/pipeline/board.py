@@ -528,6 +528,9 @@ def _stats_ensemble_predictions(
         )
         availability: dict[tuple[str, str], tuple[float, float]] = {}
         t0 = time.monotonic()
+        # (season, week) pairs with an injury report loaded (nflverse or ESPN fallback);
+        # None when the feed failed. Lets feature_health ignore weeks with no report yet.
+        report_weeks: set[tuple[int, int]] | None = None
         try:  # injuries + snap continuity are optional; ensemble falls back to v3 stack
             snaps = [
                 *NflverseSnapCounts(raw_store).fetch(season - 1),
@@ -535,6 +538,7 @@ def _stats_ensemble_predictions(
             ]
             injuries = list(NflverseInjuries(raw_store).fetch(season))
             injuries.extend(_espn_injury_fallback(ctx, injuries, targets, season))
+            report_weeks = {(int(r.season), int(r.week)) for r in injuries}
             for tgt in targets:
                 for team in (tgt.home, tgt.away):
                     availability[(tgt.game_id, team)] = team_availability(
@@ -542,6 +546,7 @@ def _stats_ensemble_predictions(
                     )
         except Exception:
             availability = {}
+            report_weeks = None
         timings["availability"] = time.monotonic() - t0
         t0 = time.monotonic()
         out: dict[str, dict[str, Any]] = {}
@@ -560,6 +565,12 @@ def _stats_ensemble_predictions(
             home_spread = -rec.spread_line if rec.spread_line is not None else None
             pred = attach_market_comparison(pred, home_spread, rec.total_line)
             pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
+            g = rec.game
+            pred["availability_input"] = {
+                "injury_report": (
+                    None if report_weeks is None else (g.season, g.week or 0) in report_weeks
+                )
+            }
             out[pred["game_id"]] = pred
         timings["predict"] = time.monotonic() - t0
         logging.getLogger(__name__).info(

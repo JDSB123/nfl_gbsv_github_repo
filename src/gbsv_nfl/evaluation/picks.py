@@ -852,6 +852,7 @@ def _public_quote_context(row: dict[str, Any]) -> dict[str, Any]:
         "as_of_utc": quote_asof if quoted else None,
         "line": row.get("line_used") if quoted else None,
         "selected_price": row.get("selected_price") if quoted else None,
+        "primary_price": row.get("primary_price") if quoted else None,
         "book_count": row.get("market_book_count") if quoted else 0,
         "books": _string_values(row.get("market_books")) if quoted else [],
         "observed_lines": _json_safe(row.get("observed_lines")) if not quoted else [],
@@ -1464,6 +1465,8 @@ def _score_row(
         "edge": round(edge, 6),
         "selected_price": selected_price,
         "selected_price_source": "median_consensus_book_price_at_line_used",
+        # Consensus price on the primary side (home / over), whichever side is picked.
+        "primary_price": quote.primary_price_american,
         "home_moneyline": _json_safe(feature.get("home_moneyline")),
         "away_moneyline": _json_safe(feature.get("away_moneyline")),
         "model_quality": model_quality,
@@ -1702,7 +1705,9 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
             live = bool(quote_ctx.get("available"))
             if mkt == "moneyline":
                 shown_line = None
-                shown_price = quote_ctx.get("selected_price") if live else None
+                # The text states the HOME win probability, so show the home price, not
+                # the picked side's (an away pick showed +121 next to "CHI win 46%").
+                shown_price = quote_ctx.get("primary_price") if live else None
             else:
                 shown_line = _as_float(quote_ctx.get("line")) if live else None
                 if shown_line is None:

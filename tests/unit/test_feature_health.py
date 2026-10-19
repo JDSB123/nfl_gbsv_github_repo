@@ -260,3 +260,27 @@ def test_board_still_publishes_when_guard_crashes(tmp_path: Path) -> None:
     assert board["feature_health"]["status"] == "ERROR"
     assert board["game_count"] == 1
     assert len(board["board_sha256"]) == 64
+
+
+def test_inj_d_zero_rate_ignores_weeks_without_injury_report() -> None:
+    # Week-7 Sunday board: week 7 has a report (non-zero), weeks 8-9 do not (zero, expected).
+    games = [_entry(f"w7_{i}", inj_d=0.3) for i in range(4)] + [_entry("w7_zero", inj_d=0.0)]
+    future = [_entry(f"w8_{i}", inj_d=0.0) for i in range(5)]
+    for g in games:
+        g["prediction"]["availability_input"] = {"injury_report": True}
+    for g in future:
+        g["prediction"]["availability_input"] = {"injury_report": False}
+    allg = games + future
+    health = _health(allg, dict.fromkeys((g["game"]["game_id"] for g in allg), "dome"))
+    assert health["rates"]["inj_d_zero_rate"] == 0.2
+    assert health["counts"]["inj_d_no_report"] == 5
+    assert health["counts"]["inj_d_zero"] == 1
+    assert "inj_d_zero_rate" not in [a["check"] for a in health["alerts"]]
+
+
+def test_inj_d_unknown_report_status_still_counts() -> None:
+    games = [_entry("a", inj_d=0.0), _entry("b", inj_d=0.0)]
+    games[0]["prediction"]["availability_input"] = {"injury_report": None}
+    health = _health(games, {"a": "dome", "b": "dome"})
+    assert health["rates"]["inj_d_zero_rate"] == 1.0
+    assert health["counts"]["inj_d_no_report"] == 0
