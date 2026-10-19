@@ -64,6 +64,8 @@ def test_attach_closing_lines_uses_pinnacle_closing_line(tmp_path: Path) -> None
         stake_amount=None,
         stake_type="paper",
         block_reason="decision=PASS",
+        selection_side="home",
+        opening_no_vig_probability=0.5,
     )
     store.persist((record,))
 
@@ -141,6 +143,8 @@ def test_attach_closing_lines_skips_if_no_observations(tmp_path: Path) -> None:
         stake_amount=None,
         stake_type="paper",
         block_reason="decision=PASS",
+        selection_side="home",
+        opening_no_vig_probability=0.5,
     )
     store.persist((record,))
 
@@ -180,6 +184,8 @@ def test_attach_closing_lines_skips_already_attached(tmp_path: Path) -> None:
         stake_amount=None,
         stake_type="paper",
         block_reason="decision=PASS",
+        selection_side="home",
+        opening_no_vig_probability=0.5,
         closing_bookmaker="pinnacle",
         closing_line=-3.5,
         closing_american_price=-108,
@@ -208,7 +214,7 @@ def test_attach_closing_lines_skips_already_attached(tmp_path: Path) -> None:
     assert updated_count == 0
 
 
-def test_attach_closing_lines_falls_back_to_consensus(tmp_path: Path) -> None:
+def test_attach_closing_lines_uses_original_non_pinnacle_book(tmp_path: Path) -> None:
     store = BetRecordStore(tmp_path)
     record = BetRecord(
         bet_id="bet-1",
@@ -232,6 +238,8 @@ def test_attach_closing_lines_falls_back_to_consensus(tmp_path: Path) -> None:
         stake_amount=None,
         stake_type="paper",
         block_reason="decision=PASS",
+        selection_side="home",
+        opening_no_vig_probability=0.5,
     )
     store.persist((record,))
 

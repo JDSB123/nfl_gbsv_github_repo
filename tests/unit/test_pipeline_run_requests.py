@@ -81,7 +81,15 @@ def _tick(
     now: datetime = NOW,
 ) -> tuple[dict[str, Any], MagicMock, MagicMock]:
     settings = SimpleNamespace(gbsv_nfl_data_dir="/tmp/x", store_backend="sql")
-    run = run or MagicMock(return_value={"status": "executed", "run_id": "r1", "result": {}})
+    run = run or MagicMock(
+        return_value={
+            "status": "executed",
+            "run_id": "r1",
+            "result": {},
+            "publication_status": "success",
+            "upload_status": {"status": "success"},
+        }
+    )
     upload = MagicMock(return_value={"status": "success"})
     windows = [SimpleNamespace(game_ids=["g"], kickoff_utc=NOW + timedelta(hours=4))]
 
@@ -108,11 +116,12 @@ def test_quiet_tick_runs_queued_train_request() -> None:
     out, run, upload = _tick(c)
     run.assert_called_once()
     assert run.call_args.kwargs["window_key"].startswith("daily:manual:2026:")
-    upload.assert_called_once()
+    upload.assert_not_called()  # the shared runner already completed publication
     assert out["windows"][-1]["window_type"] == "manual_request"
     status = rr.get_request_status(c, req["request_id"])
     assert status is not None and status["state"] == "completed"
     assert status["run_id"] == "r1"
+    assert status["upload_status"]["status"] == "success"
 
 
 def test_request_waits_during_pregame_window() -> None:

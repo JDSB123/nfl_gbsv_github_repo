@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from gbsv_nfl.models.qb_identity import full_name_key, player_id_key
 from gbsv_nfl.providers.aggregate_cache import cached_aggregate
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.telemetry import create_resilient_instrumented_client
@@ -44,6 +45,7 @@ class QbGameEfficiency:
     passer: str
     qb_epa_sum: float
     dropbacks: int
+    passer_id: str | None = None  # GSIS ID; names may collide even within one team/week
 
 
 def _team(value: str | None) -> str:
@@ -119,6 +121,7 @@ def aggregate_pbp_all(
     reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline=""))
     teams: dict[tuple[int, int, str, str], list[float]] = {}
     qbs: dict[tuple[int, int, str, str], list[float]] = {}
+    qb_names: dict[tuple[int, int, str, str], tuple[str, str | None]] = {}
     # scrimmage accumulators: [sum, count] per metric
     unit: dict[tuple[int, int, str, str], dict[str, list[float]]] = {}
     third: dict[tuple[int, int, str], list[float]] = {}
@@ -181,13 +184,24 @@ def aggregate_pbp_all(
                 u["sack"][0] += sack
                 u["sack"][1] += 1
         passer = (row.get("passer_player_name") or "").strip()
+        if passer.lower() in {"na", "nan", "none", "null"}:
+            passer = ""
+        passer_id = (row.get("passer_player_id") or "").strip()
+        if passer_id.lower() in {"na", "nan", "none", "null"}:
+            passer_id = ""
         if (
-            passer
-            and passer != "NA"
+            (passer or passer_id)
             and row.get("qb_dropback") in {"1", "1.0"}
             and _num(row.get("qb_epa")) is not None
         ):
-            q = qbs.setdefault((season, week, off, passer), [0.0, 0])
+            key = (
+                season,
+                week,
+                off,
+                player_id_key(passer_id) or f"name:{full_name_key(passer)}",
+            )
+            qb_names.setdefault(key, (passer, passer_id or None))
+            q = qbs.setdefault(key, [0.0, 0])
             q[0] += float(row["qb_epa"])
             q[1] += 1
     team_rows = tuple(
@@ -196,7 +210,10 @@ def aggregate_pbp_all(
         if a[2] > 0
     )
     qb_rows = tuple(
-        QbGameEfficiency(s, w, t, p, q[0], int(q[1])) for (s, w, t, p), q in qbs.items()
+        QbGameEfficiency(
+            s, w, t, qb_names[(s, w, t, key)][0], q[0], int(q[1]), qb_names[(s, w, t, key)][1]
+        )
+        for (s, w, t, key), q in qbs.items()
     )
     rz: dict[tuple[int, int, str], list[float]] = {}
     for (s, w, o, _), scored in drives.items():
@@ -258,7 +275,10 @@ class NflversePbpEfficiency:
             del response
             return [[list(astuple(r)) for r in rows] for rows in (t, q, u)]
 
-        data = cached_aggregate("pbp_units_v1", season, build, ttl_seconds=_CURRENT_TTL_SECONDS)
+        # v1 discarded canonical passer IDs; those aggregates cannot be safely reused.
+        data = cached_aggregate(
+            "pbp_units_v2_player_ids", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
+        )
         return (
             tuple(TeamGameEfficiency(*r) for r in data[0]),
             tuple(QbGameEfficiency(*r) for r in data[1]),

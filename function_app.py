@@ -17,7 +17,7 @@ import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import azure.functions as func
 from pydantic import SecretStr
@@ -40,13 +40,16 @@ from gbsv_nfl.evaluation.readiness_strict import (
     evaluate_readiness,
     parse_required_targets_csv,
 )
+from gbsv_nfl.evaluation.snapshot_serving import serve_pick_card
 
 # Install log redaction unconditionally at module import to prevent secrets
 # from appearing in logs, especially API keys from HTTP requests
-from gbsv_nfl.logging_redact import install_log_redaction
+from gbsv_nfl.logging_redact import install_log_redaction, redact_any, safe_error_text
 from gbsv_nfl.pipeline.board import load_latest_board, public_board_view, run_prediction_board
+from gbsv_nfl.release_metadata import load_release_metadata
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import (
+    BlobContainer,
     blob_persistence_configured,
     hydrate_data_dir,
     hydrate_latest_board,
@@ -56,6 +59,10 @@ from gbsv_nfl.storage.blob_sync import (
 from gbsv_nfl.storage.observation_store import create_observation_store
 
 install_log_redaction()
+
+# Every model writer shares one renewable lease, including the lean deployment
+# refresh. Window-specific idempotency keys remain independent of this lock.
+MODEL_PIPELINE_LOCK_SCOPE = "model-pipeline"
 
 # Configure OpenCensus telemetry for dependency tracking
 # Azure Functions auto-configures APPLICATIONINSIGHTS_CONNECTION_STRING
@@ -89,7 +96,11 @@ if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
         )
     except Exception as telemetry_error:
         # Don't fail startup if telemetry config fails
-        print(f"Warning: Failed to configure OpenCensus telemetry: {telemetry_error}")
+        logging.getLogger(__name__).warning(
+            "Failed to configure OpenCensus telemetry: %s", safe_error_text(telemetry_error)
+        )
+
+install_log_redaction()  # Include handlers installed by OpenCensus above.
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
@@ -227,7 +238,7 @@ def _run_scheduled_odds_ingestion(
                 logger.exception(
                     "Failed to persist odds capture to blob: %s: %s",
                     type(error).__name__,
-                    str(error),
+                    safe_error_text(error),
                 )
                 # Re-raise to prevent silent data loss
                 raise
@@ -251,7 +262,7 @@ def _is_configured(secret: SecretStr | None) -> bool:
 
 def _json_response(payload: dict[str, Any], status_code: int = 200) -> func.HttpResponse:
     return func.HttpResponse(
-        json.dumps(payload, separators=(",", ":"), allow_nan=False),
+        json.dumps(redact_any(payload), separators=(",", ":"), allow_nan=False),
         status_code=status_code,
         mimetype="application/json",
     )
@@ -285,6 +296,7 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
             "expected_cells_per_game": EXPECTED_CELLS_PER_GAME,
             "production_fetch": "/fetch/nfl",
             "providers": providers,
+            "release": load_release_metadata(),
         }
     )
 
@@ -376,7 +388,7 @@ def _prediction_board_response() -> func.HttpResponse:
         logger.exception(
             "Hosted prediction board hydration failed: %s: %s",
             type(error).__name__,
-            str(error),
+            safe_error_text(error),
         )
         return _json_response(
             {
@@ -447,7 +459,7 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
         capture_limit = _int_param(req, "capture_limit", settings.hosted_capture_limit)
         lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
-        return _json_response({"error": str(error)}, status_code=400)
+        return _json_response({"error": safe_error_text(error)}, status_code=400)
 
     hydration_error = _hydrate_cloud_data(settings)
     if hydration_error is not None:
@@ -474,14 +486,17 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
         logger.exception(
             "Paid NFL fetch failed: %s: %s",
             type(error).__name__,
-            str(error),
+            safe_error_text(error),
         )
         return _json_response(
             {
                 "ready": False,
                 "staking_policy": staking_policy,
                 "production_fetch": "/fetch/nfl",
-                "blockers": [f"paid NFL fetch failed: {type(error).__name__}: {str(error)[:200]}"],
+                "blockers": [
+                    f"paid NFL fetch failed: {type(error).__name__}: "
+                    f"{safe_error_text(error, limit=200)}"
+                ],
             },
             status_code=503,
         )
@@ -507,7 +522,7 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
         logger.exception(
             "Fetch succeeded but pick-card generation failed: %s: %s",
             type(error).__name__,
-            str(error),
+            safe_error_text(error),
         )
         pick_card = {
             "ready": False,
@@ -520,7 +535,8 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
             "pick_count": 0,
             "picks": [],
             "blockers": [
-                f"pick-card generation failed: {type(error).__name__}: {str(error)[:200]}"
+                f"pick-card generation failed: {type(error).__name__}: "
+                f"{safe_error_text(error, limit=200)}"
             ],
         }
 
@@ -848,11 +864,10 @@ _last_hydrate_monotonic: float | None = None
 
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     if not dashboard_safe:
-        return _picks_response_uncached(req, dashboard_safe=False)
+        return _served_picks_response(_picks_response_uncached(req, dashboard_safe=False))
     key = _picks_snapshot_key(req)
     if key in _PICKS_SNAPSHOT_KEYS:
-        # Serve a precomputed card (fresh, else stale) and never compute live
-        # when one exists; only a missing snapshot falls through to compute.
+        # Read-time freshness expires old recommendations without model computation.
         snapshot = _load_picks_snapshot(key, allow_stale=True)
         if snapshot is not None:
             return func.HttpResponse(body=snapshot, status_code=200, mimetype="application/json")
@@ -860,7 +875,9 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
         cached = _picks_cache.get(key)
         if cached is not None and time.monotonic() - cached[0] < _PICKS_CACHE_TTL_SECONDS:
             _, status, body, mimetype = cached
-            return func.HttpResponse(body=body, status_code=status, mimetype=mimetype)
+            return _served_picks_response(
+                func.HttpResponse(body=body, status_code=status, mimetype=mimetype)
+            )
         response = _picks_response_uncached(req, dashboard_safe=True)
         if response.status_code == 200:
             _picks_cache[key] = (
@@ -869,7 +886,23 @@ def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.Http
                 response.get_body(),
                 response.mimetype or "application/json",
             )
+        return _served_picks_response(response)
+
+
+def _served_picks_response(response: func.HttpResponse) -> func.HttpResponse:
+    """Expire recommendations at the final response boundary, including cold builds."""
+    if response.status_code != 200:
         return response
+    served = serve_pick_card(
+        json.loads(response.get_body()),
+        datetime.now(UTC),
+        max_snapshot_age_seconds=_PICKS_SNAPSHOT_MAX_AGE_SECONDS,
+    )
+    return func.HttpResponse(
+        body=json.dumps(redact_any(served)),
+        status_code=response.status_code,
+        mimetype=response.mimetype or "application/json",
+    )
 
 
 def _hydrate_cloud_data_cached(settings: Settings) -> str | None:
@@ -894,7 +927,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
         season = _season_from_request(req)
         lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
-        return _json_response({"error": str(error)}, status_code=400)
+        return _json_response({"error": safe_error_text(error)}, status_code=400)
     hydration_error = (
         _hydrate_cloud_data_cached(settings)
         if dashboard_safe
@@ -930,7 +963,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
                 logger.exception(
                     "Degraded dashboard pick-card generation failed: %s: %s",
                     type(error).__name__,
-                    str(error),
+                    safe_error_text(error),
                 )
                 return _json_response(
                     {
@@ -944,7 +977,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
                             *readiness.blockers,
                             (
                                 f"pick-card generation failed: "
-                                f"{type(error).__name__}: {str(error)[:200]}"
+                                f"{type(error).__name__}: {safe_error_text(error, limit=200)}"
                             ),
                         ],
                     }
@@ -988,7 +1021,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
         logger.exception(
             "Pick-card generation failed: %s: %s",
             type(error).__name__,
-            str(error),
+            safe_error_text(error),
         )
         status_code = 200 if dashboard_safe else 503
         return _json_response(
@@ -999,7 +1032,8 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
                 "pick_count": 0,
                 "picks": [],
                 "blockers": [
-                    f"pick-card generation failed: {type(error).__name__}: {str(error)[:200]}"
+                    f"pick-card generation failed: {type(error).__name__}: "
+                    f"{safe_error_text(error, limit=200)}"
                 ],
             },
             status_code=status_code,
@@ -1075,9 +1109,12 @@ def _hydrate_cloud_data(settings: Settings, *, profile: str = "full") -> str | N
         logger.exception(
             "Cloud data hydration failed: %s: %s",
             type(error).__name__,
-            str(error),
+            safe_error_text(error),
         )
-        return f"cloud data hydration failed: {type(error).__name__}: {str(error)[:200]}"
+        return (
+            f"cloud data hydration failed: {type(error).__name__}: "
+            f"{safe_error_text(error, limit=200)}"
+        )
     if blob_persistence_configured() and hydrated == 0:
         return "cloud data hydration returned no artifacts"
     if hydrated:
@@ -1317,10 +1354,21 @@ def _load_picks_snapshot(
                 logger.warning("picks snapshot unavailable", exc_info=True)
             cached = (time.monotonic(), body, fresh)
             _snapshot_cache[key] = cached
-        _, body, fresh = cached
-        if body is None or (not fresh and not allow_stale):
+        _, body, _ = cached
+        if body is None:
             return None
-        return body
+        # The raw cache can cross both freshness and kickoff boundaries during its
+        # TTL. Re-evaluate against the current clock on every response.
+        now = datetime.now(UTC)
+        doc = json.loads(body)
+        generated = datetime.fromisoformat(str(doc["snapshot_generated_at_utc"]))
+        age = (now - generated).total_seconds()
+        if not 0 <= age <= _PICKS_SNAPSHOT_STALE_MAX_AGE_SECONDS:
+            return None
+        if age > _PICKS_SNAPSHOT_MAX_AGE_SECONDS and not allow_stale:
+            return None
+        served = serve_pick_card(doc, now, max_snapshot_age_seconds=_PICKS_SNAPSHOT_MAX_AGE_SECONDS)
+        return json.dumps(redact_any(served), allow_nan=False).encode("utf-8")
 
 
 def build_picks_snapshot(key: tuple[str, str] = ("", "")) -> bytes | None:
@@ -1365,6 +1413,79 @@ def picks_snapshot_timer(timer: func.TimerRequest) -> None:
 # ============================================================================
 
 
+def _run_board_only_refresh(
+    settings: Settings, season: int, container: BlobContainer
+) -> func.HttpResponse:
+    """Rebuild and acknowledge the exact latest board under the shared writer lease."""
+    from gbsv_nfl.concurrency.locks import DistributedLock, LockAcquisitionError, lock_blob_name
+    from gbsv_nfl.pipeline.board import _payload_hash, run_prediction_board
+    from gbsv_nfl.storage.blob_sync import hydrate_live_observation_store, persist_data_dir
+
+    try:
+        lock = DistributedLock(
+            cast(Any, container.get_blob_client(lock_blob_name(MODEL_PIPELINE_LOCK_SCOPE))),
+            MODEL_PIPELINE_LOCK_SCOPE,
+            duration_seconds=60,
+        )
+        lock.acquire(wait=False)
+    except LockAcquisitionError:
+        return _json_response(
+            {"error": "Pipeline already running", "lock_scope": MODEL_PIPELINE_LOCK_SCOPE},
+            status_code=409,
+        )
+    except Exception as error:
+        return _json_response(
+            {"error": "Lock unavailable", "detail": safe_error_text(error, limit=200)},
+            status_code=503,
+        )
+
+    try:
+        if settings.store_backend.lower() != "sql" and not hydrate_live_observation_store(
+            settings.gbsv_nfl_data_dir, container
+        ):
+            raise RuntimeError("Failed to hydrate live odds store")
+        result = run_prediction_board(
+            settings, season, capture_limit=0, unlock_staking=settings.gbsv_nfl_unlock_staking
+        )
+        latest = settings.gbsv_nfl_data_dir / "predictions" / "latest.json"
+        content = latest.read_bytes()
+        payload = json.loads(content)
+        claimed_hash = payload.pop("board_sha256", None)
+        if (
+            payload.get("run_id") != result.run_id
+            or claimed_hash != result.board_sha256
+            or _payload_hash(payload) != result.board_sha256
+        ):
+            raise RuntimeError("Latest board does not match the completed refresh")
+        persisted = persist_data_dir(settings.gbsv_nfl_data_dir, container)
+        if latest.read_bytes() != content:
+            raise RuntimeError("Latest board changed during publication")
+        # Explicitly publish last even when the generic synchronizer reports no
+        # changed files. Success means storage acknowledged this exact board.
+        container.upload_blob("predictions/latest.json", content)
+        return _json_response(
+            {
+                "status": "executed",
+                "mode": "board_only",
+                "season": season,
+                "run_id": result.run_id,
+                "game_count": result.game_count,
+                "board_sha256": result.board_sha256,
+                "persisted_blob_count": persisted + 1,
+                "publication": "published",
+                "staking_policy": "PASS",
+            }
+        )
+    except Exception as error:
+        logger.exception("Board-only trigger failed: %s", error)
+        return _json_response(
+            {"error": "Board refresh failed", "detail": safe_error_text(error, limit=200)},
+            status_code=503,
+        )
+    finally:
+        lock.release()
+
+
 @app.route(route="api/pipeline/trigger", methods=["POST"])
 def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     """Manual model pipeline trigger with idempotency and lock.
@@ -1377,16 +1498,15 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         sync: Set to 'true' to run inside this request (legacy; killed if >~60 min)
 
     Returns:
-        202: Run queued for model_pipeline_timer (default)
+        202: Run queued for model_pipeline_timer, or training deferred (sync=true)
         200: Pipeline completed or idempotent result reused (sync=true)
         409: Another pipeline already running (lock held)
-        503: Prerequisites not met (blob storage)
+        503: Prerequisites not met, or computation completed but publication failed
     """
     from gbsv_nfl.concurrency.locks import (
         DistributedLock,
         LockAcquisitionError,
         lock_blob_name,
-        lock_scope_key,
     )
     from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
     from gbsv_nfl.pipeline.timers import run_model_pipeline_with_idempotency
@@ -1424,60 +1544,10 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             status_code=503,
         )
 
-    # Lean board refresh: hydrate odds only + rebuild predictions/latest.json.
-    # Full hydrate_data_dir pulls thousands of blobs and exceeds Flex HTTP timeout (~230s).
+    # The lean refresh has the same lease and durable-publish requirement as the
+    # timer. It uses existing observations and never initiates paid odds capture.
     if board_only:
-        from gbsv_nfl.pipeline.board import run_prediction_board
-        from gbsv_nfl.storage.blob_sync import (
-            hydrate_live_observation_store,
-            persist_data_dir,
-        )
-
-        logger.info(
-            "Board-only trigger: season=%d, force=%s, initiated_utc=%s",
-            season,
-            force,
-            now.isoformat(),
-        )
-        # SQL backend reads quotes from Azure SQL; the 550 MB SQLite download
-        # (~8s) is only needed for sqlite/dual reads.
-        needs_sqlite = settings.store_backend.lower() != "sql"
-        if needs_sqlite and not hydrate_live_observation_store(
-            settings.gbsv_nfl_data_dir, container
-        ):
-            return _json_response(
-                {"error": "Failed to hydrate live odds store"},
-                status_code=503,
-            )
-        try:
-            board_result = run_prediction_board(
-                settings,
-                season,
-                capture_limit=0,
-                unlock_staking=settings.gbsv_nfl_unlock_staking,
-            )
-            persisted = persist_data_dir(settings.gbsv_nfl_data_dir, container)
-        except Exception as error:
-            logger.exception("Board-only trigger failed: %s", error)
-            return _json_response(
-                {
-                    "error": "Board refresh failed",
-                    "detail": f"{type(error).__name__}: {str(error)[:200]}",
-                },
-                status_code=503,
-            )
-        return _json_response(
-            {
-                "status": "executed",
-                "mode": "board_only",
-                "season": season,
-                "run_id": board_result.run_id,
-                "game_count": board_result.game_count,
-                "board_sha256": board_result.board_sha256,
-                "persisted_blob_count": persisted,
-                "staking_policy": "PASS",
-            }
-        )
+        return _run_board_only_refresh(settings, season, container)
 
     # Default: queue the run for model_pipeline_timer. A full run (~70 min) cannot
     # finish inside this HTTP call: the front end drops it after ~230 s and Flex
@@ -1490,7 +1560,10 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         except Exception as error:
             logger.exception("Failed to queue pipeline request: %s", error)
             return _json_response(
-                {"error": "Failed to queue pipeline request", "detail": str(error)[:200]},
+                {
+                    "error": "Failed to queue pipeline request",
+                    "detail": safe_error_text(error, limit=200),
+                },
                 status_code=503,
             )
         return _json_response(
@@ -1513,7 +1586,7 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     # mode=train was silently executed as predict-only.
     window_prefix = "daily:manual" if mode == "train" else f"manual-{mode}"
     window_key = f"{window_prefix}:{season}:{now.strftime('%Y-%m-%d-%H')}"
-    lock_scope = lock_scope_key("model-pipeline-manual", str(season), now.strftime("%Y-%m-%d-%H"))
+    lock_scope = MODEL_PIPELINE_LOCK_SCOPE
     lock_blob = lock_blob_name(lock_scope)
 
     try:
@@ -1551,7 +1624,7 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
         )
     except Exception as error:
         return _json_response(
-            {"error": "Lock unavailable", "detail": str(error)},
+            {"error": "Lock unavailable", "detail": safe_error_text(error)},
             status_code=503,
         )
 
@@ -1565,39 +1638,16 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
             force=force,
         )
 
-        # Upload pipeline artifacts to blob if execution was successful
-        if result.get("status") == "executed":
-            from gbsv_nfl.storage.blob_sync import publish_artifacts
+        # The shared runner records publication separately from computation and
+        # retries a pending upload before it can return an idempotent success.
+        if result.get("status") == "publication_failed":
+            from gbsv_nfl.pipeline.timers import _schedule_publication_retry
 
-            try:
-                uploaded_count = publish_artifacts(
-                    settings.gbsv_nfl_data_dir,
-                    only_latest_pipeline=True,
-                )
-                logger.info(
-                    "Manual pipeline artifacts uploaded: window=%s, uploaded_count=%d",
-                    window_key,
-                    uploaded_count,
-                )
-                result["uploaded_artifact_count"] = uploaded_count
-            except Exception as upload_error:
-                logger.error(
-                    "UPLOAD_FAILED: Failed to upload pipeline artifacts after manual trigger: "
-                    "window=%s, error=%s",
-                    window_key,
-                    upload_error,
-                    exc_info=True,
-                    extra={
-                        "custom_dimensions": {
-                            "alert": "pipeline_upload_failure",
-                            "severity": "high",
-                            "window_key": window_key,
-                        }
-                    },
-                )
-                result["upload_error"] = str(upload_error)[:200]
-
-        return _json_response(result)
+            _schedule_publication_retry(container, season, now, result)
+            return _json_response(result, status_code=503)
+        return _json_response(
+            result, status_code=202 if result.get("status") == "deferred" else 200
+        )
     finally:
         lock.release()
 
@@ -1705,7 +1755,7 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
         )
     except Exception as error:
         return _json_response(
-            {"error": "Lock unavailable", "detail": str(error)},
+            {"error": "Lock unavailable", "detail": safe_error_text(error)},
             status_code=503,
         )
 
@@ -1757,7 +1807,6 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         DistributedLock,
         LockAcquisitionError,
         lock_blob_name,
-        lock_scope_key,
     )
     from gbsv_nfl.pipeline.timers import check_and_run_model_pipeline_windows
 
@@ -1772,7 +1821,7 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         return
 
     # Distributed lock: prevent concurrent timer runs
-    lock_scope = lock_scope_key("model-pipeline", now.strftime("%Y-%m-%d-%H-%M"))
+    lock_scope = MODEL_PIPELINE_LOCK_SCOPE
     lock_blob = lock_blob_name(lock_scope)
 
     try:

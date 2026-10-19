@@ -18,14 +18,16 @@ import sqlite3
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.domain.markets import Market, Segment
 
 logger = logging.getLogger(__name__)
+CLV_METHOD = "same_book_two_sided_v2"
+GRADING_METHOD = "selected_side_v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +70,16 @@ class BetRecord:
     clv_probability: float | None = None
     won: bool | None = None
     roi: float | None = None
-    # "board_last_publish" (latest pre-kickoff board quote) or "observations" (post-game pass)
+    selection_side: str | None = None
+    opening_no_vig_probability: float | None = None
+    closing_no_vig_probability: float | None = None
+    clv_method: str | None = None
+    grading_method: str | None = None
+    quote_timestamp_utc: datetime | None = None
+    quote_provider: str | None = None
+    quote_provider_event_id: str | None = None
+    quote_observation_id: str | None = None
+    quote_raw_payload_ref: str | None = None
     closing_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -110,9 +121,37 @@ class BetRecord:
             "graded_at_utc": self.graded_at_utc.isoformat() if self.graded_at_utc else None,
             "clv_points": self.clv_points,
             "clv_probability": self.clv_probability,
-            "closing_source": self.closing_source,
             "won": self.won,
             "roi": self.roi,
+            "selection_side": self.selection_side,
+            "opening_no_vig_probability": self.opening_no_vig_probability,
+            "closing_no_vig_probability": self.closing_no_vig_probability,
+            "closing_source": self.closing_source,
+            "clv_method": self.clv_method,
+            "grading_method": self.grading_method,
+            "quote_timestamp_utc": self.quote_timestamp_utc.isoformat()
+            if self.quote_timestamp_utc
+            else None,
+            "quote_provider": self.quote_provider,
+            "quote_provider_event_id": self.quote_provider_event_id,
+            "quote_observation_id": self.quote_observation_id,
+            "quote_raw_payload_ref": self.quote_raw_payload_ref,
+            "clv_unavailable_reason": (
+                "selection side was not recorded; legacy CLV requires source reconstruction"
+                if self.selection_side is None
+                else "no validated same-book closing snapshot"
+                if self.clv_method != CLV_METHOD
+                else "no comparable two-sided opening and closing probabilities at the same line"
+                if self.clv_probability is None
+                else None
+            ),
+            "grading_unavailable_reason": (
+                "selection side was not recorded; legacy result requires source reconstruction"
+                if self.selection_side is None
+                else "result has not been graded under the selected-side rule"
+                if self.grading_method != GRADING_METHOD
+                else None
+            ),
         }
 
     @classmethod
@@ -163,7 +202,21 @@ class BetRecord:
             clv_probability=data.get("clv_probability"),
             won=data.get("won"),
             roi=data.get("roi"),
+            selection_side=data.get("selection_side"),
+            opening_no_vig_probability=data.get("opening_no_vig_probability"),
+            closing_no_vig_probability=data.get("closing_no_vig_probability"),
             closing_source=data.get("closing_source"),
+            clv_method=data.get("clv_method"),
+            grading_method=data.get("grading_method"),
+            quote_timestamp_utc=(
+                datetime.fromisoformat(data["quote_timestamp_utc"])
+                if data.get("quote_timestamp_utc")
+                else None
+            ),
+            quote_provider=data.get("quote_provider"),
+            quote_provider_event_id=data.get("quote_provider_event_id"),
+            quote_observation_id=data.get("quote_observation_id"),
+            quote_raw_payload_ref=data.get("quote_raw_payload_ref"),
         )
 
 
@@ -174,10 +227,10 @@ def generate_bet_id(
     published_at_utc: datetime,
     bookmaker: str,
 ) -> str:
-    """One bet per game and market: the ID ignores publish time and book (dedupe).
+    """One frozen entry per game/segment/market, independent of later publish time/book.
 
-    ``published_at_utc``/``bookmaker`` are kept for call compatibility only. The old ID
-    hashed both, so every 15-minute board run inserted a new row per cell (81k rows).
+    Publish time and book remain accepted for call compatibility. Repeated board
+    publication can supply a comparable provisional close, not another entry.
     """
     del published_at_utc, bookmaker
     payload = f"{game_id}:{segment}:{market}"
@@ -327,7 +380,7 @@ class BetRecordStore:
                     ),
                 )
                 inserted_count += cursor.rowcount
-                if cursor.rowcount == 0:  # later publish of the same game/market
+                if cursor.rowcount == 0:
                     _refresh_board_close(connection, record)
             connection.commit()
         finally:
@@ -378,8 +431,8 @@ class BetRecordStore:
                         ),
                     )
                     inserted_count += cursor.rowcount
-                if cursor.rowcount == 0:  # later publish of the same game/market
-                    _refresh_board_close(connection, record)
+                    if cursor.rowcount == 0:
+                        _refresh_board_close(connection, record)
                 connection.commit()
             finally:
                 connection.close()
@@ -403,6 +456,8 @@ class BetRecordStore:
         closing_american_price: int | None,
         closing_implied_probability: float | None,
         closing_timestamp_utc: datetime,
+        closing_selection_side: str | None = None,
+        closing_no_vig_probability: float | None = None,
     ) -> bool:
         """Update closing line for a bet record; returns True if updated."""
         if self._session_path is not None or not self._blob_configured():
@@ -413,6 +468,8 @@ class BetRecordStore:
                 closing_american_price=closing_american_price,
                 closing_implied_probability=closing_implied_probability,
                 closing_timestamp_utc=closing_timestamp_utc,
+                closing_selection_side=closing_selection_side,
+                closing_no_vig_probability=closing_no_vig_probability,
             )
         return self._update_closing_blob(
             bet_id,
@@ -421,6 +478,8 @@ class BetRecordStore:
             closing_american_price=closing_american_price,
             closing_implied_probability=closing_implied_probability,
             closing_timestamp_utc=closing_timestamp_utc,
+            closing_selection_side=closing_selection_side,
+            closing_no_vig_probability=closing_no_vig_probability,
         )
 
     def _update_closing_local(
@@ -432,6 +491,8 @@ class BetRecordStore:
         closing_american_price: int | None,
         closing_implied_probability: float | None,
         closing_timestamp_utc: datetime,
+        closing_selection_side: str | None = None,
+        closing_no_vig_probability: float | None = None,
     ) -> bool:
         """Local-only update without blob sync."""
         db_path = self._db_path()
@@ -445,53 +506,31 @@ class BetRecordStore:
             if not row:
                 return False
             record = BetRecord.from_dict(json.loads(row[0]))
-            clv_points = None
-            clv_probability = None
-            if record.line is not None and closing_line is not None:
-                clv_points = closing_line - record.line
+            side = record.selection_side
+            expected = (
+                {"home", "away"} if record.market in {"spread", "moneyline"} else {"over", "under"}
+            )
             if (
-                record.implied_probability_book is not None
-                and closing_implied_probability is not None
+                side not in expected
+                or closing_selection_side != side
+                or closing_bookmaker != record.bookmaker
+                or closing_timestamp_utc <= record.published_at_utc
+                or closing_timestamp_utc >= record.kickoff_utc
             ):
-                clv_probability = closing_implied_probability - record.implied_probability_book
+                return False
+            clv_points, clv_probability = clv(record, closing_line, closing_no_vig_probability)
 
-            updated = BetRecord(
-                bet_id=record.bet_id,
-                game_id=record.game_id,
-                season=record.season,
-                week=record.week,
-                home_team_id=record.home_team_id,
-                away_team_id=record.away_team_id,
-                kickoff_utc=record.kickoff_utc,
-                segment=record.segment,
-                market=record.market,
-                published_at_utc=record.published_at_utc,
-                model_probability=record.model_probability,
-                model_family=record.model_family,
-                bookmaker=record.bookmaker,
-                line=record.line,
-                american_price=record.american_price,
-                implied_probability_book=record.implied_probability_book,
-                edge=record.edge,
-                stake_policy=record.stake_policy,
-                stake_amount=record.stake_amount,
-                stake_type=record.stake_type,
-                block_reason=record.block_reason,
+            updated = replace(
+                record,
                 closing_bookmaker=closing_bookmaker,
                 closing_line=closing_line,
                 closing_american_price=closing_american_price,
                 closing_implied_probability=closing_implied_probability,
                 closing_timestamp_utc=closing_timestamp_utc,
-                result=record.result,
-                result_home_score=record.result_home_score,
-                result_away_score=record.result_away_score,
-                result_segment_home=record.result_segment_home,
-                result_segment_away=record.result_segment_away,
-                graded_at_utc=record.graded_at_utc,
+                closing_no_vig_probability=closing_no_vig_probability,
                 clv_points=clv_points,
                 clv_probability=clv_probability,
-                won=record.won,
-                roi=record.roi,
+                clv_method=CLV_METHOD,
                 closing_source="observations",
             )
             connection.execute(
@@ -513,6 +552,8 @@ class BetRecordStore:
         closing_american_price: int | None,
         closing_implied_probability: float | None,
         closing_timestamp_utc: datetime,
+        closing_selection_side: str | None = None,
+        closing_no_vig_probability: float | None = None,
     ) -> bool:
         """Blob-backed update with distributed lock."""
         from gbsv_nfl.concurrency.locks import DistributedLock
@@ -526,6 +567,8 @@ class BetRecordStore:
                 closing_american_price=closing_american_price,
                 closing_implied_probability=closing_implied_probability,
                 closing_timestamp_utc=closing_timestamp_utc,
+                closing_selection_side=closing_selection_side,
+                closing_no_vig_probability=closing_no_vig_probability,
             )
 
         blob_service, container_name = clients
@@ -557,6 +600,8 @@ class BetRecordStore:
                     closing_american_price=closing_american_price,
                     closing_implied_probability=closing_implied_probability,
                     closing_timestamp_utc=closing_timestamp_utc,
+                    closing_selection_side=closing_selection_side,
+                    closing_no_vig_probability=closing_no_vig_probability,
                 )
             finally:
                 self._session_path, self._session_dirty = None, False
@@ -643,44 +688,17 @@ class BetRecordStore:
                 else:
                     roi = -1.0
 
-            updated = BetRecord(
-                bet_id=record.bet_id,
-                game_id=record.game_id,
-                season=record.season,
-                week=record.week,
-                home_team_id=record.home_team_id,
-                away_team_id=record.away_team_id,
-                kickoff_utc=record.kickoff_utc,
-                segment=record.segment,
-                market=record.market,
-                published_at_utc=record.published_at_utc,
-                model_probability=record.model_probability,
-                model_family=record.model_family,
-                bookmaker=record.bookmaker,
-                line=record.line,
-                american_price=record.american_price,
-                implied_probability_book=record.implied_probability_book,
-                edge=record.edge,
-                stake_policy=record.stake_policy,
-                stake_amount=record.stake_amount,
-                stake_type=record.stake_type,
-                block_reason=record.block_reason,
-                closing_bookmaker=record.closing_bookmaker,
-                closing_line=record.closing_line,
-                closing_american_price=record.closing_american_price,
-                closing_implied_probability=record.closing_implied_probability,
-                closing_timestamp_utc=record.closing_timestamp_utc,
+            updated = replace(
+                record,
                 result=result,
                 result_home_score=result_home_score,
                 result_away_score=result_away_score,
                 result_segment_home=result_segment_home,
                 result_segment_away=result_segment_away,
                 graded_at_utc=graded_at_utc,
-                clv_points=record.clv_points,
-                clv_probability=record.clv_probability,
                 won=won,
                 roi=roi,
-                closing_source=record.closing_source,
+                grading_method=GRADING_METHOD if record.selection_side is not None else None,
             )
             connection.execute(
                 "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
@@ -874,24 +892,66 @@ class BetRecordStore:
 def clv(
     record: BetRecord, closing_line: float | None, closing_prob: float | None
 ) -> tuple[float | None, float | None]:
-    points = None if record.line is None or closing_line is None else closing_line - record.line
-    prob = (
-        None
-        if record.implied_probability_book is None or closing_prob is None
-        else closing_prob - record.implied_probability_book
+    """Selected-side points and same-line no-vig probability movement.
+
+    Callers establish matching bookmaker/selection and quote timing first.
+    ``closing_prob`` is the selected-side two-sided no-vig probability.
+    """
+    expected = {"home", "away"} if record.market in {"spread", "moneyline"} else {"over", "under"}
+    if record.selection_side not in expected:
+        return None, None
+    points = None
+    if record.line is not None and closing_line is not None:
+        points = (
+            closing_line - record.line
+            if record.selection_side == "over"
+            else record.line - closing_line
+        )
+    probability = None
+    if (
+        record.line == closing_line
+        and record.opening_no_vig_probability is not None
+        and closing_prob is not None
+    ):
+        probability = closing_prob - record.opening_no_vig_probability
+    return points, probability
+
+
+def _same_selection(first: BetRecord, other: BetRecord) -> bool:
+    expected = {"home", "away"} if first.market in {"spread", "moneyline"} else {"over", "under"}
+    return (
+        first.selection_side in expected
+        and first.selection_side == other.selection_side
+        and first.bookmaker == other.bookmaker
+        and first.kickoff_utc == other.kickoff_utc
+        and not (
+            first.quote_provider
+            and other.quote_provider
+            and first.quote_provider != other.quote_provider
+        )
+        and not (
+            first.quote_provider_event_id
+            and other.quote_provider_event_id
+            and first.quote_provider_event_id != other.quote_provider_event_id
+        )
     )
-    return points, prob
 
 
 def _refresh_board_close(connection: sqlite3.Connection, published: BetRecord) -> None:
-    """Carry the latest pre-kickoff board quote onto the game/market row as its close.
+    """Retain a comparable paired board quote as a provisional close.
 
-    The post-game observation pass may later replace it with a sharper close
-    (closing_source="observations"); that one is never overwritten here.
+    The entry remains frozen. The actual quote timestamp, not its later publish
+    time, determines the closing window. An observation close supersedes this.
     """
-    if published.line is None and published.american_price is None:
+    quote_time = published.quote_timestamp_utc
+    if quote_time is None or quote_time.utcoffset() is None:
         return
-    if published.published_at_utc >= published.kickoff_utc:
+    if not (
+        published.kickoff_utc - timedelta(hours=3)
+        <= quote_time
+        <= published.published_at_utc
+        < published.kickoff_utc
+    ):
         return
     row = connection.execute(
         "SELECT record_json FROM bet_records WHERE bet_id = ?", (published.bet_id,)
@@ -901,71 +961,109 @@ def _refresh_board_close(connection: sqlite3.Connection, published: BetRecord) -
     current = BetRecord.from_dict(json.loads(row[0]))
     if current.closing_source == "observations" or current.result is not None:
         return
-    if published.published_at_utc <= current.published_at_utc:
-        return  # replay of the original publish, not a later quote
-    if (
-        current.closing_timestamp_utc is not None
-        and current.closing_timestamp_utc > published.published_at_utc
-    ):
+    if not _same_selection(current, published) or quote_time <= current.published_at_utc:
         return
-    points, prob = clv(current, published.line, published.implied_probability_book)
-    data = current.to_dict()
-    data.update(
+    if current.closing_timestamp_utc is not None and quote_time <= current.closing_timestamp_utc:
+        return
+    complete = published.opening_no_vig_probability is not None
+    points, probability = (
+        clv(current, published.line, published.opening_no_vig_probability)
+        if complete
+        else (None, None)
+    )
+    updated = replace(
+        current,
         closing_bookmaker=published.bookmaker,
         closing_line=published.line,
         closing_american_price=published.american_price,
         closing_implied_probability=published.implied_probability_book,
-        closing_timestamp_utc=published.published_at_utc.isoformat(),
+        closing_no_vig_probability=published.opening_no_vig_probability,
+        closing_timestamp_utc=quote_time,
         closing_source="board_last_publish",
         clv_points=points,
-        clv_probability=prob,
+        clv_probability=probability,
+        clv_method=CLV_METHOD if complete else None,
     )
     connection.execute(
         "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
-        (json.dumps(data), published.bet_id),
+        (json.dumps(updated.to_dict()), published.bet_id),
     )
 
 
 def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
-    """Collapse legacy per-run rows to one per (game, segment, market): earliest publish."""
+    """Earliest entry per game/cell; inherit only validated, comparable later evidence.
+
+    Raw legacy rows remain in storage. A later row's different side, bookmaker,
+    line or price must not supply a result/ROI for the frozen first entry.
+    """
     best: dict[tuple[str, str, str], BetRecord] = {}
-    for r in records:
-        key = (r.game_id, r.segment, r.market)
-        cur = best.get(key)
-        if cur is None:
-            best[key] = r
+    for other in sorted(records, key=lambda item: (item.published_at_utc, item.bet_id)):
+        key = (other.game_id, other.segment, other.market)
+        first = best.get(key)
+        if first is None:
+            best[key] = other
             continue
-        # keep the earliest publish, but inherit any closing/result a later row carries
-        first, other = (r, cur) if r.published_at_utc < cur.published_at_utc else (cur, r)
-        if first.closing_line is None and other.closing_line is not None:
-            data = first.to_dict()
-            points, prob = clv(first, other.closing_line, other.closing_implied_probability)
-            data.update(
-                {
-                    k: other.to_dict()[k]
-                    for k in (
-                        "closing_bookmaker",
-                        "closing_line",
-                        "closing_american_price",
-                        "closing_implied_probability",
-                        "closing_timestamp_utc",
-                        "closing_source",
+        if not _same_selection(first, other):
+            continue
+        close_time = other.closing_timestamp_utc
+        if (
+            other.clv_method == CLV_METHOD
+            and other.closing_bookmaker == first.bookmaker
+            and close_time is not None
+            and close_time.utcoffset() is not None
+            and first.published_at_utc < close_time < first.kickoff_utc
+            and close_time >= first.kickoff_utc - timedelta(hours=3)
+            and (
+                first.clv_method != CLV_METHOD
+                or first.closing_timestamp_utc is None
+                or (
+                    close_time >= first.closing_timestamp_utc
+                    and (
+                        first.closing_source != "observations"
+                        or other.closing_source == "observations"
                     )
-                },
-                clv_points=points,
-                clv_probability=prob,
+                )
             )
-            first = BetRecord.from_dict(data)
-        if first.result is None and other.result is not None:
-            data = first.to_dict()
-            data.update({k: other.to_dict()[k] for k in ("result", "won", "roi", "graded_at_utc")})
-            first = BetRecord.from_dict(data)
+        ):
+            points, probability = clv(first, other.closing_line, other.closing_no_vig_probability)
+            first = replace(
+                first,
+                closing_bookmaker=other.closing_bookmaker,
+                closing_line=other.closing_line,
+                closing_american_price=other.closing_american_price,
+                closing_implied_probability=other.closing_implied_probability,
+                closing_no_vig_probability=other.closing_no_vig_probability,
+                closing_timestamp_utc=close_time,
+                closing_source=other.closing_source,
+                clv_points=points,
+                clv_probability=probability,
+                clv_method=CLV_METHOD,
+            )
+        if (
+            first.grading_method != GRADING_METHOD
+            and other.grading_method == GRADING_METHOD
+            and other.result is not None
+            and first.line == other.line
+            and first.american_price == other.american_price
+        ):
+            first = replace(
+                first,
+                result=other.result,
+                result_home_score=other.result_home_score,
+                result_away_score=other.result_away_score,
+                result_segment_home=other.result_segment_home,
+                result_segment_away=other.result_segment_away,
+                graded_at_utc=other.graded_at_utc,
+                won=other.won,
+                roi=other.roi,
+                grading_method=GRADING_METHOD,
+            )
         best[key] = first
     return tuple(best.values())
 
 
 def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
-    """Compute aggregate CLV and ROI statistics from bet records (one per game/market)."""
+    """Compute validated aggregate CLV and ROI statistics once per game/market."""
     records = dedupe_game_market(records)
     total_bets = len(records)
     if total_bets == 0:
@@ -987,11 +1085,17 @@ def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
             total_profit=0.0,
         )
 
-    bets_with_closing = sum(1 for r in records if r.closing_bookmaker is not None)
-    bets_graded = sum(1 for r in records if r.result is not None)
+    # Preserve legacy rows as evidence; do not blend unverified historical metrics
+    # with records graded under the corrected side/book rules.
+    closing_records = tuple(r for r in records if r.clv_method == CLV_METHOD)
+    graded_records = tuple(r for r in records if r.grading_method == GRADING_METHOD)
+    bets_with_closing = sum(1 for r in closing_records if r.closing_bookmaker is not None)
+    bets_graded = sum(1 for r in graded_records if r.result is not None)
 
-    clv_points_values = [r.clv_points for r in records if r.clv_points is not None]
-    clv_probability_values = [r.clv_probability for r in records if r.clv_probability is not None]
+    clv_points_values = [r.clv_points for r in closing_records if r.clv_points is not None]
+    clv_probability_values = [
+        r.clv_probability for r in closing_records if r.clv_probability is not None
+    ]
 
     mean_clv_points = sum(clv_points_values) / len(clv_points_values) if clv_points_values else None
     mean_clv_probability = (
@@ -1001,21 +1105,26 @@ def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
     )
 
     beat_close_count = sum(
-        1 for r in records if r.clv_probability is not None and r.clv_probability > 0
+        1 for r in closing_records if r.clv_probability is not None and r.clv_probability > 0
     )
-    beat_close_rate = beat_close_count / bets_with_closing if bets_with_closing > 0 else None
+    comparable_count = len(clv_probability_values)
+    beat_close_rate = beat_close_count / comparable_count if comparable_count else None
 
-    won_count = sum(1 for r in records if r.won is True)
-    lost_count = sum(1 for r in records if r.won is False)
-    push_count = sum(1 for r in records if r.result == "push")
-    void_count = sum(1 for r in records if r.result == "void")
+    won_count = sum(1 for r in graded_records if r.won is True)
+    lost_count = sum(1 for r in graded_records if r.won is False)
+    push_count = sum(1 for r in graded_records if r.result == "push")
+    void_count = sum(1 for r in graded_records if r.result == "void")
 
     graded_decided = won_count + lost_count
     win_rate = won_count / graded_decided if graded_decided > 0 else None
 
-    total_staked = sum(r.stake_amount for r in records if r.stake_amount is not None)
-    roi_values = [r.roi for r in records if r.roi is not None]
-    total_profit = sum(roi_values) * total_staked / len(roi_values) if roi_values else 0.0
+    settled_stakes = [
+        r
+        for r in graded_records
+        if r.roi is not None and r.stake_amount is not None and r.stake_amount > 0
+    ]
+    total_staked = sum(r.stake_amount or 0.0 for r in settled_stakes)
+    total_profit = sum((r.roi or 0.0) * (r.stake_amount or 0.0) for r in settled_stakes)
     roi = total_profit / total_staked if total_staked > 0 else None
 
     return ClvSummary(

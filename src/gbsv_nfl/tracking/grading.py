@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.tracking.ledger import BetRecordStore
+from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecordStore
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +48,19 @@ def grade_game_bets(
 
     graded_count = 0
     for record in records:
-        if record.result is not None:
+        if record.result is not None and record.grading_method == GRADING_METHOD:
             continue
 
         segment = Segment(record.segment)
         market = Market(record.market)
+        valid_sides = (
+            {"home", "away"} if market in {Market.SPREAD, Market.MONEYLINE} else {"over", "under"}
+        )
+        if record.selection_side not in valid_sides:
+            logger.warning(
+                "Grading unavailable for bet %s: selection side was not recorded", record.bet_id
+            )
+            continue
 
         segment_home, segment_away = _get_segment_scores(
             segment, fg_home, fg_away, h1_home, h1_away, q1_home, q1_away
@@ -71,6 +79,7 @@ def grade_game_bets(
             line=record.line,
             segment_home=segment_home,
             segment_away=segment_away,
+            selection_side=record.selection_side,
         )
 
         updated = store.update_result(
@@ -110,7 +119,11 @@ def _get_segment_scores(
 
 
 def _grade_bet(
-    market: Market, line: float | None, segment_home: int, segment_away: int
+    market: Market,
+    line: float | None,
+    segment_home: int,
+    segment_away: int,
+    selection_side: str | None = None,
 ) -> tuple[str, bool | None]:
     """Grade a single bet; returns (result_status, won).
 
@@ -118,6 +131,11 @@ def _grade_bet(
         result_status: "win", "loss", "push", or "void"
         won: True/False for decided bets, None for push/void
     """
+    # This helper's historical default is the primary side; persisted records must
+    # provide an explicit side at the caller above.
+    side = selection_side or ("home" if market in {Market.SPREAD, Market.MONEYLINE} else "over")
+    if side == "away" and market in {Market.SPREAD, Market.MONEYLINE}:
+        segment_home, segment_away = segment_away, segment_home
     if line is None:
         if market is Market.MONEYLINE:
             if segment_home > segment_away:
@@ -137,16 +155,19 @@ def _grade_bet(
         total = segment_home + segment_away
         if abs(total - line) < 0.01:
             return "push", None
-        return ("win", True) if total > line else ("loss", False)
+        won = total > line if side == "over" else total < line
+        return ("win", True) if won else ("loss", False)
 
     if market is Market.HOME_TEAM_TOTAL:
         if abs(segment_home - line) < 0.01:
             return "push", None
-        return ("win", True) if segment_home > line else ("loss", False)
+        won = segment_home > line if side == "over" else segment_home < line
+        return ("win", True) if won else ("loss", False)
 
     if market is Market.AWAY_TEAM_TOTAL:
         if abs(segment_away - line) < 0.01:
             return "push", None
-        return ("win", True) if segment_away > line else ("loss", False)
+        won = segment_away > line if side == "over" else segment_away < line
+        return ("win", True) if won else ("loss", False)
 
     return "void", None

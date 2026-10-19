@@ -12,6 +12,8 @@ from typing import Any, Protocol
 
 from azure.core.exceptions import ResourceNotFoundError
 
+from gbsv_nfl.logging_redact import redact_any
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,7 +64,7 @@ class IdempotencyKey:
 
 @dataclass(frozen=True, slots=True)
 class IdempotencyRecord:
-    """Record of a completed idempotent operation."""
+    """Computation result, with a separate publication receipt when required."""
 
     key: IdempotencyKey
     run_id: str
@@ -71,6 +73,7 @@ class IdempotencyRecord:
     success: bool
     result_summary: dict[str, Any]
     error: str | None = None
+    publication: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -86,8 +89,9 @@ class IdempotencyRecord:
             "started_utc": self.started_utc.isoformat(),
             "completed_utc": self.completed_utc.isoformat(),
             "success": self.success,
-            "result_summary": self.result_summary,
-            "error": self.error,
+            "result_summary": redact_any(self.result_summary),
+            "error": redact_any(self.error),
+            "publication": redact_any(self.publication),
         }
 
     @classmethod
@@ -109,6 +113,9 @@ class IdempotencyRecord:
             success=data["success"],
             result_summary=data["result_summary"],
             error=data.get("error"),
+            publication=data.get("publication")
+            if isinstance(data.get("publication"), dict)
+            else None,
         )
 
 
@@ -137,14 +144,17 @@ class IdempotencyTracker:
     def check_existing(
         self, key: IdempotencyKey, *, force: bool = False
     ) -> IdempotencyRecord | None:
-        """Check if operation already completed with this key.
+        """Check if operation already completed successfully with this key.
 
         Args:
             key: Idempotency key for the operation
             force: If True, ignore existing records (explicit override)
 
         Returns:
-            Existing record if found and not forced, None otherwise
+            Successful record if found and not forced, None otherwise.
+            Failed attempts remain persisted for diagnostics but permit retry.
+            Multi-stage callers must additionally check the publication receipt;
+            successful computation does not establish a successful upload.
         """
         if force:
             logger.info(
@@ -163,7 +173,7 @@ class IdempotencyTracker:
                 key.operation,
                 record.run_id,
             )
-            return record
+            return record if record.success else None
 
         # Check blob storage
         if self.container is not None:
@@ -179,7 +189,7 @@ class IdempotencyTracker:
                     record.run_id,
                     blob_name,
                 )
-                return record
+                return record if record.success else None
             except ResourceNotFoundError:
                 pass
             except Exception as error:
@@ -201,7 +211,7 @@ class IdempotencyTracker:
                     key.operation,
                     record.run_id,
                 )
-                return record
+                return record if record.success else None
             except Exception as error:
                 logger.warning(
                     "Failed to read local idempotency record: path=%s, error=%s",
@@ -219,7 +229,7 @@ class IdempotencyTracker:
         return None
 
     def record_completion(self, record: IdempotencyRecord) -> None:
-        """Record successful completion of an idempotent operation.
+        """Record an attempt; only successful completion suppresses later execution.
 
         Args:
             record: Idempotency record to persist

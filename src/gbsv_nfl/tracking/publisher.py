@@ -1,12 +1,13 @@
 """Publish board predictions to the paper-trading ledger."""
 
 import logging
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.domain.models import AvailabilityStatus, DecisionStatus
-from gbsv_nfl.pricing.odds import american_to_decimal, implied_probability
+from gbsv_nfl.pricing.odds import american_to_decimal, implied_probability, proportional_no_vig
 from gbsv_nfl.tracking.ledger import BetRecord, BetRecordStore, generate_bet_id
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ def publish_board_to_ledger(
         except ValueError:
             logger.warning("Invalid kickoff_utc for game %s: %s", game_id, kickoff_raw)
             continue
+        if kickoff_utc.utcoffset() is None:
+            logger.warning("Invalid kickoff_utc for game %s: timezone is missing", game_id)
+            continue
 
         cells = game_entry.get("cells", [])
         for cell in cells:
@@ -79,6 +83,21 @@ def publish_board_to_ledger(
             model_family = cell.get("model_family")
             edge = cell.get("edge")
             decimal_price = cell.get("decimal_price")
+            selection_side = cell.get("selection_side") or cell.get("side")
+            expected_sides = (
+                {"home", "away"} if market in {"spread", "moneyline"} else {"over", "under"}
+            )
+            if isinstance(selection_side, str):
+                selection_side = selection_side.lower()
+            if selection_side not in expected_sides:
+                selection_side = None
+            quote_timestamp = None
+            quote_timestamp_raw = cell.get("quote_timestamp_utc")
+            if isinstance(quote_timestamp_raw, str):
+                with suppress(ValueError):
+                    parsed = datetime.fromisoformat(quote_timestamp_raw)
+                    if parsed.utcoffset() is not None and parsed <= now and parsed < kickoff_utc:
+                        quote_timestamp = parsed
 
             if availability == AvailabilityStatus.AVAILABLE.value:
                 if not isinstance(bookmaker, str):
@@ -95,6 +114,14 @@ def publish_board_to_ledger(
                     pass
             elif isinstance(decimal_price, (float, int)) and decimal_price > 1:
                 implied_probability_book = implied_probability(float(decimal_price))
+
+            opening_no_vig_probability = None
+            opposite_price = cell.get("opposite_american_price")
+            if isinstance(american_price, int) and isinstance(opposite_price, int):
+                with suppress(ValueError):
+                    opening_no_vig_probability = proportional_no_vig(
+                        (american_to_decimal(american_price), american_to_decimal(opposite_price))
+                    )[0]
 
             stake_policy = "PASS"
             stake_amount = None
@@ -143,6 +170,13 @@ def publish_board_to_ledger(
                     stake_amount=stake_amount,
                     stake_type=stake_type,
                     block_reason=block_reason,
+                    selection_side=selection_side,
+                    opening_no_vig_probability=opening_no_vig_probability,
+                    quote_timestamp_utc=quote_timestamp,
+                    quote_provider=cell.get("provider"),
+                    quote_provider_event_id=cell.get("quote_provider_event_id"),
+                    quote_observation_id=cell.get("quote_observation_id"),
+                    quote_raw_payload_ref=cell.get("quote_raw_payload_ref"),
                 )
             )
 

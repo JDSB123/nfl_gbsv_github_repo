@@ -26,6 +26,7 @@ from typing import Any
 
 from gbsv_nfl.canonical.venues import resolve_venue
 from gbsv_nfl.domain.models import GameStatus
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS, predict_target_with_variant
 from gbsv_nfl.models.baseline import (
     DEFAULT_TRAIN_MIN_SEASON,
@@ -589,7 +590,7 @@ def run_model_pipeline(
             logger.info("Post-game enrichment: %s", post_game_enrichment)
         except Exception as error:
             logger.warning("Post-game enrichment failed: %s", error)
-            post_game_enrichment = {"error": str(error)}
+            post_game_enrichment = {"error": safe_error_text(error)}
     
     # 6) Rebuild serving board from hydrated odds (no paid capture here)
     board_refresh: dict[str, Any] = {}
@@ -618,12 +619,12 @@ def run_model_pipeline(
         )
     except Exception as error:
         logger.exception("Board refresh after pipeline failed: %s", error)
-        board_refresh = {"error": f"{type(error).__name__}: {str(error)[:300]}"}
+        board_refresh = {"error": f"{type(error).__name__}: {safe_error_text(error, limit=300)}"}
         ingestion_errors.append(
             {
                 "stage": "board_refresh",
                 "error_type": type(error).__name__,
-                "error": str(error)[:300],
+                "error": safe_error_text(error, limit=300),
             }
         )
 

@@ -19,7 +19,8 @@ from gbsv_nfl.domain.models import (
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.policy import MODEL_VERSION, locked_family
 from gbsv_nfl.evaluation.sharp_square import analyze_quotes, cell_quotes
-from gbsv_nfl.pricing.sides import classify_quote_side
+from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
+from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, snapshot_key
 
 
 class PredictionCell(FrozenModel):
@@ -67,41 +68,43 @@ class PredictionCell(FrozenModel):
     square_book_count: int = 0
     # Same book's complementary side (away / under) at the same line, for two-way no-vig.
     opposite_american_price: int | None = None
+    selection_side: str | None = None
+    quote_observation_id: str | None = None
+    quote_raw_payload_ref: str | None = None
+    quote_provider_event_id: str | None = None
 
 
-_OPPOSITE = {"home": "away", "over": "under"}
+_OPPOSITE: dict[SideKey, SideKey] = {
+    "home": "away",
+    "away": "home",
+    "over": "under",
+    "under": "over",
+}
 
 
 def _opposite_price(
     quote: OddsObservation | None,
     quotes: Sequence[OddsObservation],
-    primary_side: str | None,
+    primary_side: SideKey | None,
     game: CanonicalGame,
 ) -> int | None:
-    """Latest same-book complementary-side price at the same line, else None."""
+    """Complementary price from the selected quote's exact complete snapshot."""
     if quote is None or primary_side is None:
         return None
-    want = _OPPOSITE[primary_side]
-    best: OddsObservation | None = None
-    for other in quotes:
-        if other.bookmaker != quote.bookmaker:
-            continue
-        side = classify_quote_side(
-            other, home_team_id=game.home_team_id, away_team_id=game.away_team_id
-        )
-        if side != want:
-            continue
-        if (quote.line is None) != (other.line is None):
-            continue
-        if (
-            quote.line is not None
-            and other.line is not None
-            and abs(abs(other.line) - abs(quote.line)) > 1e-9
-        ):
-            continue
-        if best is None or other.provider_timestamp_utc > best.provider_timestamp_utc:
-            best = other
-    return best.american_price if best is not None else None
+    snapshot = latest_two_sided_quotes(
+        quotes,
+        market=quote.market,
+        home_team_id=game.home_team_id,
+        away_team_id=game.away_team_id,
+    ).get(quote.bookmaker)
+    if snapshot is None:
+        return None
+    selected = snapshot.get(primary_side)
+    if selected is None or snapshot_key(selected) != snapshot_key(quote):
+        return None
+    if selected.line != quote.line or selected.decimal_price != quote.decimal_price:
+        return None
+    return snapshot[_OPPOSITE[primary_side]].american_price
 
 
 def _two_print_count(
@@ -161,7 +164,7 @@ def build_prediction_cells(
         )
         # Board lines are home-handicap / over-total. Prefer the primary side so
         # display does not randomly surface the complementary away/under print.
-        primary_side = (
+        primary_side: SideKey | None = (
             "home"
             if state.market in {Market.SPREAD, Market.MONEYLINE}
             else "over"
@@ -180,8 +183,7 @@ def build_prediction_cells(
                 )
                 == primary_side
             )
-            if primary_quotes:
-                quotes = primary_quotes
+            quotes = primary_quotes
         analysis = analyze_quotes(quotes)
         quote = analysis.display
         opposite_price = _opposite_price(quote, all_quotes, primary_side, game)
@@ -217,7 +219,9 @@ def build_prediction_cells(
                 kickoff_utc=game.scheduled_start_utc,
                 segment=state.segment,
                 market=state.market,
-                availability=state.availability,
+                availability=state.availability
+                if quote is not None
+                else AvailabilityStatus.UNAVAILABLE,
                 decision=state.decision,
                 model_version=model_version,
                 model_family=family,
@@ -241,15 +245,27 @@ def build_prediction_cells(
                 clv=None,
                 clv_unavailable_reason=clv_reason,
                 completeness=completeness,
-                reason=state.reason,
+                reason=state.reason if quote is not None else "no primary-side quote at as-of",
                 warnings=tuple(warnings),
-                provenance=state.provenance,
+                provenance=(quote.raw_payload_ref, quote.observation_id)
+                if quote
+                else state.provenance,
                 sharp_bookmaker=analysis.sharp.bookmaker if analysis.sharp else None,
                 sharp_line=analysis.sharp.line if analysis.sharp else None,
                 sharp_american_price=(analysis.sharp.american_price if analysis.sharp else None),
                 square_bookmaker=analysis.square.bookmaker if analysis.square else None,
                 square_line=analysis.square.line if analysis.square else None,
                 opposite_american_price=opposite_price,
+                selection_side=(
+                    classify_quote_side(
+                        quote, home_team_id=game.home_team_id, away_team_id=game.away_team_id
+                    )
+                    if quote is not None
+                    else None
+                ),
+                quote_observation_id=quote.observation_id if quote else None,
+                quote_raw_payload_ref=quote.raw_payload_ref if quote else None,
+                quote_provider_event_id=quote.provider_event_id if quote else None,
                 square_american_price=(analysis.square.american_price if analysis.square else None),
                 sharp_square_status=analysis.status,
                 sharp_square_line_delta=analysis.line_delta,

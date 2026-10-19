@@ -92,9 +92,13 @@ def test_coverage_report_outputs_all_cells_for_stored_quote() -> None:
     assert len(report["reports"][0]["cells"]) == 15
 
 
-def test_models_evaluate_dummy() -> None:
+@patch("gbsv_nfl.models.baseline.build_dataset", return_value=pd.DataFrame())
+def test_models_evaluate_dummy(mock_dataset: MagicMock) -> None:
     result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
     assert result.exit_code == 0
+    assert json.loads(result.stdout)["n"] == 0
+    assert "missing target columns" in json.loads(result.stdout)["reason"]
+    mock_dataset.assert_called_once_with(get_settings().gbsv_nfl_data_dir, 2025)
 
 
 def test_models_evaluate_missing() -> None:
@@ -121,17 +125,23 @@ def test_models_plain_1q_target_is_invalid() -> None:
     assert result.exit_code != 0
 
 
-def test_models_1q_ml_target_is_valid() -> None:
+@patch("gbsv_nfl.models.baseline.build_dataset", return_value=pd.DataFrame())
+def test_models_1q_ml_target_is_valid(mock_dataset: MagicMock) -> None:
     result = runner.invoke(
         app,
         ["models", "evaluate", "--season", "2025", "--target", "1q_ml"],
     )
     assert result.exit_code == 0
+    assert "home_win_1q" in json.loads(result.stdout)["reason"]
+    mock_dataset.assert_called_once_with(get_settings().gbsv_nfl_data_dir, 2025)
 
 
-def test_models_evaluate_valid() -> None:
+@patch("gbsv_nfl.models.baseline.build_dataset", return_value=pd.DataFrame())
+def test_models_evaluate_valid(mock_dataset: MagicMock) -> None:
     result = runner.invoke(app, ["models", "evaluate", "--season", "2025", "--target", "ml"])
     assert result.exit_code == 0
+    assert "home_win" in json.loads(result.stdout)["reason"]
+    mock_dataset.assert_called_once_with(get_settings().gbsv_nfl_data_dir, 2025)
 
 
 def test_reports_readiness_latest_artifact_passes() -> None:

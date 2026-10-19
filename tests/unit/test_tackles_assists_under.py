@@ -95,7 +95,11 @@ def test_publish_freeze_grade_zero_and_dnp(tmp_path: Path, monkeypatch: pytest.M
     done = t.publish_and_grade(2026, ["nfl-g7"], tmp_path, now=kick + timedelta(hours=6))
     g = done["picks"][0]
     assert g["status"] == "won" and g["actual"] == 0.0
-    assert g["clv"] == pytest.approx(1 / 2.02 - g["implied_prob"], abs=2e-3)
+    open_no_vig = (1 / 1.95) / (1 / 1.95 + 1 / 1.87)
+    close_no_vig = (1 / 2.02) / (1 / 2.02 + 1 / 1.80)
+    assert g["clv"] == pytest.approx(close_no_vig - open_no_vig, abs=1e-4)
+    assert g["clv_book"] == g["best_book"]
+    assert g["clv_unavailable_reason"] is None
 
 
 def test_dnp_void_and_wait_for_snaps() -> None:

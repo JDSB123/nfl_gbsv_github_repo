@@ -10,6 +10,7 @@ from gbsv_nfl.domain.models import CanonicalGame, GameStatus, MarketState
 from gbsv_nfl.evaluation.cells import build_game_cells
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
@@ -60,7 +61,7 @@ def run_live_dry_run(
         except ValueError as error:
             capture = {
                 "skipped": True,
-                "reason": str(error),
+                "reason": safe_error_text(error),
                 "requested_event_limit": capture_limit,
                 "captured_event_count": 0,
                 "game_ids": [],

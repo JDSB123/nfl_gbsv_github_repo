@@ -1,0 +1,410 @@
+{
+  "ci_python": "3.14",
+  "coverage": {
+    "branch_coverage_enabled": true,
+    "covered_branches": 3652,
+    "covered_lines": 13780,
+    "enforced_floor": 78,
+    "initially_measured_percent": 79.17235727943185,
+    "percent": 79.24717006864573,
+    "rationale": "Measured 79.17% combined line/branch coverage with a small allowance for local Python 3.12 versus CI Python 3.14; no prior numeric gate was enforced.",
+    "scope": [
+      "gbsv_nfl",
+      "function_app"
+    ],
+    "status": "passed",
+    "total_branches": 5074,
+    "total_lines": 16923
+  },
+  "dependency_hashes": {
+    "requirements.txt": "f0a3efec3ffc435bdbd2e8c43dcd9d6c9e6f83a7b015f1587818fbdc8c9aedda",
+    "uv.lock": "1debe9610ba47c3902ce55354eb337a3701d865b276ef485c2d3b391935e1745"
+  },
+  "deployment_performed_by_release_agent": false,
+  "explicit_refresh": {
+    "maximum_worker_or_lease_wait_seconds": 600,
+    "paid_capture_limit": 0,
+    "requires_durable_publication_acknowledgement": true,
+    "requires_expected_worker_release": true,
+    "respects_model_pipeline_lease": true,
+    "route": "/api/pipeline/trigger?board_only=true&force=true",
+    "separate_from_read_only_verification": true
+  },
+  "export_byte_equality_verified": true,
+  "focused_tests": {
+    "board_refresh_publication_fault_tests": 7,
+    "command": "python -m pytest tests/unit/test_verify_postdeploy.py tests/unit/test_release_corrections.py tests/unit/test_prediction_board_sharp.py tests/unit/test_board_stale_quotes.py tests/unit/test_board_refresh_publication.py tests/infra/test_bicep_naming.py -q",
+    "passed": 76,
+    "release_regressions": 52,
+    "skip_reason": "Azure CLI unavailable for local Bicep compilation",
+    "skipped": 1
+  },
+  "integrated_base_revision": "85302d6bf8a0cd973ac3c5a1ed421c986471d752",
+  "integrated_tests": {
+    "final_ci_collection_count": 1036,
+    "full_run": {
+      "command": "python -m pytest --cov=gbsv_nfl --cov=function_app --cov-fail-under=78 -rs",
+      "duration_seconds": 117.38,
+      "failed": 0,
+      "passed": 1022,
+      "skipped": 8
+    },
+    "late_sql_retry_cases": {
+      "coverage_appended": true,
+      "duration_seconds": 6.48,
+      "failed": 0,
+      "passed": 6,
+      "reason": "Final concurrent main commit added SQL initialize_schema retry cases after full-run collection."
+    },
+    "passing_tests_across_runs": 1028,
+    "status": "passed"
+  },
+  "local_python": "3.12.14",
+  "recorded_date_utc": "2026-10-19",
+  "reviewed_source_revision": "37ec66b30f41466c429b65a74c95a136396c6e73",
+  "runtime_audit": {
+    "dependencies": [
+      {
+        "name": "annotated-doc",
+        "version": "0.0.5",
+        "vulns": []
+      },
+      {
+        "name": "annotated-types",
+        "version": "0.8.0",
+        "vulns": []
+      },
+      {
+        "name": "anyio",
+        "version": "4.14.2",
+        "vulns": []
+      },
+      {
+        "name": "azure-core",
+        "version": "1.41.0",
+        "vulns": []
+      },
+      {
+        "name": "azure-functions",
+        "version": "1.25.0",
+        "vulns": []
+      },
+      {
+        "name": "azure-identity",
+        "version": "1.26.0",
+        "vulns": []
+      },
+      {
+        "name": "azure-storage-blob",
+        "version": "12.31.0",
+        "vulns": []
+      },
+      {
+        "name": "certifi",
+        "version": "2026.7.22",
+        "vulns": []
+      },
+      {
+        "name": "cffi",
+        "version": "2.1.1",
+        "vulns": []
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.5.2",
+        "vulns": []
+      },
+      {
+        "name": "cryptography",
+        "version": "50.0.2",
+        "vulns": []
+      },
+      {
+        "name": "google-api-core",
+        "version": "2.42.0",
+        "vulns": []
+      },
+      {
+        "name": "google-auth",
+        "version": "2.61.0",
+        "vulns": []
+      },
+      {
+        "name": "googleapis-common-protos",
+        "version": "1.75.5",
+        "vulns": []
+      },
+      {
+        "name": "h11",
+        "version": "0.16.0",
+        "vulns": []
+      },
+      {
+        "name": "httpcore",
+        "version": "1.0.9",
+        "vulns": []
+      },
+      {
+        "name": "httpx",
+        "version": "0.28.1",
+        "vulns": []
+      },
+      {
+        "name": "idna",
+        "version": "3.18",
+        "vulns": []
+      },
+      {
+        "name": "isodate",
+        "version": "0.7.2",
+        "vulns": []
+      },
+      {
+        "name": "joblib",
+        "version": "1.5.3",
+        "vulns": []
+      },
+      {
+        "name": "markdown-it-py",
+        "version": "4.2.0",
+        "vulns": []
+      },
+      {
+        "name": "markupsafe",
+        "version": "3.0.3",
+        "vulns": []
+      },
+      {
+        "name": "mdurl",
+        "version": "0.1.2",
+        "vulns": []
+      },
+      {
+        "name": "msal",
+        "version": "1.39.0",
+        "vulns": []
+      },
+      {
+        "name": "msal-extensions",
+        "version": "1.3.1",
+        "vulns": []
+      },
+      {
+        "name": "narwhals",
+        "version": "2.25.0",
+        "vulns": []
+      },
+      {
+        "name": "numpy",
+        "version": "2.5.2",
+        "vulns": []
+      },
+      {
+        "name": "opencensus",
+        "version": "0.11.4",
+        "vulns": []
+      },
+      {
+        "name": "opencensus-context",
+        "version": "0.1.3",
+        "vulns": []
+      },
+      {
+        "name": "opencensus-ext-azure",
+        "version": "1.1.15",
+        "vulns": []
+      },
+      {
+        "name": "opentelemetry-api",
+        "version": "1.45.1",
+        "vulns": []
+      },
+      {
+        "name": "pandas",
+        "version": "2.3.3",
+        "vulns": []
+      },
+      {
+        "name": "proto-plus",
+        "version": "1.29.0",
+        "vulns": []
+      },
+      {
+        "name": "protobuf",
+        "version": "7.36.2",
+        "vulns": []
+      },
+      {
+        "name": "psutil",
+        "version": "7.2.2",
+        "vulns": []
+      },
+      {
+        "name": "pyasn1",
+        "version": "0.6.4",
+        "vulns": []
+      },
+      {
+        "name": "pyasn1-modules",
+        "version": "0.4.2",
+        "vulns": []
+      },
+      {
+        "name": "pycparser",
+        "version": "3.11",
+        "vulns": []
+      },
+      {
+        "name": "pydantic",
+        "version": "2.13.4",
+        "vulns": []
+      },
+      {
+        "name": "pydantic-core",
+        "version": "2.46.4",
+        "vulns": []
+      },
+      {
+        "name": "pydantic-settings",
+        "version": "2.15.0",
+        "vulns": []
+      },
+      {
+        "name": "pygments",
+        "version": "2.20.0",
+        "vulns": []
+      },
+      {
+        "name": "pyjwt",
+        "version": "2.15.1",
+        "vulns": []
+      },
+      {
+        "name": "pyodbc",
+        "version": "5.3.0",
+        "vulns": []
+      },
+      {
+        "name": "python-dateutil",
+        "version": "2.9.0.post0",
+        "vulns": []
+      },
+      {
+        "name": "python-dotenv",
+        "version": "1.2.2",
+        "vulns": []
+      },
+      {
+        "name": "pytz",
+        "version": "2026.3.post1",
+        "vulns": []
+      },
+      {
+        "name": "requests",
+        "version": "2.34.2",
+        "vulns": []
+      },
+      {
+        "name": "rich",
+        "version": "15.0.0",
+        "vulns": []
+      },
+      {
+        "name": "scikit-learn",
+        "version": "1.9.0",
+        "vulns": []
+      },
+      {
+        "name": "scipy",
+        "version": "1.18.0",
+        "vulns": []
+      },
+      {
+        "name": "shellingham",
+        "version": "1.5.4",
+        "vulns": []
+      },
+      {
+        "name": "six",
+        "version": "1.17.0",
+        "vulns": []
+      },
+      {
+        "name": "threadpoolctl",
+        "version": "3.6.0",
+        "vulns": []
+      },
+      {
+        "name": "typer",
+        "version": "0.27.1",
+        "vulns": []
+      },
+      {
+        "name": "typing-extensions",
+        "version": "4.16.0",
+        "vulns": []
+      },
+      {
+        "name": "typing-inspection",
+        "version": "0.4.4",
+        "vulns": []
+      },
+      {
+        "name": "tzdata",
+        "version": "2026.3",
+        "vulns": []
+      },
+      {
+        "name": "urllib3",
+        "version": "2.8.0",
+        "vulns": []
+      },
+      {
+        "name": "werkzeug",
+        "version": "3.1.9",
+        "vulns": []
+      }
+    ],
+    "dependency_entries": 60,
+    "exit_code": 0,
+    "remediation": {
+      "advisory": "PYSEC-2026-4312",
+      "aliases": [
+        "CVE-2026-102598",
+        "GHSA-g6x2-hccm-hh4m"
+      ],
+      "from_version": "3.1.8",
+      "package": "werkzeug",
+      "to_version": "3.1.9"
+    },
+    "requirements": "requirements.txt",
+    "skipped_entries": 0,
+    "tool": "pip-audit",
+    "tool_version": "2.10.1",
+    "vulnerability_findings": 0
+  },
+  "schema_version": "nfl-release-ci-validation-v1",
+  "serving_gate": {
+    "expected_cells": 15,
+    "exposes_stored_cells_without_claiming_capture": true,
+    "maximum_board_age_seconds": 28800,
+    "maximum_poll_wait_seconds": 600,
+    "maximum_quote_age_seconds": 28800,
+    "minimum_usable_future_games": 1,
+    "requires_all_markets_quoted": false,
+    "requires_board_release_match": true,
+    "requires_fresh_provider_quote_timestamp": true,
+    "requires_verified_revision_and_file_hashes": true,
+    "staking_policy": "PASS",
+    "triggers_provider_capture": false
+  },
+  "static_checks": {
+    "mypy_new_modules_and_tests": "passed",
+    "ruff": "passed",
+    "secret_scan_findings": 0,
+    "shell_syntax": "passed",
+    "strict_mypy_all_source_files": 270,
+    "yaml_parse": "passed"
+  },
+  "uv_export_version": "0.11.24"
+}

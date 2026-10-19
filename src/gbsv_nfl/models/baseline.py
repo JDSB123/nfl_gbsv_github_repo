@@ -28,6 +28,7 @@ from gbsv_nfl.features.schedule_strength import (
     expected_calibration_error,
 )
 from gbsv_nfl.features.situation import attach_situation
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.models.dataset_sources import DatasetFetchers
 from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
@@ -524,7 +525,7 @@ def build_dataset(
             "season": season,
             "source": source,
             "error_type": type(error).__name__,
-            "error": str(error),
+            "error": safe_error_text(error),
         }
         source_gaps.append(gap)
         logger.warning("source gap season=%s source=%s: %s", season, source, error)

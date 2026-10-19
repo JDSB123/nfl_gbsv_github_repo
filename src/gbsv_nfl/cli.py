@@ -26,6 +26,7 @@ from gbsv_nfl.evaluation.readiness_strict import (
     parse_required_targets_csv,
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_upcoming_odds_snapshots
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi, validate_regions
 from gbsv_nfl.settings import Settings, get_settings
@@ -238,7 +239,7 @@ def ingest_odds_history_backfill(
     try:
         region = validate_regions(regions or settings.the_odds_api_regions)
     except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
+        raise typer.BadParameter(safe_error_text(error)) from error
 
     try:
         start_day = date.fromisoformat(start_date)
@@ -956,8 +957,9 @@ def weekly_dry_run(
     ingestion_skips: list[dict[str, str]] = []
 
     def _ingestion_failure(stage: str, error: Exception) -> None:
-        entry = {"stage": stage, "error_type": type(error).__name__, "error": str(error)}
-        typer.echo(f"INGESTION ERROR [{stage}] {type(error).__name__}: {error}", err=True)
+        safe_message = safe_error_text(error)
+        entry = {"stage": stage, "error_type": type(error).__name__, "error": safe_message}
+        typer.echo(f"INGESTION ERROR [{stage}] {type(error).__name__}: {safe_message}", err=True)
         if not continue_on_ingestion_error:
             raise typer.Exit(code=2) from error
         ingestion_errors.append(entry)
@@ -1377,7 +1379,7 @@ def _write_clv_report(settings: Settings, out_dir: Path) -> None:
         payload = {
             "pipeline_dir": str(out_dir),
             "note": "read-only diagnostic; not a promotion gate",
-            "error": f"{type(error).__name__}: {error}",
+            "error": f"{type(error).__name__}: {safe_error_text(error)}",
         }
     (out_dir / "clv_report.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
 

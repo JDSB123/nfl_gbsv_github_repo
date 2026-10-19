@@ -19,7 +19,6 @@ variables:
   azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
   azureFunctionName: "azfnw4mvyt43ca5us"
   runDeploy: "true"
-  enforceReadiness: "false"
 
 stages:
   - stage: validate
@@ -34,20 +33,16 @@ stages:
             parameters:
               pythonVersion: $(pythonVersion)
               uvVersion: $(uvVersion)
-          - bash: |
-              uv run gbsv-nfl reports readiness --latest-artifact --fail-on-blockers
-            displayName: Fail closed when committed readiness evidence has blockers
-            condition: eq(variables['enforceReadiness'], 'true')
-
-  - stage: deploy_dev
-    displayName: Deploy Non-Production
+  - stage: deploy_production
+    displayName: Deploy NFL Production
     dependsOn: validate
     condition: and(succeeded('validate'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
     jobs:
-      - deployment: deploy_dev
-        displayName: Provision and deploy with azd
+      - deployment: deploy_production
+        displayName: Deploy the validated package with azd
         pool:
           vmImage: ubuntu-latest
+        # Existing Azure DevOps environment name; it protects the live NFL stack.
         environment: nfl-gbsv-dev
         strategy:
           runOnce:
@@ -58,8 +53,20 @@ stages:
                   fetchDepth: 1
                   persistCredentials: false
 
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for package verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download the validated release package
+                  inputs:
+                    artifact: validation
+                    path: $(Pipeline.Workspace)/validation
+
                 - task: AzureCLI@2
-                  displayName: azd provision and deploy
+                  displayName: Deploy validated NFL production code
                   env:
                     SYSTEM_ACCESSTOKEN: $(System.AccessToken)
                   inputs:
@@ -69,7 +76,6 @@ stages:
                     addSpnToEnvironment: true
                     inlineScript: |
                       set -euo pipefail
-                      chmod +x scripts/ado/deploy_nonprod.sh
                       AZURE_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
                       AZURE_TENANT_ID="$(az account show --query tenantId -o tsv)"
                       export AZURE_SUBSCRIPTION_ID
@@ -80,15 +86,17 @@ stages:
                       export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                       export AZD_PREVIEW="false"
                       export AZD_SKIP_PROVISION="true"
-                      scripts/ado/deploy_nonprod.sh
+                      export FUNCTION_PACKAGE="$(Pipeline.Workspace)/validation/gbsv-nfl-function.zip"
+                      export DEPLOYMENT_COMMIT_SHA="$(Build.SourceVersion)"
+                      bash scripts/ado/deploy_production.sh
 
-  - stage: verify_dev
-    displayName: Verify Non-Production Deployment
-    dependsOn: deploy_dev
-    condition: succeeded('deploy_dev')
+  - stage: verify_production
+    displayName: Verify NFL Production Release and Fresh Data
+    dependsOn: deploy_production
+    condition: succeeded('deploy_production')
     jobs:
-      - job: verify_dev
-        displayName: Authenticated health, scope, predict, and picks checks
+      - job: verify_production
+        displayName: Verify release identity, scope, predictions, and quote freshness
         pool:
           vmImage: ubuntu-latest
         steps:
@@ -96,6 +104,33 @@ stages:
             clean: true
             fetchDepth: 1
             persistCredentials: false
+
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion) for serving verification
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download the expected release manifest
+            inputs:
+              artifact: validation
+              path: $(Pipeline.Workspace)/validation
+
+          - task: AzureCLI@2
+            displayName: Rebuild the release board from stored odds without capture
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
+                bash scripts/ado/refresh_release_board.sh
 
           - task: AzureCLI@2
             displayName: Verify deployed function endpoints
@@ -109,14 +144,16 @@ stages:
                 chmod +x scripts/ado/verify_postdeploy.sh
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                 export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
                 scripts/ado/verify_postdeploy.sh
 
   - stage: rollback_gate
     displayName: Rollback Gate
     dependsOn:
-      - deploy_dev
-      - verify_dev
-    condition: or(failed('deploy_dev'), failed('verify_dev'))
+      - deploy_production
+      - verify_production
+    condition: or(failed('deploy_production'), failed('verify_production'))
     jobs:
       - job: rollback_gate
         displayName: Manual rollback decision gate

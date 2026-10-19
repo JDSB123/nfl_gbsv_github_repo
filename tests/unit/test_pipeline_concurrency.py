@@ -3,17 +3,40 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 
-from gbsv_nfl.concurrency.idempotency import IdempotencyKey, IdempotencyRecord
+from azure.core.exceptions import ResourceNotFoundError
+
+from gbsv_nfl.concurrency.idempotency import IdempotencyRecord, model_pipeline_key
 from gbsv_nfl.pipeline.timers import (
     run_model_pipeline_with_idempotency,
 )
 from gbsv_nfl.settings import Settings
 
 
+def _pipeline_bundle(data_dir: Path, now: datetime) -> dict[str, Any]:
+    """A complete synthetic bundle lets these tests exercise real publication."""
+    directory = data_dir / "pipeline" / now.date().isoformat()
+    directory.mkdir(parents=True, exist_ok=True)
+    payloads = {
+        "features.json": [{"game_id": "test-only-game"}],
+        "predictions.json": [{"game_id": "test-only-game", "target": "home_win"}],
+        "model_quality.json": {"model_quality": "synthetic-test-only"},
+        "pipeline_run.json": {"run_id": "test-only-run"},
+    }
+    for name, payload in payloads.items():
+        (directory / name).write_text(json.dumps(payload), encoding="utf-8")
+    return {
+        "pipeline_dir": str(directory),
+        "dataset_row_count": 1,
+        "prediction_count": 1,
+        "model_quality": "synthetic-test-only",
+    }
+
+
 def test_concurrent_manual_call_during_timer_returns_existing_run(tmp_path: Path) -> None:
-    """A concurrent manual call during an in-flight timer run returns existing result."""
+    """A manual call after a published timer run reuses its completed result."""
     settings = Settings()
     settings.gbsv_nfl_data_dir = tmp_path
     
@@ -26,13 +49,7 @@ def test_concurrent_manual_call_during_timer_returns_existing_run(tmp_path: Path
     mock_container.get_blob_client.return_value = mock_blob_client
     
     existing_record = IdempotencyRecord(
-        key=IdempotencyKey(
-            operation="model-pipeline",
-            scope=str(season),
-            window_start_utc=datetime(2026, 10, 11, 0, 0, tzinfo=UTC),
-            window_end_utc=datetime(2026, 10, 12, 0, 0, tzinfo=UTC),
-            parameters_hash="test",
-        ),
+        key=model_pipeline_key(season, now, "manual-predict:2026:2026-10-11", 2018, 3),
         run_id="existing-run-123",
         started_utc=datetime(2026, 10, 11, 14, 25, tzinfo=UTC),
         completed_utc=datetime(2026, 10, 11, 14, 28, tzinfo=UTC),
@@ -41,6 +58,7 @@ def test_concurrent_manual_call_during_timer_returns_existing_run(tmp_path: Path
             "pipeline_dir": "pipeline/2026-10-11",
             "prediction_count": 150,
         },
+        publication={"status": "success", "attempts": 1},
     )
     
     mock_blob_client.download_blob.return_value.readall.return_value = json.dumps(
@@ -48,18 +66,22 @@ def test_concurrent_manual_call_during_timer_returns_existing_run(tmp_path: Path
     ).encode()
     
     # Second call should return the existing result (idempotent)
-    result = run_model_pipeline_with_idempotency(
-        settings=settings,
-        season=season,
-        now=now,
-        container=mock_container,
-        window_key="manual-predict:2026:2026-10-11",
-        force=False,
-    )
+    with patch("gbsv_nfl.pipeline.timers.run_model_pipeline") as mock_pipeline:
+        result = run_model_pipeline_with_idempotency(
+            settings=settings,
+            season=season,
+            now=now,
+            container=mock_container,
+            window_key="manual-predict:2026:2026-10-11",
+            force=False,
+        )
+        mock_pipeline.assert_not_called()
     
     assert result["status"] == "idempotent"
     assert result["reused_run_id"] == "existing-run-123"
     assert result["result"]["prediction_count"] == 150
+    assert result["publication_status"] == "success"
+    mock_container.upload_blob.assert_not_called()
 
 
 def test_force_flag_bypasses_idempotency(tmp_path: Path) -> None:
@@ -74,12 +96,7 @@ def test_force_flag_bypasses_idempotency(tmp_path: Path) -> None:
     
     # Mock run_model_pipeline to avoid actual execution
     with patch("gbsv_nfl.pipeline.timers.run_model_pipeline") as mock_pipeline:
-        mock_pipeline.return_value = {
-            "pipeline_dir": str(tmp_path / "pipeline" / "2026-10-11"),
-            "dataset_row_count": 100,
-            "prediction_count": 150,
-            "model_quality": "production",
-        }
+        mock_pipeline.return_value = _pipeline_bundle(tmp_path, now)
         
         result = run_model_pipeline_with_idempotency(
             settings=settings,
@@ -92,8 +109,11 @@ def test_force_flag_bypasses_idempotency(tmp_path: Path) -> None:
         
         # Should execute fresh, not return cached
         assert result["status"] == "executed"
+        assert result["publication_status"] == "success"
         assert "reused_run_id" not in result
         mock_pipeline.assert_called_once()
+        mock_container.get_blob_client.return_value.download_blob.assert_not_called()
+        assert mock_container.upload_blob.call_count == 4
 
 
 def test_repeat_call_in_same_window_is_noop(tmp_path: Path) -> None:
@@ -106,15 +126,11 @@ def test_repeat_call_in_same_window_is_noop(tmp_path: Path) -> None:
     window_key = "kickoff:2026:2026-10-11-1430"
     
     mock_container = MagicMock()
+    mock_container.get_blob_client.return_value.download_blob.side_effect = ResourceNotFoundError()
     
     # First call: executes
     with patch("gbsv_nfl.pipeline.timers.run_model_pipeline") as mock_pipeline:
-        mock_pipeline.return_value = {
-            "pipeline_dir": str(tmp_path / "pipeline" / "2026-10-11"),
-            "dataset_row_count": 100,
-            "prediction_count": 150,
-            "model_quality": "production",
-        }
+        mock_pipeline.return_value = _pipeline_bundle(tmp_path, now)
         
         result1 = run_model_pipeline_with_idempotency(
             settings=settings,
@@ -126,20 +142,25 @@ def test_repeat_call_in_same_window_is_noop(tmp_path: Path) -> None:
         )
         
         assert result1["status"] == "executed"
+        assert result1["publication_status"] == "success"
         run_id_1 = result1["run_id"]
+        assert mock_container.upload_blob.call_count == 4
     
-    # Second call in same window: idempotent (cached)
-    result2 = run_model_pipeline_with_idempotency(
-        settings=settings,
-        season=season,
-        now=now,
-        container=mock_container,
-        window_key=window_key,
-        force=False,
-    )
+        # Second call in same window: completed publication is cached locally too.
+        result2 = run_model_pipeline_with_idempotency(
+            settings=settings,
+            season=season,
+            now=now,
+            container=mock_container,
+            window_key=window_key,
+            force=False,
+        )
+        mock_pipeline.assert_called_once()
+        assert mock_container.upload_blob.call_count == 4
     
     assert result2["status"] == "idempotent"
     assert result2["reused_run_id"] == run_id_1
+    assert result2["publication_status"] == "success"
 
 
 def test_daily_window_detection_on_correct_days(tmp_path: Path) -> None:

@@ -71,24 +71,30 @@ timezones, source URLs, and retrieval timestamps. See the
 - `uv run python -m pytest`
 - `uv run python scripts/secret_scan.py`
 
-The root Azure DevOps pipeline in [azure-pipelines.yml](azure-pipelines.yml) now
+The root Azure DevOps pipeline in [azure-pipelines.yml](azure-pipelines.yml)
 (ADO pipeline `nfl-gbsv-ci`, also the `main` PR build policy) provides both CI and
-non-production CD stages. CI reuses
+code deployment to the dedicated **live NFL production** stack. CI reuses
 [.pipelines/templates/ci-steps.yml](.pipelines/templates/ci-steps.yml).
 [.pipelines/nfl-gbsv-deploy.yml](.pipelines/nfl-gbsv-deploy.yml) is a manual-only
 infrastructure pipeline and is not registered.
 
-The pipeline runs locked quality gates, compiles Bicep, validates and archives the
-Functions package, and publishes test/coverage/infra artifacts. On `main`, the
-deployment stage runs the reviewed `azd` path through
-[scripts/ado/deploy_nonprod.sh](scripts/ado/deploy_nonprod.sh), with deployment
+The pipeline enforces a measured 78% combined line/branch coverage floor, audits
+the frozen runtime dependency export, compiles Bicep, and packages the validated
+source with a release manifest.
+It publishes test/coverage/audit/infra artifacts. On `main`, the deployment stage
+downloads that same package and runs `azd deploy api --from-package` through
+[scripts/ado/deploy_production.sh](scripts/ado/deploy_production.sh), with deployment
 guarded by:
 
 - an Azure service connection in variable `azureServiceConnection`;
-- environment approvals/checks on Azure DevOps environment `nfl-gbsv-dev`;
+- the exclusive lock on the existing Azure DevOps environment `nfl-gbsv-dev`
+  (its historical name refers to the live production stack);
 - branch condition `refs/heads/main` and variable gate `runDeploy=true`.
 
-After deployment, the pipeline runs authenticated endpoint verification through
+After deployment, the pipeline explicitly rebuilds and publishes the board from
+stored odds with zero paid capture. It then verifies the bundled source revision
+and file hashes, the board's matching release provenance, the exact 15-cell scope,
+and fresh usable predictions/quoted odds through
 [scripts/ado/verify_postdeploy.sh](scripts/ado/verify_postdeploy.sh). If deployment
 or verification fails, `Rollback Gate` is raised as a manual approval stage before
 any rollback action.

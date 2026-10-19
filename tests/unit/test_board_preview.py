@@ -61,13 +61,13 @@ def test_fire_thresholds() -> None:
     assert got == [1, 1, 1, 2, 3, 4, 5]
 
 
-def test_two_way_no_vig_and_fallback() -> None:
+def test_two_way_no_vig_requires_both_sides() -> None:
     p, method = no_vig(-110, -110)
     assert method == "two_way" and p == pytest.approx(0.5)
     p, method = no_vig(-114, 104)
     assert method == "two_way" and p is not None and 0.5 < p < 0.535
     p, method = no_vig(-110, None)
-    assert method == "one_sided_approx" and p == pytest.approx(110 / 210 - 0.0125)
+    assert method is None and p is None
 
 
 def test_symmetric_probs_with_push() -> None:

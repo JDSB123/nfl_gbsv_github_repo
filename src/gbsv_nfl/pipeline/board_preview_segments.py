@@ -20,9 +20,9 @@ Probabilities are conditional on no push (push_prob reported separately).
 Market side: latest pre-kickoff quotes for the cell, main books first
 (pinnacle, draftkings, fanduel, betmgm, williamhill_us), both sides from the
 same book at the same line, two-way no-vig (p_i / (p_home + p_away)), median
-across books at the line quoted by the most books. If no book has both sides,
-the board cell's single price is used with a half-overround haircut
-(``market_probability_method="single_side_approx"``). Null where no market.
+across books at the line quoted by the most books. Both sides must share the
+provider timestamp and raw snapshot. A one-sided quote can remain visible, with
+no-vig probability and edge unavailable.
 
 Staking: always ``PASS_GATE_NOT_MET``. Fire rating uses per-segment/market thresholds.
 """
@@ -41,13 +41,12 @@ from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.evaluation.sharp_square import cell_quotes
 from gbsv_nfl.pipeline.board_pricing import cover_probs, fire
-from gbsv_nfl.pricing.sides import classify_quote_side
+from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, market_sides
 
 MAIN_BOOKS: tuple[str, ...] = ("pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us")
 STAKING_POLICY = "PASS_GATE_NOT_MET"
 SEGMENT_MODEL_ID = "stats_segment_mc_v1"
 N_SIMS = 10_000
-SINGLE_SIDE_OVERROUND = 0.025
 # segment: (home share of FG pred, away share, home resid sd, away resid sd, rho)
 SEGMENT_PARAMS: dict[str, tuple[float, float, float, float, float]] = {
     "fg": (1.0, 1.0, 9.466, 9.285, 0.051),  # team totals must sum to the game score
@@ -151,26 +150,12 @@ def _market(
     quotes: Sequence[OddsObservation], market: Market, home: str, away: str, cell: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Two-way no-vig market at the line quoted by the most books."""
-    sides = ("home", "away") if market in {Market.SPREAD, Market.MONEYLINE} else ("over", "under")
-    latest: dict[tuple[str, str], OddsObservation] = {}
-    for q in quotes:
-        side = classify_quote_side(q, home_team_id=home, away_team_id=away)
-        if side not in sides or q.american_price is None:
-            continue
-        key = (q.bookmaker, str(side))
-        if key not in latest or q.provider_timestamp_utc > latest[key].provider_timestamp_utc:
-            latest[key] = q
+    sides = market_sides(market)
+    snapshots = latest_two_sided_quotes(quotes, market=market, home_team_id=home, away_team_id=away)
     by_line: dict[float | None, list[tuple[str, int, int]]] = {}
-    for (book, side_key), q in latest.items():
-        if side_key != sides[0] or q.american_price is None:
-            continue
-        other = latest.get((book, sides[1]))
-        if other is None or other.american_price is None:
-            continue
-        if market is Market.SPREAD:
-            if q.line is None or other.line is None or abs(q.line + other.line) > 1e-9:
-                continue
-        elif market is not Market.MONEYLINE and (q.line is None or other.line != q.line):
+    for book, snapshot in sorted(snapshots.items()):
+        q, other = snapshot[sides[0]], snapshot[sides[1]]
+        if q.american_price is None or other.american_price is None:
             continue
         line = None if market is Market.MONEYLINE else q.line
         by_line.setdefault(line, []).append((book, q.american_price, other.american_price))
@@ -207,19 +192,21 @@ def _market(
                 "bookmaker": pref[0],
                 "books": books,
                 "method": "two_way_no_vig_displayed_book",
+                "quote_asof_utc": snapshots[pref[0]][sides[0]].provider_timestamp_utc.isoformat(),
             }
     price = cell.get("american_price")
-    imp = _implied(price)
-    if imp is None or (market is not Market.MONEYLINE and cell_line is None):
+    if _implied(price) is None or (market is not Market.MONEYLINE and cell_line is None):
         return None
     return {
         "line": None if market is Market.MONEYLINE else cell_line,
         "price_a": price,
         "price_b": None,
-        "prob_a": min(max(imp - SINGLE_SIDE_OVERROUND / 2, 0.0), 1.0),
+        "prob_a": None,
         "bookmaker": cell.get("bookmaker"),
-        "books": [cell.get("bookmaker")] if cell.get("bookmaker") else [],
-        "method": "single_side_approx",
+        "books": [cell["bookmaker"]] if cell.get("bookmaker") else [],
+        "method": "one_sided_quote",
+        "probability_unavailable_reason": "no complete same-book same-snapshot pair",
+        "quote_asof_utc": cell.get("quote_timestamp_utc"),
     }
 
 
@@ -311,6 +298,10 @@ def _block(
         "market_bookmaker": mkt["bookmaker"] if mkt else None,
         "market_books": mkt["books"] if mkt else [],
         "market_probability_method": mkt["method"] if mkt else None,
+        "market_probability_unavailable_reason": (
+            mkt.get("probability_unavailable_reason") if mkt else "no quoted market"
+        ),
+        "market_quote_asof_utc": mkt.get("quote_asof_utc") if mkt else None,
         "push_prob": _r(push),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
@@ -463,6 +454,7 @@ def team_total_fields(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 f"{p}_over_price": b.get("market_over_price"),
                 f"{p}_under_price": b.get("market_under_price"),
                 f"{p}_bookmaker": b.get("market_bookmaker"),
+                f"{p}_quote_asof_utc": b.get("market_quote_asof_utc"),
                 f"{p}_market_probability_method": b.get("market_probability_method"),
                 f"predicted_{team}_team_score": b.get("predicted_team_score"),
                 f"{p}_edge_pts": b.get("total_edge_pts"),
@@ -495,6 +487,12 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "predicted_margin": base.get("predicted_margin"),
         "predicted_total": base.get("predicted_total"),
         "market_bookmaker": sp.get("market_bookmaker") or tot.get("market_bookmaker"),
+        "market_spread_bookmaker": sp.get("market_bookmaker"),
+        "market_total_bookmaker": tot.get("market_bookmaker"),
+        "market_ml_bookmaker": ml.get("market_bookmaker"),
+        "market_spread_quote_asof_utc": sp.get("market_quote_asof_utc"),
+        "market_total_quote_asof_utc": tot.get("market_quote_asof_utc"),
+        "market_ml_quote_asof_utc": ml.get("market_quote_asof_utc"),
         "spread_market_probability_method": sp.get("market_probability_method"),
         "total_market_probability_method": tot.get("market_probability_method"),
         "ml_market_probability_method": ml.get("market_probability_method"),

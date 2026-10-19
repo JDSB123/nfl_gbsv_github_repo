@@ -26,6 +26,7 @@ from gbsv_nfl.evaluation.grading import CellGrade, grade_board
 from gbsv_nfl.evaluation.policy import MODEL_VERSION
 from gbsv_nfl.evaluation.predictions import PredictionCell, build_prediction_cells
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID as STATS_MODEL_ID
 from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
@@ -44,6 +45,7 @@ from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
 from gbsv_nfl.providers.nflverse_qb_context import NflverseQbContext
 from gbsv_nfl.providers.nflverse_snap_counts import NflverseSnapCounts, team_availability
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
+from gbsv_nfl.release_metadata import load_release_metadata
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -162,7 +164,7 @@ def run_prediction_board(
         except ValueError as error:
             capture = {
                 "skipped": True,
-                "reason": str(error),
+                "reason": safe_error_text(error),
                 "requested_event_limit": capture_limit,
                 "captured_event_count": 0,
                 "game_ids": [],
@@ -245,6 +247,7 @@ def run_prediction_board(
         suppress_stale_edges(entry["preview"], entry["cells"], now)
         games_payload.append(entry)
     payload = {
+        "release": load_release_metadata(),
         "primary_output": STATS_MODEL_ID,
         "market_role": "COMPARISON_ONLY",
         "run_id": run_id,
@@ -411,6 +414,8 @@ def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> 
                 wind=wind,
                 home_qb=getattr(r, "home_qb_name", None),
                 away_qb=getattr(r, "away_qb_name", None),
+                home_qb_id=getattr(r, "home_qb_id", None),
+                away_qb_id=getattr(r, "away_qb_id", None),
                 div_game=bool(getattr(r, "div_game", False)),
                 gameday=g.scheduled_start_utc.astimezone(_EASTERN).date().isoformat(),
                 venue=getattr(r.venue_observation, "source_venue_id", None) or None,
@@ -664,10 +669,18 @@ _CELL_VIEW_KEYS = (
     "market",
     "availability",
     "decision",
+    "provider",
     "bookmaker",
     "book_class",
+    "selection_side",
     "line",
     "american_price",
+    "opposite_american_price",
+    "quote_timestamp_utc",
+    "freshness_seconds",
+    "quote_observation_id",
+    "quote_raw_payload_ref",
+    "quote_provider_event_id",
     "sharp_bookmaker",
     "sharp_line",
     "sharp_american_price",
@@ -728,7 +741,7 @@ def public_board_view(
     now_utc: datetime | None = None,
     max_board_age_hours: int | None = None,
 ) -> dict[str, Any]:
-    """Compact hosted view. Full cells only for games captured in this run.
+    """Compact hosted view with cells for quoted games and this run's captures.
 
     Freshness is reported explicitly so a board that stopped refreshing is never
     indistinguishable from a current one. ``freshness`` is ``"FRESH"``, ``"STALE"``, or
@@ -741,7 +754,7 @@ def public_board_view(
     quoted_cell_games = 0
     full_15_union_count = 0
     quoted_games: list[dict[str, Any]] = []
-    captured_cells: list[dict[str, Any]] = []
+    visible_cells: list[dict[str, Any]] = []
     for entry in games:
         if not isinstance(entry, dict):
             continue
@@ -770,7 +783,7 @@ def public_board_view(
             "quoted_cell_count": quoted,
             "captured_this_run": is_captured,
         }
-        if is_captured:
+        if is_captured or quoted > 0:
             cells_in = entry.get("cells")
             cells: list[dict[str, Any]] = []
             if isinstance(cells_in, list):
@@ -779,7 +792,7 @@ def public_board_view(
                         cells.append({key: cell.get(key) for key in _CELL_VIEW_KEYS})
             summary["cells"] = cells
             summary["sharp_square"] = _sharp_square_summary(cells)
-            captured_cells.extend(cells)
+            visible_cells.extend(cells)
         quoted_games.append(summary)
     coverage_in = payload.get("coverage_matrix")
     coverage_src = coverage_in if isinstance(coverage_in, dict) else {}
@@ -787,6 +800,7 @@ def public_board_view(
         payload.get("generated_at_utc"), now_utc=now_utc, max_age_hours=max_board_age_hours
     )
     return {
+        "release": payload.get("release"),
         "status": "AVAILABLE",
         "freshness": freshness,
         "generated_at_utc": generated_at_utc,
@@ -812,7 +826,7 @@ def public_board_view(
             "max_quoted_cells_by_book": coverage_src.get("max_quoted_cells_by_book"),
             "max_quoted_cells_union": coverage_src.get("max_quoted_cells_union"),
         },
-        "sharp_square": _sharp_square_summary(captured_cells),
+        "sharp_square": _sharp_square_summary(visible_cells),
         "quoted_games": quoted_games,
     }
 

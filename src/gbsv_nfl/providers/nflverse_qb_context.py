@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from gbsv_nfl.models.qb_identity import full_name_key
 from gbsv_nfl.providers.aggregate_cache import cached_aggregate
 from gbsv_nfl.storage.raw import RawObjectStore
 from gbsv_nfl.telemetry import create_resilient_instrumented_client
@@ -60,10 +61,8 @@ class DepthStarters:
 
 
 def qbr_key(name: str | None) -> str:
-    """Last name token, letters only (matches research ``datafeat2.key``)."""
-    if not name:
-        return ""
-    return re.sub(r"[^a-z]", "", name.lower().split(" ")[-1])
+    """Full-name identity; a shared surname is not evidence of a shared player."""
+    return full_name_key(name)
 
 
 def ngs_key(name: str | None) -> str:
@@ -250,7 +249,7 @@ class NflverseQbContext:
 
     def qbr(self, min_season: int) -> tuple[QbrWeekRow, ...]:
         data = cached_aggregate(
-            "qbr_week_v1",
+            "qbr_week_v2_full_names",
             min_season,
             lambda: [
                 list(astuple(r))

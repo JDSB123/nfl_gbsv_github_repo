@@ -86,22 +86,24 @@ def test_bicep_compiles_successfully() -> None:
 
 
 def test_resource_group_guard_is_present() -> None:
-    """Verify the RG guard is present in deploy script to prevent duplicate stacks."""
+    """Both deploy entry points must use the guarded production implementation."""
     repo_root = Path(__file__).parent.parent.parent
-    deploy_script = repo_root / "scripts" / "ado" / "deploy_nonprod.sh"
-    
-    with open(deploy_script) as f:
-        content = f.read()
-    
+    script_dir = repo_root / "scripts" / "ado"
+    wrapper = (script_dir / "deploy_nonprod.sh").read_text()
+    assert 'exec bash "$script_dir/deploy_production.sh" "$@"' in wrapper, (
+        "deploy_nonprod.sh must delegate to the guarded production implementation"
+    )
+    content = (script_dir / "deploy_production.sh").read_text()
+
     # Guard is implemented in the deploy script for Bicep compatibility
     assert "nfl_gbsv_v1.26_az_rg" in content, (
-        "deploy_nonprod.sh must reference the live RG name"
+        "deploy_production.sh must reference the live RG name"
     )
     assert "ALLOW_NEW_RESOURCE_GROUP" in content, (
-        "deploy_nonprod.sh must check ALLOW_NEW_RESOURCE_GROUP override"
+        "deploy_production.sh must check ALLOW_NEW_RESOURCE_GROUP override"
     )
     assert "Refusing to deploy" in content or "ERROR:" in content, (
-        "deploy_nonprod.sh must fail when deploying to wrong RG"
+        "deploy_production.sh must fail when deploying to wrong RG"
     )
 
 

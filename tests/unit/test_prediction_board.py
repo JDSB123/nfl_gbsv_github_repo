@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from gbsv_nfl.canonical.venues import RoofType, VenueRoofObservation
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME, Market, Segment
 from gbsv_nfl.domain.models import (
@@ -104,7 +106,10 @@ def test_locked_families_and_staking_gate() -> None:
 
 def test_prediction_cells_always_fifteen() -> None:
     as_of = datetime(2026, 8, 31, tzinfo=UTC)
-    cells = build_prediction_cells(_game(), (_quote(),), as_of_utc=as_of)
+    away = _quote().model_copy(
+        update={"observation_id": "obs-away", "side": "New England Patriots"}
+    )
+    cells = build_prediction_cells(_game(), (_quote(), away), as_of_utc=as_of)
     assert len(cells) == EXPECTED_CELLS_PER_GAME
     assert {cell.decision.value for cell in cells} <= {"PASS", "UNAVAILABLE"}
     fg_ml = next(
@@ -180,9 +185,18 @@ def test_coverage_matrix_does_not_treat_union_as_book_complete() -> None:
     assert len(matrix.rows) == 30
 
 
-def test_board_job_writes_hashed_artifact(tmp_path: Path) -> None:
+@pytest.fixture
+def board_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Artifact tests exercise the board writer with explicit absent optional inputs."""
+    monkeypatch.setattr("gbsv_nfl.pipeline.board._stats_ensemble_predictions", lambda *a, **k: {})
+    monkeypatch.setattr("gbsv_nfl.pipeline.board._forecast_picks", lambda *a, **k: {})
+    for module in ("rec_yds_over", "solo_tackles_under", "tackles_assists_under"):
+        monkeypatch.setattr(f"gbsv_nfl.props.{module}.publish_and_grade", lambda *a, **k: {})
+
+
+def test_board_job_writes_hashed_artifact(tmp_path: Path, board_sources: None) -> None:
     game = _game()
-    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None)
+    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None, store_backend="sqlite")
     with patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules:
         mock_schedules.return_value.fetch.return_value = SimpleNamespace(records=(_record(game),))
         result = run_prediction_board(
@@ -200,9 +214,11 @@ def test_board_job_writes_hashed_artifact(tmp_path: Path) -> None:
     assert len(result.board_sha256) == 64
 
 
-def test_board_job_rejects_unapproved_staking_override(tmp_path: Path) -> None:
+def test_board_job_rejects_unapproved_staking_override(
+    tmp_path: Path, board_sources: None
+) -> None:
     game = _game()
-    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None)
+    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None, store_backend="sqlite")
     with patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules:
         mock_schedules.return_value.fetch.return_value = SimpleNamespace(records=(_record(game),))
         result = run_prediction_board(

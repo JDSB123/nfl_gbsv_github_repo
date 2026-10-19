@@ -8,9 +8,10 @@ targets are fit independently, use market lines as inputs, and disagreed with th
 
 This module overlays every card target with the board's published scores so the board
 and card show one predicted score per game. Market lines are only used downstream for
-pricing, edge and CLV. Promotion metadata (model_quality, variant, feature policy) is
-kept from the artifact row so the existing promotion gates are unchanged; a game the
-board has not projected gets no projection rather than falling back to the market family.
+pricing, edge and CLV. Artifact provenance is retained, but its promotion evidence
+cannot validate a different score model. Corrected stats projections remain research
+outputs until their own validation is available. A game the board has not projected
+gets no projection rather than falling back to the market family.
 """
 
 from __future__ import annotations
@@ -23,10 +24,14 @@ from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
 
 STATS_FAMILY = "stats_ensemble_v5_joint"
 STATS_SOURCE = "board_stats_ensemble"
-# Card rows carry the board's stats provenance, never the market-anchor artifact's label.
-STATS_QUALITY = "stats_ensemble_v5_joint_board"
+STATS_UNVALIDATED_QUALITY = "stats_identity_revalidation_stub"
+STATS_VALIDATION_REASON = (
+    "Statistics projection requires validation after the QB identity correction; "
+    "market-input artifact promotion evidence does not validate this model."
+)
+# Compatibility name for the card's stats provenance; it never grants promotion.
+STATS_QUALITY = STATS_UNVALIDATED_QUALITY
 ML_FROM_SCORE = "normal_cdf_of_predicted_margin"
-MARKET_ANCHOR_MARKERS = ("market_anchor", "market_blend")
 
 # target -> (segment, market)
 _TARGETS: dict[str, tuple[str, str]] = {
@@ -84,6 +89,35 @@ def board_line(preview: dict[str, Any], segment: str, market: str) -> float | No
     """The exact quote the board summary shows for this cell (None for moneyline/unquoted)."""
     key = _LINE_KEYS.get(market)
     return None if key is None else _f(segment_row(preview, segment).get(key))
+
+
+def board_quote(preview: dict[str, Any], segment: str, market: str) -> dict[str, Any]:
+    """The displayed book, prices and timestamp for this specific market.
+
+    The old generic ``market_bookmaker`` combined spread/total and cannot establish
+    which book supplied a particular offer. Missing per-market provenance remains
+    unavailable until the board is rebuilt; it is never inferred from another cell.
+    """
+    row = segment_row(preview, segment)
+    if market.endswith("team_total"):
+        prefix = market
+        primary, secondary = f"{prefix}_over_price", f"{prefix}_under_price"
+    else:
+        prefix = {"spread": "market_spread", "total": "market_total", "moneyline": "market_ml"}[
+            market
+        ]
+        primary, secondary = {
+            "spread": ("market_home_spread_price", "market_away_spread_price"),
+            "total": ("market_over_price", "market_under_price"),
+            "moneyline": ("market_home_ml", "market_away_ml"),
+        }[market]
+    return {
+        "bookmaker": row.get(f"{prefix}_bookmaker"),
+        "quote_asof_utc": row.get(f"{prefix}_quote_asof_utc"),
+        "line": board_line(preview, segment, market),
+        "primary_price": _f(row.get(primary)),
+        "secondary_price": _f(row.get(secondary)),
+    }
 
 
 def has_stats_source(preview: dict[str, Any], segment: str) -> bool:
@@ -146,26 +180,27 @@ def overlay_stats_predictions(
             if base is None or preview is None:
                 continue  # no artifact row -> existing "missing prediction" gate; no board -> none
             if not has_stats_source(preview, segment):
-                continue  # e.g. 1Q spread with no stats source -> unavailable on the card
+                continue  # no stats score source -> unavailable on the card
             proj = stats_projection(preview, segment, market)
             if proj is None:
                 continue
-            artifact_quality = str(base.get("model_quality") or "")
-            leaked = any(m in artifact_quality for m in MARKET_ANCHOR_MARKERS)
             targets[target] = {
                 **base,
                 **proj,
                 "p_raw": proj.get("p_calibrated"),
                 # Same quote as the board summary for this run; never the artifact's line.
                 "line_used": board_line(preview, segment, market),
+                "board_quote": board_quote(preview, segment, market),
                 "artifact_line_used": base.get("line_used"),
                 "model_feature_family": STATS_FAMILY,
                 "projection_source": STATS_SOURCE,
                 "board_model_id": preview.get("model_id"),
                 "artifact_feature_family": base.get("model_feature_family"),
                 "artifact_model_quality": base.get("model_quality"),
-                # Never serve a market-anchor row's identity on the card.
-                "model_quality": STATS_QUALITY if leaked else base.get("model_quality"),
+                "artifact_model_quality_blockers": base.get("model_quality_blockers"),
+                "model_quality": STATS_UNVALIDATED_QUALITY,
+                "model_quality_blockers": [STATS_VALIDATION_REASON],
+                "projection_validation_status": "REQUIRES_REVALIDATION",
                 "market_inputs_used": bool(preview.get("market_inputs_used", False)),
             }
         out[gid] = targets

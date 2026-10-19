@@ -55,13 +55,15 @@ def test_unit_aggregation_matches_research_definitions() -> None:
 
 
 def test_qb_keys_and_change_flags() -> None:
-    assert qb_epa_key("Michael Penix Jr.") == qb_epa_key("M.Penix Jr.") == "penix"
-    assert qb_epa_key("J.Allen") == qb_epa_key("Josh Allen") == "allen"
+    assert qb_epa_key("Michael Penix Jr.") == "michaelpenix"
+    assert qb_epa_key("M.Penix Jr.") == "mpenix"
+    assert qb_epa_key("Josh Allen") != qb_epa_key("Kyle Allen")
+    assert qb_epa_key("J.Allen") != qb_epa_key("K.Allen")
     hist = [
-        GameRow(f"g{i}", 2026, i, "AAA", "BBB", 20, 10, home_qb="Starter", away_qb="Other")
+        GameRow(f"g{i}", 2026, i, "AAA", "BBB", 20, 10, home_qb="Al Starter", away_qb="Bo Other")
         for i in range(1, 6)
     ]
-    tgt = [GameRow("t", 2026, 6, "AAA", "BBB", home_qb="Backup", away_qb="Other")]
+    tgt = [GameRow("t", 2026, 6, "AAA", "BBB", home_qb="Cy Backup", away_qb="Bo Other")]
     flags, hist_flags = qb_change_flags(hist, tgt)
     assert flags["t"] == (1, 0)
     assert all(f == (0, 0) for f in hist_flags)
@@ -84,7 +86,7 @@ def test_parsers() -> None:
         "2026,Regular,1,WSH,Jayden Daniels,70.0,40\n2026,Playoffs,1,WSH,X Y,1,1\n"
     )
     rows = parse_qbr_csv(qbr.encode(), min_season=2025)
-    assert [(r.team, r.name_key) for r in rows] == [("WAS", "daniels")]
+    assert [(r.team, r.name_key) for r in rows] == [("WAS", "jaydendaniels")]
     ngs = (
         "season,week,player_display_name,avg_time_to_throw,attempts\n"
         "2026,0,Season Row,2.9,300\n2026,1,C.J. Stroud,3.0,30\n"
@@ -116,7 +118,7 @@ def _league() -> tuple[list[GameRow], list[Any], list[Any], list[Any]]:
             d = {"AAA": "BBB", "BBB": "AAA", "CCC": "DDD", "DDD": "CCC"}[o]
             e = {"AAA": 0.2, "BBB": -0.2}.get(o, 0.0)
             eff.append(TeamGameEfficiency(2026, wk, o, d, e, 0.45 + e / 2, 60))
-            qb.append(QbGameEfficiency(2026, wk, o, f"X.{o}", 6.0 if o == "AAA" else -1.0, 35))
+            qb.append(QbGameEfficiency(2026, wk, o, f"{o[0]}.Qb", 6.0 if o == "AAA" else -1.0, 35))
             units.append(
                 UnitGameEfficiency(
                     2026, wk, o, d, e, 0.45 + e / 2, e, e, 0.1, 0.02, 0.06, 0.4, 0.5, 0.0
@@ -254,7 +256,7 @@ def test_qb_out_override_uses_depth_backup() -> None:
 
     hist, eff, qb, units = _league()
     tgt = [GameRow("t1", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")]
-    qb.extend(QbGameEfficiency(2026, w, "AAA", "X.Backup", -8.0, 35) for w in range(1, 30))
+    qb.extend(QbGameEfficiency(2026, w, "AAA", "J.Backup", -8.0, 35) for w in range(1, 30))
     base = predict(tgt, hist, sims=200, team_eff=eff, qb_eff=qb, joint=JointInputs(units=units))
     hurt = predict(
         tgt,

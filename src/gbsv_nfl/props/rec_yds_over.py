@@ -1,20 +1,22 @@
 """Receiving-yards Over player-prop picks (approved for production 2026-10-14).
 
-Exactly the rule set tested on 2023-2025 (research script elo538/props2.py):
+Statistical model retained from the historical research; corrected quote handling:
 - projection = EWMA(alpha=0.1, pandas adjust=True) of the player's prior receiving yards
-  over games with targets > 0; requires >= 3 prior such games;
+  over games with targets > 0; requires >= 6 prior such games;
 - P(over) = share of (projection x 2015-2022 actual/projection ratio quantiles) > line;
-- price = median American price across main books (pinnacle, draftkings, fanduel, betmgm,
-  williamhill_us) at the T-24h snapshot (captured 22-26h before kickoff), |median|<100 -> -100;
+- price = an actual two-sided main-book offer at the T-24h snapshot (22-26h pre-kickoff);
+  descriptive consensus aggregates implied probabilities, never American-odds numbers;
 - edge = P - implied(price) >= 0.04, both sides evaluated, one pick per player per game
   (max edge); only Over picks are published.
-- CLV = implied(close median price at the same line) - implied(T-24h price).
+- CLV = selected-side no-vig probability movement at the same book and line.
+Historical pricing/CLV claims require revalidation under these corrected rules.
 Market lines are never score-model inputs; this is a separate prop layer.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -49,10 +51,13 @@ RULES = {
     "side": "Over",
     "projection": "EWMA(alpha=0.1) prior receiving yards, games with targets>0, >=6 prior",
     "probability": "projection x 2015-22 actual/projection ratio quantiles",
-    "price": "median main-book American price at T-24h snapshot (22-26h pre-kickoff)",
+    "price": "best actual two-sided main-book offer at T-24h (22-26h pre-kickoff)",
+    "consensus": "descriptive median implied probability; not an executable offer",
+    "clv": "same-book, same-line, two-sided no-vig probability movement",
+    "validation_status": "corrected pricing and CLV require forward revalidation",
     "main_books": list(MAIN_BOOKS),
     "edge_min": EDGE_MIN,
-    "test_2023_2025": "1835 bets, 56.6% vs 53.2% BE, z 2.95, CLV +0.0008",
+    "legacy_test_2023_2025": "old pricing: 1835 bets, 56.6% vs 53.2% BE, z 2.95, CLV +0.0008",
 }
 _RATIOS: list[float] | None = None
 
@@ -92,6 +97,8 @@ def prob_over(projection: float, line: float) -> float:
 
 def to_american(price: float) -> float:
     """American odds from either format; The Odds API is requested with oddsFormat=decimal."""
+    if not math.isfinite(price):
+        raise ValueError("odds price must be finite")
     if abs(price) >= 100:
         return float(price)
     if price <= 1:
@@ -100,9 +107,158 @@ def to_american(price: float) -> float:
 
 
 def median_price(prices: Iterable[float]) -> float:
-    """Median American price; decimal quotes are converted first (never a -100 fallback)."""
-    m = float(statistics.median([to_american(p) for p in prices]))
-    return -100.0 if abs(m) < 100 else m
+    """Descriptive median implied probability converted back to American notation."""
+    p = float(statistics.median(implied(to_american(price)) for price in prices))
+    return -100 * p / (1 - p) if p > 0.5 else 100 * (1 - p) / p
+
+
+PRICING_VERSION = 3
+CLV_METHOD = "same_book_two_sided_no_vig_v3"
+
+
+def executable_offer(
+    sides: dict[str, Any], side: str, point: str, allowed_books: Iterable[str]
+) -> dict[str, Any] | None:
+    """Best offered price, with a same-book opposite quote at the identical line."""
+    if side not in {"Over", "Under"}:
+        return None
+    other_side = "Under" if side == "Over" else "Over"
+    raw_books = sides.get(side, {}).get(point, {})
+    raw_opposite = sides.get(other_side, {}).get(point, {})
+    books: dict[str, float] = {}
+    opposite: dict[str, float] = {}
+    for book in sorted(set(raw_books) & set(raw_opposite) & set(allowed_books)):
+        try:
+            books[book] = to_american(float(raw_books[book]))
+            opposite[book] = to_american(float(raw_opposite[book]))
+        except (TypeError, ValueError):
+            books.pop(book, None)
+    if not books:
+        return None
+    best_book = min(books, key=lambda book: (implied(books[book]), book))
+    consensus = median_price(books.values())
+    return {
+        "price": books[best_book],
+        "price_method": "book_offer",
+        "pricing_version": PRICING_VERSION,
+        "books": books,
+        "best_book": best_book,
+        "best_price": books[best_book],
+        "opening_opposite_price": opposite[best_book],
+        "consensus_price": consensus,
+        "consensus_implied_prob": statistics.median(implied(price) for price in books.values()),
+        "consensus_method": "median_implied_probability",
+    }
+
+
+def quote_snapshot(
+    payload: dict[str, Any], market_key: str, lines: dict[str, Any], now: datetime, hours: float
+) -> dict[str, Any]:
+    """Keep capture time, provider times, event ID and source-payload hash distinct."""
+    timestamps = {}
+    for book in payload.get("bookmakers") or []:
+        for market in book.get("markets") or []:
+            if market.get("key") == market_key:
+                timestamps[str(book.get("key"))] = market.get("last_update") or book.get(
+                    "last_update"
+                )
+    return {
+        "snap_utc": now.isoformat(),
+        "hours_to_kickoff": round(hours, 3),
+        "lines": lines,
+        "provider_event_id": payload.get("id"),
+        "book_timestamps_utc": timestamps,
+        "raw_payload_sha256": hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+    }
+
+
+def attach_pricing_provenance(pick: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    pick["quote_provider_timestamp_utc"] = (snapshot.get("book_timestamps_utc") or {}).get(
+        pick["best_book"]
+    )
+    pick["quote_snapshot_utc"] = snapshot["snap_utc"]
+    pick["quote_provider_event_id"] = snapshot.get("provider_event_id")
+    pick["quote_raw_payload_sha256"] = snapshot.get("raw_payload_sha256")
+
+
+def attach_matched_clv(pick: dict[str, Any], quotes: dict[str, Any] | None) -> None:
+    """Compute CLV only for the frozen executable offer against a matched closing pair."""
+    pick.pop("clv", None)
+    pick.pop("close_price", None)
+    pick["clv_method"] = CLV_METHOD
+    pick["clv_unavailable_reason"] = "no matched same-book two-sided closing snapshot"
+    if pick.get("price_method") != "book_offer" or pick.get("opening_opposite_price") is None:
+        pick["clv_unavailable_reason"] = "legacy consensus price is not a recorded executable offer"
+        return
+    close = (quotes or {}).get("close") or {}
+    opening_event = pick.get("quote_provider_event_id")
+    closing_event = close.get("provider_event_id")
+    if opening_event and closing_event and opening_event != closing_event:
+        pick["clv_unavailable_reason"] = "closing provider event differs from the opening quote"
+        return
+    try:
+        opened = datetime.fromisoformat(pick["priced_at_utc"])
+        closed = datetime.fromisoformat(close["snap_utc"])
+        kickoff = datetime.fromisoformat(pick["kickoff_utc"])
+    except (KeyError, TypeError, ValueError):
+        pick["clv_unavailable_reason"] = "missing opening, closing or kickoff timestamp"
+        return
+    if any(timestamp.utcoffset() is None for timestamp in (opened, closed, kickoff)):
+        pick["clv_unavailable_reason"] = "quote timestamps must be timezone-aware"
+        return
+    if not opened < closed < kickoff or closed < kickoff - timedelta(hours=CLOSE_WINDOW_HOURS):
+        pick["clv_unavailable_reason"] = (
+            "closing snapshot is outside the pre-kickoff closing window"
+        )
+        return
+    side, book = pick["side"], pick["best_book"]
+    other = "Under" if side == "Over" else "Over"
+    point = str(float(pick["line"]))
+    sides = close.get("lines", {}).get(pick["player"], {})
+    try:
+        cp = to_american(float(sides[side][point][book]))
+        opposite = to_american(float(sides[other][point][book]))
+        entry = implied(float(pick["price"]))
+        entry_opposite = implied(float(pick["opening_opposite_price"]))
+    except (KeyError, TypeError, ValueError):
+        return
+    close_provider_raw = (close.get("book_timestamps_utc") or {}).get(book)
+    if close_provider_raw:
+        try:
+            provider_time = datetime.fromisoformat(close_provider_raw)
+        except (TypeError, ValueError):
+            pick["clv_unavailable_reason"] = "invalid closing provider timestamp"
+            return
+        if (
+            provider_time.utcoffset() is None
+            or provider_time > closed
+            or provider_time >= kickoff
+            or provider_time < kickoff - timedelta(hours=CLOSE_WINDOW_HOURS)
+        ):
+            pick["clv_unavailable_reason"] = (
+                "closing provider timestamp is outside the closing window"
+            )
+            return
+    open_no_vig = entry / (entry + entry_opposite)
+    close_no_vig = implied(cp) / (implied(cp) + implied(opposite))
+    pick.update(
+        {
+            "close_price": cp,
+            "close_opposite_price": opposite,
+            "clv_book": book,
+            "clv_line": float(pick["line"]),
+            "clv_open_snapshot_utc": opened.isoformat(),
+            "clv_close_snapshot_utc": closed.isoformat(),
+            "clv_close_provider_timestamp_utc": close_provider_raw,
+            "clv_close_raw_payload_sha256": close.get("raw_payload_sha256"),
+            "clv_open_no_vig_probability": open_no_vig,
+            "clv_close_no_vig_probability": close_no_vig,
+            "clv": round(close_no_vig - open_no_vig, 4),
+            "clv_unavailable_reason": None,
+        }
+    )
 
 
 # ---------------------------------------------------------------- storage
@@ -138,7 +294,7 @@ class _Store:
 
 # ---------------------------------------------------------------- quotes
 def extract_lines(payload: dict[str, Any]) -> dict[str, dict[str, dict[str, dict[str, float]]]]:
-    """{player: {side: {point: {book: price}}}} for main books, reception-yards market."""
+    """{player: {side: {point: {book: American price}}}} for receiving-yards markets."""
     out: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     for book in payload.get("bookmakers") or []:
         key = book.get("key")
@@ -158,7 +314,7 @@ def extract_lines(payload: dict[str, Any]) -> dict[str, dict[str, dict[str, dict
                     continue
                 out.setdefault(player, {}).setdefault(side, {}).setdefault(str(float(point)), {})[
                     key
-                ] = float(price)
+                ] = to_american(float(price))
     return out
 
 
@@ -167,7 +323,7 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
     game = record.game
     hours = (game.scheduled_start_utc - now).total_seconds() / 3600
     lines = extract_lines(payload)
-    if not lines or hours <= 0:
+    if hours <= 0:
         return None
     name = f"{PREFIX}/quotes/{game.game_id}.json"
     doc = store.get(name) or {
@@ -178,7 +334,7 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
         "home": game.home_team_id,
         "away": game.away_team_id,
     }
-    snap = {"snap_utc": now.isoformat(), "hours_to_kickoff": round(hours, 3), "lines": lines}
+    snap = quote_snapshot(payload, MARKET, lines, now, hours)
     tag = None
     if T24_WINDOW_HOURS[0] <= hours <= T24_WINDOW_HOURS[1]:
         cur = doc.get("t24")
@@ -255,18 +411,21 @@ def compute_picks(
     if not t24:
         return []
     gid = quotes["game_id"]
+    season, week = int(quotes["season"]), int(quotes["week"])
     teams = {quotes["home"], quotes["away"]}
     by_name: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     ambiguous: set[str] = set()
     for pid, rows in hist.items():
-        prior = [r for r in rows if r["game_id"] != gid]
+        prior = [
+            r for r in rows if (r["season"], r["week"]) < (season, week) and r["game_id"] != gid
+        ]
         if prior and _team_id(prior[-1]["team"]) in teams:
             key = norm_name(prior[-1]["name"])
             if key in by_name and by_name[key][0] != pid:
                 ambiguous.add(key)
             by_name[key] = (pid, prior)
     picks = []
-    for player, sides in t24["lines"].items():
+    for player, sides in t24.get("lines", {}).items():
         match = None if norm_name(player) in ambiguous else by_name.get(norm_name(player))
         if match is None:
             continue
@@ -277,22 +436,20 @@ def compute_picks(
         proj = ewma(used)
         best: dict[str, Any] | None = None
         for side, points in sides.items():
-            for point, raw_books in points.items():
+            for point in points:
                 line = float(point)
-                books = {b: to_american(v) for b, v in raw_books.items()}
-                price = median_price(books.values())
+                offer = executable_offer(sides, side, point, MAIN_BOOKS)
+                if offer is None:
+                    continue
+                price = offer["price"]
                 po = prob_over(proj, line)
                 p = po if side == "Over" else 1 - po
                 edge = p - implied(price)
                 if edge >= EDGE_MIN and (best is None or edge > best["edge"]):
-                    best_book = max(books, key=lambda b: books[b])
                     best = {
+                        **offer,
                         "side": side,
                         "line": line,
-                        "price": price,
-                        "books": books,
-                        "best_book": best_book,
-                        "best_price": books[best_book],
                         "model_prob": round(p, 4),
                         "implied_prob": round(implied(price), 4),
                         "edge": round(edge, 4),
@@ -313,11 +470,13 @@ def compute_picks(
                 "projection": round(proj, 2),
                 "prior_games": len(used),
                 "priced_at_utc": t24["snap_utc"],
+                "price_snapshot": "t24",
                 "published_at_utc": now.isoformat(),
                 "status": "pending",
                 **best,
             }
         )
+        attach_pricing_provenance(picks[-1], t24)
     return picks
 
 
@@ -347,26 +506,16 @@ def grade_pick(
     pick["status"] = (
         "push" if actual == pick["line"] else ("won" if actual > pick["line"] else "lost")
     )
-    close = (quotes or {}).get("close")
-    books = (
-        (close or {})
-        .get("lines", {})
-        .get(pick["player"], {})
-        .get("Over", {})
-        .get(str(float(pick["line"])))
-    )
-    if books:
-        cp = median_price(books.values())
-        pick["close_price"] = cp
-        pick["clv"] = round(implied(cp) - implied(pick["price"]), 4)
+    attach_matched_clv(pick, quotes)
 
 
 def summarize(picks: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    graded = [p for p in picks if p["status"] in ("won", "lost")]
+    all_graded = [p for p in picks if p["status"] in ("won", "lost")]
+    graded = [p for p in all_graded if p.get("pricing_version") == PRICING_VERSION]
     n = len(graded)
     w = sum(p["status"] == "won" for p in graded)
     imp = [p["implied_prob"] for p in graded]
-    clv = [p["clv"] for p in graded if "clv" in p]
+    clv = [p["clv"] for p in graded if "clv" in p and p.get("clv_method") == CLV_METHOD]
     var = sum(i * (1 - i) for i in imp)
     return {
         "graded": n,
@@ -376,23 +525,31 @@ def summarize(picks: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "breakeven_pct": round(100 * sum(imp) / n, 2) if n else None,
         "z": round((w - sum(imp)) / math.sqrt(var), 2) if var else None,
         "clv_mean": round(sum(clv) / len(clv), 4) if clv else None,
+        "clv_count": len(clv),
+        "legacy_graded_excluded": len(all_graded) - n,
+        "pricing_version": PRICING_VERSION,
     }
 
 
-PRICING_VERSION = 2  # v2: decimal quotes converted to American before median/edge
-
-
 def _reprice_unstarted_games(
-    store: _Store, ledger: dict[str, Any], season: int, now: datetime
+    store: _Store, ledger: dict[str, Any], season: int, now: datetime, *, prefix: str = PREFIX
 ) -> bool:
-    """Re-evaluate picks frozen under pricing v1 for games not yet kicked off.
+    """Archive prior pricing and re-evaluate only games that have not kicked off.
 
     The old ledger is copied to an audit blob and superseded picks are kept under
-    ``superseded_v1``; graded/started games are left untouched.
+    ``superseded_v{previous_version}``; started games keep their frozen entry prices.
     """
-    if int(ledger.get("pricing_version", 1)) >= PRICING_VERSION:
+    previous_version = int(ledger.get("pricing_version", 1))
+    if previous_version >= PRICING_VERSION:
         return False
-    store.put(f"{PREFIX}/audit/ledger_{season}_pricing_v1.json", json.loads(json.dumps(ledger)))
+    audit_name = f"{prefix}/audit/ledger_{season}_pricing_v{previous_version}.json"
+    if store.get(audit_name) is None:
+        store.put(audit_name, json.loads(json.dumps(ledger)))
+    for pick in ledger["picks"].values():
+        pick.setdefault("pricing_version", previous_version)
+        if pick.get("clv_method") != CLV_METHOD and "clv" in pick:
+            pick["legacy_clv"] = pick.pop("clv")
+            pick["clv_unavailable_reason"] = "legacy CLV requires matched-book revalidation"
     unstarted = {
         p["game_id"]
         for p in ledger["picks"].values()
@@ -400,11 +557,11 @@ def _reprice_unstarted_games(
     }
     with_picks = {p["game_id"] for p in ledger["picks"].values()}
     for gid in [g for g in ledger["games_priced"] if g not in with_picks]:
-        quotes = store.get(f"{PREFIX}/quotes/{gid}.json") or {}
+        quotes = store.get(f"{prefix}/quotes/{gid}.json") or {}
         kickoff = quotes.get("kickoff_utc")
         if kickoff and datetime.fromisoformat(kickoff) > now:
             unstarted.add(gid)
-    superseded = ledger.setdefault("superseded_v1", {})
+    superseded = ledger.setdefault(f"superseded_v{previous_version}", {})
     for pick_id in [k for k, p in ledger["picks"].items() if p["game_id"] in unstarted]:
         superseded[pick_id] = ledger["picks"].pop(pick_id)
     for gid in unstarted:

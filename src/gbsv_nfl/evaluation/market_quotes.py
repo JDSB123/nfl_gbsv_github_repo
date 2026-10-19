@@ -16,6 +16,7 @@ from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 from gbsv_nfl.pricing.odds import decimal_to_american, proportional_no_vig
 from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
+from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes
 
 LINE_TOLERANCE = 1e-9
 
@@ -33,6 +34,7 @@ class TwoSidedConsensus:
     method: str = "consensus_no_vig"
     primary_price_american: int | None = None
     secondary_price_american: int | None = None
+    book_quote_asof_utc: tuple[tuple[str, datetime], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +84,7 @@ def consensus_for_cell(
     primary_side, secondary_side = _sides_for_market(market)
     window_start = as_of_utc - timedelta(hours=max_quote_age_hours)
 
-    latest_by_book_side: dict[tuple[str, SideKey], OddsObservation] = {}
+    candidates: list[OddsObservation] = []
     observed_lines: set[float] = set()
     for observation in observations:
         if observation.game_id != game_id:
@@ -99,6 +101,7 @@ def consensus_for_cell(
             or ts < window_start
         ):
             continue
+        candidates.append(observation)
         side = classify_quote_side(
             observation, home_team_id=home_team_id, away_team_id=away_team_id
         )
@@ -106,12 +109,8 @@ def consensus_for_cell(
             continue
         if side == primary_side and observation.line is not None:
             observed_lines.add(float(observation.line))
-        key = (observation.bookmaker, side)
-        current = latest_by_book_side.get(key)
-        if current is None or ts > current.provider_timestamp_utc:
-            latest_by_book_side[key] = observation
 
-    books = sorted({book for book, _ in latest_by_book_side})
+    books = sorted({observation.bookmaker for observation in candidates})
     if not books:
         return MarketQuoteUnavailable(
             reason=(
@@ -120,6 +119,14 @@ def consensus_for_cell(
             )
         )
 
+    snapshots = latest_two_sided_quotes(
+        candidates, market=market, home_team_id=home_team_id, away_team_id=away_team_id
+    )
+    latest_by_book_side = {
+        (book, side): observation
+        for book, snapshot in snapshots.items()
+        for side, observation in snapshot.items()
+    }
     if line is None and market is not Market.MONEYLINE:
         line = _modal_two_sided_line(latest_by_book_side, books, primary_side, secondary_side)
         if line is None:
@@ -137,7 +144,8 @@ def consensus_for_cell(
     primary_prices: list[float] = []
     secondary_prices: list[float] = []
     used_books: list[str] = []
-    latest_ts: datetime | None = None
+    oldest_ts: datetime | None = None
+    book_timestamps: list[tuple[str, datetime]] = []
     for book in books:
         primary = latest_by_book_side.get((book, primary_side))
         secondary = latest_by_book_side.get((book, secondary_side))
@@ -155,15 +163,15 @@ def consensus_for_cell(
         primary_prices.append(primary.decimal_price)
         secondary_prices.append(secondary.decimal_price)
         used_books.append(book)
-        book_ts = max(primary.provider_timestamp_utc, secondary.provider_timestamp_utc)
-        latest_ts = book_ts if latest_ts is None else max(latest_ts, book_ts)
+        book_ts = primary.provider_timestamp_utc
+        book_timestamps.append((book, book_ts))
+        oldest_ts = book_ts if oldest_ts is None else min(oldest_ts, book_ts)
 
-    if not used_books or latest_ts is None:
+    if not used_books or oldest_ts is None:
         line_text = "any line" if line is None else f"line={line}"
         return MarketQuoteUnavailable(
             reason=(
-                f"no bookmaker quotes both sides of {segment.value}/{market.value} at "
-                f"{line_text}"
+                f"no bookmaker quotes both sides of {segment.value}/{market.value} at {line_text}"
             ),
             observed_lines=tuple(sorted(observed_lines)),
             candidate_book_count=len(books),
@@ -177,9 +185,11 @@ def consensus_for_cell(
         line=line,
         book_count=len(used_books),
         books=tuple(used_books),
-        quote_asof_utc=latest_ts,
+        # A consensus is no fresher than its oldest contributing bookmaker.
+        quote_asof_utc=oldest_ts,
         primary_price_american=decimal_to_american(statistics.median(primary_prices)),
         secondary_price_american=decimal_to_american(statistics.median(secondary_prices)),
+        book_quote_asof_utc=tuple(book_timestamps),
     )
 
 

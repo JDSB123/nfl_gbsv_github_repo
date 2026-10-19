@@ -1,0 +1,19 @@
+{
+  "review_base": "37ec66b30f41466c429b65a74c95a136396c6e73",
+  "qb_identity_version": "gsis_or_unique_name_v2",
+  "focused_pytest": {
+    "command": "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/pytest tests/unit/test_review_model_identity.py tests/unit/test_learners_bakeoff.py tests/unit/test_stats_joint.py tests/unit/test_stats_qb_adjust.py tests/unit/test_total_recal.py tests/unit/test_elo_v2.py -q",
+    "passed": 63,
+    "failed": 0
+  },
+  "market_perturbation_leaves_stats_scores_unchanged": true,
+  "card_falls_back_to_market_input_projection": false,
+  "legacy_residual_seed_applied_to_corrected_identity": false,
+  "static_coefficients_refit": false,
+  "historical_revalidation": {
+    "status": "UNAVAILABLE_MISSING_LOCAL_INPUTS",
+    "season_preflight": 2025,
+    "missing_required_inputs": 9,
+    "forecast_replay_available": false
+  }
+}

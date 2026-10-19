@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from gbsv_nfl.models.qb_identity import QbIdentityIndex, full_name_key
 from gbsv_nfl.models.stats_joint_coefs import (
     ENET_COEFS,
     ENET_INTERCEPT,
@@ -55,35 +56,84 @@ _SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
 
 
 def qb_epa_key(name: str | None) -> str:
-    """Research ``qbfeat.key`` (last token after '.' then ' ', lowercased), except that a
-    generational suffix is stripped first: research mapped every "Jr." QB to one empty key."""
-    if not name:
-        return ""
-    name = _SUFFIX.sub("", name.strip())
-    return name.split(".")[-1].split(" ")[-1].lower()
+    """Full-name key; abbreviated names require ``QbIdentityIndex`` to resolve safely."""
+    return full_name_key(name)
 
 
 def qb_change_flags(
-    history: Sequence[Any], targets: Sequence[Any]
+    history: Sequence[Any],
+    targets: Sequence[Any],
+    *,
+    identity: QbIdentityIndex | None = None,
 ) -> tuple[dict[str, tuple[int, int]], list[tuple[int, int]]]:
     """Starter not among the team's last 6 starters (needs >= 4 known starts).
 
     Returns flags per target game_id and per history game (same order as ``history``).
+    History is chronological. Historical flags use only the identity observations
+    available at that point; a current-target index cannot rewrite older flags.
     """
-    seen: dict[str, list[str]] = {}
+    seen: dict[str, list[tuple[str | None, str | None]]] = {}
     hist_flags: list[tuple[int, int]] = []
 
-    def flag(team: str, qb: str | None) -> int:
-        hs = seen.get(team, [])
-        return int(bool(qb) and len(hs) >= 4 and qb not in hs[-6:])
+    def flag(team: str, qb: str | None, player_id: str | None, index: QbIdentityIndex) -> int:
+        hs = [
+            key for name, pid in seen.get(team, []) if (key := index.resolve(name, pid)) is not None
+        ]
+        key = index.resolve(qb, player_id)
+        return int(key is not None and len(hs) >= 4 and key not in hs[-6:])
 
+    known: set[tuple[str | None, str | None]] = set()
+    observed: list[tuple[str | None, str | None]] = []
+    historical_identity = QbIdentityIndex(())
     for g in history:
         h, a = _t(g.home), _t(g.away)
-        hist_flags.append((flag(h, g.home_qb), flag(a, g.away_qb)))
-        for team, qb in ((h, g.home_qb), (a, g.away_qb)):
-            if qb and g.completed:
-                seen.setdefault(team, []).append(qb)
-    out = {g.game_id: (flag(_t(g.home), g.home_qb), flag(_t(g.away), g.away_qb)) for g in targets}
+        hid, aid = getattr(g, "home_qb_id", None), getattr(g, "away_qb_id", None)
+        changed = False
+        for pair in ((g.home_qb, hid), (g.away_qb, aid)):
+            if pair not in known:
+                known.add(pair)
+                observed.append(pair)
+                changed = True
+        if changed:
+            historical_identity = QbIdentityIndex(observed)
+        hist_flags.append(
+            (
+                flag(h, g.home_qb, hid, historical_identity),
+                flag(a, g.away_qb, aid, historical_identity),
+            )
+        )
+        for team, qb, pid in ((h, g.home_qb, hid), (a, g.away_qb, aid)):
+            if g.completed:
+                seen.setdefault(team, []).append((qb, pid))
+    target_identities: dict[tuple[int, int], QbIdentityIndex] = {}
+    if identity is None:
+        for week in sorted({(g.season, g.week) for g in targets}):
+            for g in targets:
+                if (g.season, g.week) != week:
+                    continue
+                for side in ("home", "away"):
+                    pair = (getattr(g, f"{side}_qb", None), getattr(g, f"{side}_qb_id", None))
+                    if pair not in known:
+                        known.add(pair)
+                        observed.append(pair)
+            target_identities[week] = QbIdentityIndex(observed)
+    out = {
+        g.game_id: (
+            flag(
+                _t(g.home),
+                g.home_qb,
+                getattr(g, "home_qb_id", None),
+                identity or target_identities[(g.season, g.week)],
+            ),
+            flag(
+                _t(g.away),
+                g.away_qb,
+                getattr(g, "away_qb_id", None),
+                identity or target_identities[(g.season, g.week)],
+            ),
+        )
+        for g in targets
+    }
     return out, hist_flags
 
 
@@ -166,19 +216,26 @@ def _window(rows: Iterable[Any], wi: Mapping[tuple[int, int], int], now: int) ->
     ]
 
 
-def qb_epa_by_name(qb_eff: Iterable[Any], wi: Mapping[tuple[int, int], int], now: int) -> Any:
+def qb_epa_by_name(
+    qb_eff: Iterable[Any],
+    wi: Mapping[tuple[int, int], int],
+    now: int,
+    *,
+    identity: QbIdentityIndex | None = None,
+) -> Any:
+    prior = [q for q in qb_eff if (q.season, q.week) in wi and wi[(q.season, q.week)] < now]
+    identity = identity or QbIdentityIndex((q.passer, getattr(q, "passer_id", None)) for q in prior)
     by: dict[str, list[Any]] = {}
-    keys: set[str] = set()
-    for q in qb_eff:
-        key = qb_epa_key(q.passer)
-        keys.add(key)
-        by.setdefault(key, [])
-    for q in _window(qb_eff, wi, now):
-        by[qb_epa_key(q.passer)].append(q)
+    for q in prior:
+        key = identity.resolve(q.passer, getattr(q, "passer_id", None))
+        if key is not None:
+            rows = by.setdefault(key, [])
+            if now - wi[(q.season, q.week)] <= QB_WINDOW_WEEKS:
+                rows.append(q)
 
-    def value(name: str | None) -> float:
-        key = qb_epa_key(name)
-        if not key or key not in keys:
+    def value(name: str | None, player_id: str | None = None) -> float:
+        key = identity.resolve(name, player_id)
+        if key is None or key not in by:
             return QB_EPA_MISSING
         rows = by[key]
         num = float(sum(q.qb_epa_sum for q in rows))
@@ -188,20 +245,18 @@ def qb_epa_by_name(qb_eff: Iterable[Any], wi: Mapping[tuple[int, int], int], now
 
 
 def qbr_trailing(qbr: Iterable[Any], wi: Mapping[tuple[int, int], int], now: int) -> Any:
-    all_rows = list(qbr)
+    all_rows = _window(qbr, wi, now)
     keyed: dict[tuple[str, str], list[Any]] = {}
     for r in all_rows:
         keyed.setdefault((r.team, r.name_key), []).append(r)
-    win = {id(r) for r in _window(all_rows, wi, now)}
 
     def value(team: str, name: str | None) -> float:
-        key = re.sub(r"[^a-z]", "", name.lower().split(" ")[-1]) if name else ""
+        key = full_name_key(name)
         rows = keyed.get((_t(team), key))
         if rows is None:
             rows = [r for (tt, kk), v in keyed.items() if kk == key for r in v] or None
         if rows is None:
             return QBR_PRIOR
-        rows = [r for r in rows if id(r) in win]
         wsum = float(sum(r.qb_plays for r in rows))
         num = float(sum(r.qbr_total * r.qb_plays for r in rows))
         return (num + QBR_PRIOR * QBR_SHRINK) / (wsum + QBR_SHRINK)

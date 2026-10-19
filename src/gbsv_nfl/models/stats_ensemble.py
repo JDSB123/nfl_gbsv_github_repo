@@ -19,6 +19,7 @@ import numpy as np
 
 from gbsv_nfl.models import elo as elo_v2
 from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust, total_recal
+from gbsv_nfl.models.qb_identity import QB_IDENTITY_VERSION, QbIdentityIndex
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
 
@@ -90,6 +91,8 @@ class GameRow:
     div_game: bool = False
     gameday: str | None = None  # ET kickoff date YYYY-MM-DD
     venue: str | None = None  # nflverse stadium id (elo_v2 travel / time zone)
+    home_qb_id: str | None = None  # nflverse GSIS ID, also present on PBP passer rows
+    away_qb_id: str | None = None
 
     @property
     def completed(self) -> bool:
@@ -275,18 +278,23 @@ def _efficiency_matchups(
 def _qb_ratings(qb_eff: list[Any], wi: dict[Any, int], now: int) -> dict[str, float]:
     """Team -> trailing EPA/dropback of the team's most recent starter (most dropbacks)."""
     recent = [q for q in qb_eff if (q.season, q.week) in wi and wi[(q.season, q.week)] < now]
+    identity = QbIdentityIndex((q.passer, getattr(q, "passer_id", None)) for q in recent)
     latest: dict[str, tuple[int, int, str]] = {}
     for q in recent:
+        key = identity.resolve(q.passer, getattr(q, "passer_id", None))
+        if key is None:
+            continue
         i = wi[(q.season, q.week)]
         cur = latest.get(_t(q.team))
         if cur is None or (i, q.dropbacks) > (cur[0], cur[1]):
-            latest[_t(q.team)] = (i, q.dropbacks, q.passer)
+            latest[_t(q.team)] = (i, q.dropbacks, key)
     out = {}
     for team, (_, _, passer) in latest.items():
         rows = [
             q
             for q in recent
-            if q.passer == passer and now - wi[(q.season, q.week)] <= QB_LOOKBACK_WEEKS
+            if identity.resolve(q.passer, getattr(q, "passer_id", None)) == passer
+            and now - wi[(q.season, q.week)] <= QB_LOOKBACK_WEEKS
         ]
         out[team] = sum(q.qb_epa_sum for q in rows) / (
             sum(q.dropbacks for q in rows) + QB_SHRINK_DROPBACKS
@@ -310,33 +318,61 @@ def _joint_context(
     units = stats_joint.unit_matchups(joint.units, wi, now, teams)
     if units is None:
         return None
-    last_qb: dict[str, str] = {}
+    qb_rows = [
+        q for q in (qb_eff or []) if (q.season, q.week) in wi and wi[(q.season, q.week)] < now
+    ]
+    identity = QbIdentityIndex(
+        [
+            (getattr(g, f"{side}_qb"), getattr(g, f"{side}_qb_id", None))
+            for g in [*hist, *targets]
+            for side in ("home", "away")
+        ]
+        + [(q.passer, getattr(q, "passer_id", None)) for q in qb_rows]
+        + [(name, None) for names in joint.depth_qbs.values() for name in names]
+    )
+    last_qb: dict[str, str | None] = {}
+    last_qb_id: dict[str, str | None] = {}
     for g in hist:
-        if g.home_qb:
+        if g.home_qb or g.home_qb_id:
             last_qb[_t(g.home)] = g.home_qb
-        if g.away_qb:
+            last_qb_id[_t(g.home)] = g.home_qb_id
+        if g.away_qb or g.away_qb_id:
             last_qb[_t(g.away)] = g.away_qb
+            last_qb_id[_t(g.away)] = g.away_qb_id
     names: dict[str, tuple[str | None, str | None]] = {}
+    ids: dict[str, tuple[str | None, str | None]] = {}
     overrides: dict[str, list[str]] = {}
     eff_targets: list[GameRow] = []
     for g in targets:
         pair = []
-        for team, sched in ((g.home, g.home_qb), (g.away, g.away_qb)):
-            qb, replaced = stats_joint.resolve_qb(
-                team, sched or last_qb.get(_t(team)), joint.qb_out, joint.depth_qbs
-            )
+        pair_ids = []
+        for team, sched, sched_id in (
+            (g.home, g.home_qb, g.home_qb_id),
+            (g.away, g.away_qb, g.away_qb_id),
+        ):
+            known = bool(sched or sched_id)
+            name = sched if known else last_qb.get(_t(team))
+            player_id = sched_id if known else last_qb_id.get(_t(team))
+            if not name and player_id:
+                name = identity.full_name_for_id(player_id)
+            qb, replaced = stats_joint.resolve_qb(team, name, joint.qb_out, joint.depth_qbs)
             pair.append(qb)
+            # An injury override must never inherit the replaced starter's ID.
+            pair_ids.append(None if replaced else player_id)
             if replaced:
                 overrides.setdefault(g.game_id, []).append(f"{_t(team)}: {replaced} OUT -> {qb}")
         names[g.game_id] = (pair[0], pair[1])
+        ids[g.game_id] = (pair_ids[0], pair_ids[1])
         eff_targets.append(
             replace(
                 g,
                 home_qb=pair[0] if g.home_qb or pair[0] != last_qb.get(_t(g.home)) else None,
                 away_qb=pair[1] if g.away_qb or pair[1] != last_qb.get(_t(g.away)) else None,
+                home_qb_id=pair_ids[0] if g.home_qb or g.home_qb_id else None,
+                away_qb_id=pair_ids[1] if g.away_qb or g.away_qb_id else None,
             )
         )
-    target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets)
+    target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets, identity=identity)
     elo_model = elo_v2.fit(hist, hist_flags, schedule=targets)
     first_gameday: dict[tuple[int, int], str] = {}
     for g in [*hist, *targets]:
@@ -349,15 +385,23 @@ def _joint_context(
         "elo_model": elo_model,
         "last_qb": last_qb,
         "names": names,
+        "ids": ids,
+        "identity": identity,
+        "qb_history_keys": {
+            identity.resolve(q.passer, getattr(q, "passer_id", None))
+            for q in qb_rows
+            if q.dropbacks and now - wi[(q.season, q.week)] <= stats_joint.QB_WINDOW_WEEKS
+        }
+        - {None},
         "overrides": overrides,
-        "qb_epa": stats_joint.qb_epa_by_name(list(qb_eff or []), wi, now),
+        "qb_epa": stats_joint.qb_epa_by_name(qb_rows, wi, now, identity=identity),
         "qbv_margin": stats_qb_adjust.qb_value_fn(
-            list(qb_eff or []), wi, now, stats_qb_adjust.MARGIN_HALFLIFE
+            qb_rows, wi, now, stats_qb_adjust.MARGIN_HALFLIFE, identity=identity
         ),
         "qbv_total": stats_qb_adjust.qb_value_fn(
-            list(qb_eff or []), wi, now, stats_qb_adjust.TOTAL_HALFLIFE
+            qb_rows, wi, now, stats_qb_adjust.TOTAL_HALFLIFE, identity=identity
         ),
-        "backup": stats_qb_adjust.backup_fn(hist),
+        "backup": stats_qb_adjust.backup_fn(hist, identity=identity),
         "qbr": stats_joint.qbr_trailing(joint.qbr, wi, now),
         "ttt": stats_joint.ngs_ttt(joint.ngs, wi, now),
         "depth": stats_joint.depth_changes(joint.depth, first_gameday),
@@ -466,9 +510,14 @@ def predict(
             epa_d, sr_d = eff[0](h, a)
             qb_d = qbr.get(h, 0.0) - qbr.get(a, 0.0)
             qb_names: tuple[str | None, str | None] = (None, None)
+            qb_ids: tuple[str | None, str | None] = (None, None)
             if jctx is not None:
                 qb_names = jctx["names"][g.game_id]
-                qb_vals = (jctx["qb_epa"](qb_names[0]), jctx["qb_epa"](qb_names[1]))
+                qb_ids = jctx["ids"][g.game_id]
+                qb_vals = (
+                    jctx["qb_epa"](qb_names[0], qb_ids[0]),
+                    jctx["qb_epa"](qb_names[1], qb_ids[1]),
+                )
                 qb_d = qb_vals[0] - qb_vals[1]
             sp = STACK_MARGIN_PBP
             spread = (
@@ -551,12 +600,23 @@ def predict(
                 spread, mu_t, qb_adj = stats_qb_adjust.adjust(
                     spread,
                     mu_t,
-                    qb_margin=(jctx["qbv_margin"](qb_names[0]), jctx["qbv_margin"](qb_names[1])),
-                    qb_total=(jctx["qbv_total"](qb_names[0]), jctx["qbv_total"](qb_names[1])),
-                    backup=(jctx["backup"](h, qb_names[0]), jctx["backup"](a, qb_names[1])),
+                    qb_margin=(
+                        jctx["qbv_margin"](qb_names[0], qb_ids[0]),
+                        jctx["qbv_margin"](qb_names[1], qb_ids[1]),
+                    ),
+                    qb_total=(
+                        jctx["qbv_total"](qb_names[0], qb_ids[0]),
+                        jctx["qbv_total"](qb_names[1], qb_ids[1]),
+                    ),
+                    backup=(
+                        jctx["backup"](h, qb_names[0], qb_ids[0]),
+                        jctx["backup"](a, qb_names[1], qb_ids[1]),
+                    ),
                 )
                 pre_recal_total = mu_t
-                recal_offset = total_recal.offset(g.season, g.week)
+                recal_offset = total_recal.offset(
+                    g.season, g.week, identity_version=QB_IDENTITY_VERSION
+                )
                 mu_t = mu_t + recal_offset
                 scale = mu_t / max(mu_h + mu_a, 1e-6)
                 mu_h, mu_a = mu_h * scale, mu_a * scale
@@ -576,11 +636,28 @@ def predict(
                     },
                     "total_recal": {
                         "model_id": total_recal.TOTAL_RECAL_ID,
+                        "status": (
+                            "APPLIED"
+                            if QB_IDENTITY_VERSION == total_recal.RESIDUAL_SEED_IDENTITY_VERSION
+                            else "UNAVAILABLE_INCOMPATIBLE_QB_IDENTITY"
+                        ),
+                        "residual_identity_version": total_recal.RESIDUAL_SEED_IDENTITY_VERSION,
                         "pre_recal_total": round(pre_recal_total, 2),
                         "offset": round(recal_offset, 3),
                         "total": round(mu_t, 2),
                     },
                     "qb_names": list(qb_names),
+                    "qb_identity_version": QB_IDENTITY_VERSION,
+                    "qb_identity": [
+                        {
+                            **jctx["identity"].describe(name, pid),
+                            "trailing_epa_available": (
+                                jctx["identity"].resolve(name, pid) in jctx["qb_history_keys"]
+                            ),
+                        }
+                        for name, pid in zip(qb_names, qb_ids, strict=True)
+                    ],
+                    "coefficient_validation": "requires_revalidation_after_identity_fix",
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
                     "missing_sources": list(jctx["missing"]),
                     "features": {k: round(v, 5) for k, v in sorted(feats.items())},

@@ -1,189 +1,121 @@
-"""Tests for pipeline artifact upload after execution."""
+"""Synthetic test-only artifact bundles; publication never contacts external storage."""
 
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
 
 import pytest
 
-from gbsv_nfl.pipeline.timers import _upload_pipeline_artifacts_after_execution
+from gbsv_nfl.pipeline import timers
 from gbsv_nfl.settings import Settings
 
 
-@pytest.fixture
-def mock_settings(tmp_path: Path) -> Settings:
-    """Create settings with temporary data directory."""
-    settings = Settings()
-    settings.gbsv_nfl_data_dir = tmp_path
-    return settings
+class MemoryContainer:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.blobs: dict[str, bytes] = {}
+        self.fail = fail
+
+    def upload_blob(self, name: str, data: bytes) -> None:
+        if self.fail:
+            raise RuntimeError("test-only storage unavailable")
+        self.blobs[name] = data
 
 
-def test_upload_artifacts_on_successful_execution(mock_settings: Settings) -> None:
-    """Upload should be called when execution status is 'executed'."""
-    # Create pipeline directory structure
-    pipeline_date = "2026-10-11"
-    pipeline_dir = mock_settings.gbsv_nfl_data_dir / "pipeline" / pipeline_date
-    pipeline_dir.mkdir(parents=True)
-
-    # Write mock artifacts
-    (pipeline_dir / "predictions.json").write_text('[{"pred": 1}]')
-    (pipeline_dir / "model_quality.json").write_text('{"quality": "ready"}')
-    (pipeline_dir / "pipeline_run.json").write_text('{"status": "complete"}')
-
-    result = {
-        "status": "executed",
-        "result": {
-            "pipeline_dir": str(pipeline_dir),
-            "prediction_count": 48988,
-        },
-    }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        mock_publish.return_value = 3  # 3 files uploaded
-
-        upload_status = _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "kickoff",
-            "kickoff:2026-10-11-18:00",
-        )
-
-        mock_publish.assert_called_once_with(
-            mock_settings.gbsv_nfl_data_dir,
-            only_latest_pipeline=True,
-        )
-        assert upload_status["status"] == "success"
-        assert upload_status["uploaded_count"] == 3
+def _bundle(data_dir: Path, date: str = "2026-10-11") -> dict[str, Any]:
+    directory = data_dir / "pipeline" / date
+    directory.mkdir(parents=True)
+    for name in timers._PIPELINE_PUBLICATION_FILES:
+        (directory / name).write_text('{"synthetic_test_only": true}')
+    return {"result": {"pipeline_dir": str(directory)}}
 
 
-def test_no_upload_when_status_not_executed(mock_settings: Settings) -> None:
-    """Upload should not be called when status is 'idempotent'."""
-    result = {
-        "status": "idempotent",
-        "reused_run_id": "existing-run",
-    }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "kickoff",
-            "kickoff:2026-10-11-18:00",
-        )
-
-        mock_publish.assert_not_called()
-
-
-def test_upload_handles_missing_pipeline_dir(
-    mock_settings: Settings, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("window_type", ["daily", "kickoff"])
+def test_uploads_complete_pipeline_bundle_and_commits_manifest_last(
+    tmp_path: Path,
+    window_type: str,
 ) -> None:
-    """Upload should log error when pipeline_dir is missing from result."""
-    result = {
-        "status": "executed",
-        "result": {
-            "prediction_count": 48988,
-            # pipeline_dir missing
-        },
+    settings = Settings(gbsv_nfl_data_dir=tmp_path)
+    result = _bundle(tmp_path)
+    container = MemoryContainer()
+    uploaded = timers._upload_pipeline_artifacts_after_execution(
+        settings,
+        result,
+        window_type,
+        "test-only-window",
+        container=container,
+    )
+    assert uploaded["status"] == "success" and uploaded["uploaded_count"] == 4
+    assert set(container.blobs) == {
+        f"pipeline/2026-10-11/{name}" for name in timers._PIPELINE_PUBLICATION_FILES
     }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        upload_status = _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "kickoff",
-            "kickoff:2026-10-11-18:00",
-        )
-
-        mock_publish.assert_not_called()
-        assert "UPLOAD_FAILED: pipeline_dir missing" in caplog.text
-        assert upload_status["status"] == "skipped"
-        assert "missing" in upload_status["reason"]
+    assert list(container.blobs)[-1].endswith("/pipeline_run.json")
 
 
-def test_upload_handles_nonexistent_pipeline_dir(
-    mock_settings: Settings, caplog: pytest.LogCaptureFixture
+def test_retry_does_not_substitute_unrelated_newer_pipeline_bundle(tmp_path: Path) -> None:
+    settings = Settings(gbsv_nfl_data_dir=tmp_path)
+    result = _bundle(tmp_path)
+    _bundle(tmp_path, "2026-10-12")
+    container = MemoryContainer()
+    uploaded = timers._upload_pipeline_artifacts_after_execution(
+        settings,
+        result,
+        "daily",
+        "test-only-window",
+        container=container,
+    )
+    assert uploaded["status"] == "success"
+    assert all(name.startswith("pipeline/2026-10-11/") for name in container.blobs)
+
+
+@pytest.mark.parametrize("failure", ["missing_path", "missing_directory", "incomplete_bundle"])
+def test_missing_required_bundle_cannot_be_reported_as_success_or_skipped(
+    tmp_path: Path,
+    failure: str,
 ) -> None:
-    """Upload should log error when pipeline_dir doesn't exist on disk."""
-    result = {
-        "status": "executed",
-        "result": {
-            "pipeline_dir": str(mock_settings.gbsv_nfl_data_dir / "pipeline" / "2026-99-99"),
-            "prediction_count": 48988,
-        },
-    }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        upload_status = _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "kickoff",
-            "kickoff:2026-10-11-18:00",
-        )
-
-        mock_publish.assert_not_called()
-        assert "UPLOAD_FAILED: pipeline_dir does not exist" in caplog.text
-        assert upload_status["status"] == "skipped"
-        assert "does not exist" in upload_status["reason"]
+    settings = Settings(gbsv_nfl_data_dir=tmp_path)
+    if failure == "missing_path":
+        result: dict[str, Any] = {"result": {}}
+    elif failure == "missing_directory":
+        result = {"result": {"pipeline_dir": str(tmp_path / "pipeline/2026-10-11")}}
+    else:
+        result = _bundle(tmp_path)
+        (Path(result["result"]["pipeline_dir"]) / "features.json").unlink()
+    container = MemoryContainer()
+    uploaded = timers._upload_pipeline_artifacts_after_execution(
+        settings,
+        result,
+        "daily",
+        "test-only-window",
+        container=container,
+    )
+    assert uploaded["status"] == "failed"
+    assert uploaded["failure_kind"] == "artifact_bundle_unavailable"
+    assert uploaded["retryable"] is False and not container.blobs
 
 
-def test_upload_failure_logged_but_not_raised(
-    mock_settings: Settings, caplog: pytest.LogCaptureFixture
+def test_upload_failure_retains_retryable_state(tmp_path: Path) -> None:
+    settings = Settings(gbsv_nfl_data_dir=tmp_path)
+    result = _bundle(tmp_path)
+    uploaded = timers._upload_pipeline_artifacts_after_execution(
+        settings,
+        result,
+        "daily",
+        "test-only-window",
+        container=MemoryContainer(fail=True),
+    )
+    assert uploaded["status"] == "failed" and uploaded["failure_kind"] == "upload_failed"
+    assert uploaded["retryable"] is True
+    assert "test-only storage unavailable" in uploaded["error"]
+
+
+def test_unconfigured_local_publication_is_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Upload failure should be logged loudly but not raise exception."""
-    pipeline_date = "2026-10-11"
-    pipeline_dir = mock_settings.gbsv_nfl_data_dir / "pipeline" / pipeline_date
-    pipeline_dir.mkdir(parents=True)
-    (pipeline_dir / "predictions.json").write_text('[{"pred": 1}]')
-
-    result = {
-        "status": "executed",
-        "result": {
-            "pipeline_dir": str(pipeline_dir),
-            "prediction_count": 48988,
-        },
-    }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        mock_publish.side_effect = RuntimeError("Blob storage unavailable")
-
-        # Should not raise
-        upload_status = _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "kickoff",
-            "kickoff:2026-10-11-18:00",
-        )
-
-        assert "UPLOAD_FAILED: Failed to upload pipeline artifacts" in caplog.text
-        assert "Blob storage unavailable" in caplog.text
-        assert upload_status["status"] == "failed"
-        assert "Blob storage unavailable" in upload_status["error"]
-
-
-def test_upload_daily_window(mock_settings: Settings) -> None:
-    """Upload should work for daily windows."""
-    pipeline_date = "2026-10-11"
-    pipeline_dir = mock_settings.gbsv_nfl_data_dir / "pipeline" / pipeline_date
-    pipeline_dir.mkdir(parents=True)
-    (pipeline_dir / "predictions.json").write_text('[{"pred": 1}]')
-
-    result = {
-        "status": "executed",
-        "result": {
-            "pipeline_dir": str(pipeline_dir),
-            "prediction_count": 48988,
-        },
-    }
-
-    with patch("gbsv_nfl.pipeline.timers.publish_artifacts") as mock_publish:
-        mock_publish.return_value = 3
-
-        upload_status = _upload_pipeline_artifacts_after_execution(
-            mock_settings,
-            result,
-            "daily",
-            "daily:2026-10-11",
-        )
-
-        mock_publish.assert_called_once()
-        assert upload_status["status"] == "success"
-        assert upload_status["uploaded_count"] == 3
+    monkeypatch.setattr(timers, "open_publish_container", lambda: None)
+    uploaded = timers._upload_pipeline_artifacts_after_execution(
+        Settings(gbsv_nfl_data_dir=tmp_path),
+        {},
+        "daily",
+        "test-only-window",
+    )
+    assert uploaded == {"status": "not_required", "reason": "no publication target configured"}

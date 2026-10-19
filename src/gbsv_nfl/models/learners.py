@@ -131,41 +131,45 @@ def fit_regressor(
             train_residuals=np.asarray(residuals, dtype=float),
         )
 
-    # GBM_FULL: shallow, heavily regularized boosting. Sigma from inner 5-fold
-    # out-of-fold residuals because in-sample residuals of a boosted model understate
-    # dispersion and would mis-price every derived probability.
-    model = HistGradientBoostingRegressor(
-        max_depth=3,
-        learning_rate=0.05,
-        max_iter=200,
-        l2_regularization=1.0,
-        min_samples_leaf=40,
-        early_stopping=False,
-        random_state=42,
-    )
-    oof = cross_val_predict(
-        model,
-        X_train,
-        y,
-        cv=KFold(n_splits=5, shuffle=True, random_state=42),
-        params={"sample_weight": sample_weight},
-    )
-    residuals = y - np.asarray(oof, dtype=float)
-    model.fit(X_train, y, sample_weight=sample_weight)
-    sigma = float(math.sqrt(float((residuals**2).mean())))
-    return FittedRegressor(
-        learner=learner,
-        mu_test=np.asarray(model.predict(X_test), dtype=float),
-        sigma=sigma,
-        selected_columns=tuple(X_train.columns),
-        details={"sigma_method": "inner_5fold_oof"},
-        train_residuals=np.asarray(residuals, dtype=float),
-    )
+    if learner == GBM_FULL:
+        # Sigma uses inner out-of-fold residuals: in-sample boosted residuals
+        # understate dispersion and would mis-price derived probabilities.
+        model = HistGradientBoostingRegressor(
+            max_depth=3,
+            learning_rate=0.05,
+            max_iter=200,
+            l2_regularization=1.0,
+            min_samples_leaf=40,
+            early_stopping=False,
+            random_state=42,
+        )
+        oof = cross_val_predict(
+            model,
+            X_train,
+            y,
+            cv=KFold(n_splits=5, shuffle=True, random_state=42),
+            params={"sample_weight": sample_weight},
+        )
+        residuals = y - np.asarray(oof, dtype=float)
+        model.fit(X_train, y, sample_weight=sample_weight)
+        sigma = float(math.sqrt(float((residuals**2).mean())))
+        return FittedRegressor(
+            learner=learner,
+            mu_test=np.asarray(model.predict(X_test), dtype=float),
+            sigma=sigma,
+            selected_columns=tuple(X_train.columns),
+            details={"sigma_method": "inner_5fold_oof"},
+            train_residuals=np.asarray(residuals, dtype=float),
+        )
 
     # ELASTIC_NET: L1/L2 blend for automatic feature selection with stability
     if learner == ELASTIC_NET:
-        model = ElasticNetCV(cv=5, l1_ratio=[0.1, 0.5, 0.7, 0.9, 0.95, 0.99], 
-                             random_state=42, max_iter=20000)
+        model = ElasticNetCV(
+            cv=5,
+            l1_ratio=[0.1, 0.5, 0.7, 0.9, 0.95, 0.99],
+            random_state=42,
+            max_iter=20000,
+        )
         model.fit(X_train, y, sample_weight=sample_weight)
         residuals = y - model.predict(X_train)
         return FittedRegressor(

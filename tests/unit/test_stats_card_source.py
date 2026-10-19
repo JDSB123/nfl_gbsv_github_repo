@@ -6,6 +6,7 @@ import math
 
 from gbsv_nfl.evaluation.stats_card_source import (
     STATS_FAMILY,
+    STATS_UNVALIDATED_QUALITY,
     overlay_stats_predictions,
     stats_projection,
 )
@@ -60,7 +61,7 @@ def test_moneyline_derives_from_predicted_score_and_has_no_line() -> None:
     assert h1 and 0.5 < h1["p_calibrated"] < 1.0  # home leads 1H -> > 0.5
 
 
-def test_overlay_replaces_market_family_and_keeps_gate_metadata() -> None:
+def test_overlay_replaces_market_family_and_separates_validation_metadata() -> None:
     artifact = {
         "g1": {"home_cover": _artifact("regression"), "home_win": _artifact("classification")},
         "g2": {"home_cover": _artifact("regression")},
@@ -70,7 +71,46 @@ def test_overlay_replaces_market_family_and_keeps_gate_metadata() -> None:
     assert cover["model_feature_family"] == STATS_FAMILY
     assert cover["artifact_feature_family"] == "ridgecv_market_anchor_v2_pit"
     assert math.isclose(cover["mu"], 3.7, abs_tol=1e-6)  # was -0.53 (opposite direction)
-    assert cover["model_quality"] == "walk_forward_logistic_stub"  # gate unchanged
+    assert cover["model_quality"] == STATS_UNVALIDATED_QUALITY
+    assert cover["artifact_model_quality"] == "walk_forward_logistic_stub"
+    assert cover["projection_validation_status"] == "REQUIRES_REVALIDATION"
     assert out["g1"]["home_win"]["line_used"] is None
     # No board projection -> no market-family fallback.
     assert out["g2"] == {}
+
+
+def test_market_artifact_promotion_cannot_validate_the_stats_projection() -> None:
+    from gbsv_nfl.evaluation.picks import _model_projection, _public_model_diagnostic
+    from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
+    from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
+
+    candidate = _artifact("classification")
+    candidate.update(
+        {
+            "target": "home_win",
+            "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+            "model_quality": CLV_CANDIDATE_QUALITY,
+        }
+    )
+    stats = overlay_stats_predictions({"g1": {"home_win": candidate}}, BOARD, ["g1"])
+    model = _public_model_diagnostic(stats["g1"]["home_win"], {"metrics": {"clv": 0.04}})
+    assert model["quality"] == STATS_UNVALIDATED_QUALITY
+    assert model["artifact_model_quality"] == CLV_CANDIDATE_QUALITY
+    assert model["quality_metrics"] == {}
+    assert model["artifact_quality_metrics"] == {"clv": 0.04}
+    projection = _model_projection(
+        {
+            "games": [
+                {
+                    "cells": [
+                        {
+                            "segment": "FG",
+                            "market": "moneyline",
+                            "model": model,
+                        }
+                    ]
+                }
+            ]
+        }
+    )
+    assert projection["validated_actionable_count"] == 0

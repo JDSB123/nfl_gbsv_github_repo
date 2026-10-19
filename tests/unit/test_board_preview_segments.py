@@ -62,10 +62,7 @@ def test_segments_filled_two_way_no_vig_and_pass() -> None:
     assert tot["market_total"] == 9.5 and tot["over_prob"] is not None
     assert abs(tot["market_over_prob"] + tot["market_under_prob"] - 1) < 1e-6
     ml = out["fg"]["moneyline"]
-    assert (
-        ml["market_probability_method"] == "single_side_approx"
-        and ml["home_ml_edge_prob"] is not None
-    )
+    assert ml["market_probability_method"] == "one_sided_quote" and ml["home_ml_edge_prob"] is None
     assert out["1q"]["home_team_total"]["market_total"] is None
     assert out["1q"]["home_team_total"]["best_edge_prob"] is None
     assert set(out) == {"1h", "1q", "fg"}

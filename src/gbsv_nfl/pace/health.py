@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from gbsv_nfl.logging_redact import safe_error_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -172,5 +174,5 @@ def check_http_endpoint(
             success=False,
             latency_ms=latency_ms,
             timestamp=timestamp,
-            error=str(e),
+            error=safe_error_text(e),
         )

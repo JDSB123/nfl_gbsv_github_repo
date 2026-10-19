@@ -4,7 +4,9 @@ v3 totals ridge. Coefficients are serialized from the research fit (no sklearn a
 Research: /workspace/prediction_board/prod_joint_fit.py. Pre-registered grid (joint_space.json),
 tuned on 2016-2022 expanding walk-forward (folds 2018-22), final fit on 2016-2022, tested once on
 2023-2025 vs close: margin MAE 10.105 (v4 10.128, close 9.786); totals MAE 10.309 (close 10.12).
-Market lines are never inputs.
+Market lines are never inputs. These are historical fit results under the former
+QB identity joins, not validation of the corrected GSIS/full-name input policy.
+The serving metadata explicitly requires revalidation before new performance claims.
 """
 
 from __future__ import annotations

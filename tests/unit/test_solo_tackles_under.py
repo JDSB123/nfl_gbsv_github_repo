@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from gbsv_nfl.props import solo_tackles_under as s
-from gbsv_nfl.props.rec_yds_over import _Store, implied
+from gbsv_nfl.props.rec_yds_over import _Store
 
 
 def _payload(over: float, under: float) -> dict[str, Any]:
@@ -75,9 +75,11 @@ def test_publish_under_freeze_grade_and_dnp_void(
     done = s.publish_and_grade(2026, ["nfl-g7"], tmp_path, now=kick + timedelta(hours=6))
     graded = done["picks"][0]
     assert graded["status"] == "won" and graded["actual"] == 4
-    assert graded["clv"] == pytest.approx(
-        implied(graded["close_price"]) - implied(graded["price"]), abs=1e-4
-    )
+    open_no_vig = (1 / 1.95) / (1 / 1.95 + 1 / 1.87)
+    close_no_vig = (1 / 2.02) / (1 / 2.02 + 1 / 1.80)
+    assert graded["clv"] == pytest.approx(close_no_vig - open_no_vig, abs=1e-4)
+    assert graded["clv_book"] == graded["best_book"]
+    assert graded["clv_unavailable_reason"] is None
     assert done["tracker"]["graded"] == 1
 
 

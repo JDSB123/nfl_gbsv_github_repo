@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from gbsv_nfl.tracking.grading import grade_game_bets
-from gbsv_nfl.tracking.ledger import BetRecord, BetRecordStore
+from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecord, BetRecordStore
 
 
 def test_grade_game_bets_spread_winner(tmp_path: Path) -> None:
@@ -19,6 +19,7 @@ def test_grade_game_bets_spread_winner(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -62,6 +63,7 @@ def test_grade_game_bets_spread_loser(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -103,6 +105,7 @@ def test_grade_game_bets_spread_push(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -144,6 +147,7 @@ def test_grade_game_bets_total_over_winner(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="total",
+        selection_side="over",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -185,6 +189,7 @@ def test_grade_game_bets_total_under_loser(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="total",
+        selection_side="under",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -210,8 +215,8 @@ def test_grade_game_bets_total_under_loser(tmp_path: Path) -> None:
 
     assert graded_count == 1
     graded = store.all()[0]
-    assert graded.result == "win"
-    assert graded.won is True
+    assert graded.result == "loss"
+    assert graded.won is False
 
 
 def test_grade_game_bets_moneyline_winner(tmp_path: Path) -> None:
@@ -226,6 +231,7 @@ def test_grade_game_bets_moneyline_winner(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="moneyline",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -267,6 +273,7 @@ def test_grade_game_bets_first_half_segment(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="1H",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -312,6 +319,7 @@ def test_grade_game_bets_skips_already_graded(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -325,6 +333,7 @@ def test_grade_game_bets_skips_already_graded(tmp_path: Path) -> None:
         stake_type="paper",
         block_reason=None,
         result="win",
+        grading_method=GRADING_METHOD,
         won=True,
         graded_at_utc=datetime(2026, 9, 8, 0, 0, tzinfo=UTC),
     )

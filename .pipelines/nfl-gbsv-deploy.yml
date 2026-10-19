@@ -1,13 +1,13 @@
 # NFL GBSV Deployment Pipeline
-# Builds once, validates infrastructure, deploys Function App to dev with smoke tests and rollback gates
-# Parameterized for prod environment but does NOT create prod resources automatically
+# Manual maintenance entry point for the same dedicated LIVE NFL production stack.
+# Shares the active pipeline quality gates; infrastructure provisioning is opt-in.
 #
 # CONCURRENCY CONTROL:
-# - Environment approval enforces exclusive deployment lock via Azure DevOps
-# - Pre-deployment check skips re-deploying identical commit (DEPLOYMENT_COMMIT_SHA tag)
+# - Existing Azure DevOps environment check enforces an exclusive deployment lock
+# - A deployment marker avoids duplicate attempts; runtime manifest checks still run
 # - Manual runs during CI-triggered deploys are queued by environment lock
 
-trigger: none # Invoked only from main CI/CD pipeline or manual runs
+trigger: none # Unregistered manual maintenance workflow; not invoked by main CI
 
 pr: none
 
@@ -15,9 +15,9 @@ parameters:
   - name: environment
     displayName: Target Environment
     type: string
-    default: dev
+    default: production
     values:
-      - dev
+      - production
   
   - name: skipProvision
     displayName: Skip Infrastructure Provisioning
@@ -26,11 +26,6 @@ parameters:
 
   - name: skipDeploy
     displayName: Skip Function App Deployment
-    type: boolean
-    default: false
-
-  - name: skipSmokeTests
-    displayName: Skip Post-Deploy Smoke Tests
     type: boolean
     default: false
 
@@ -58,102 +53,18 @@ variables:
 
 stages:
   - stage: build
-    displayName: Build and Validate
+    displayName: Build and Validate NFL Production Release
     jobs:
       - job: build_package
-        displayName: Build Function App Package
+        displayName: Validate and Package Function App
         pool:
           vmImage: ubuntu-latest
         steps:
-          - checkout: self
-            clean: true
-            fetchDepth: 1
-            persistCredentials: false
-
-          - task: UsePythonVersion@0
-            displayName: Use Python $(pythonVersion)
-            inputs:
-              versionSpec: $(pythonVersion)
-              architecture: x64
-
-          - bash: python -m pip install --disable-pip-version-check "uv==$(uvVersion)"
-            displayName: Install pinned uv
-
-          - bash: uv sync --frozen --all-groups
-            displayName: Restore locked dependencies
-
-          - bash: uv run ruff check .
-            displayName: Run Ruff
-
-          - bash: uv run mypy
-            displayName: Run strict mypy
-
-          - bash: |
-              mkdir -p "$(Build.ArtifactStagingDirectory)/test-results"
-              uv run python -m pytest \
-                --junitxml="$(Build.ArtifactStagingDirectory)/test-results/junit.xml" \
-                --cov-report=xml:"$(Build.ArtifactStagingDirectory)/test-results/coverage.xml"
-            displayName: Run tests and enforce coverage
-
-          - task: PublishTestResults@2
-            displayName: Publish test results
-            condition: succeededOrFailed()
-            continueOnError: true
-            inputs:
-              testResultsFormat: JUnit
-              testResultsFiles: $(Build.ArtifactStagingDirectory)/test-results/junit.xml
-              failTaskOnFailedTests: true
-
-          - task: PublishCodeCoverageResults@2
-            displayName: Publish coverage results
-            condition: succeededOrFailed()
-            continueOnError: true
-            inputs:
-              summaryFileLocation: $(Build.ArtifactStagingDirectory)/test-results/coverage.xml
-
-          - bash: uv run python scripts/secret_scan.py
-            displayName: Scan repository for secrets
-
-          - bash: |
-              mkdir -p "$(Build.ArtifactStagingDirectory)/infra"
-              az bicep build \
-                --file infra/main.bicep \
-                --outfile "$(Build.ArtifactStagingDirectory)/infra/main.json"
-              
-              # Compile alerts if it exists
-              if [ -f infra/alerts.bicep ]; then
-                az bicep build \
-                  --file infra/alerts.bicep \
-                  --outfile "$(Build.ArtifactStagingDirectory)/infra/alerts.json"
-              fi
-              
-              # Copy parameter files
-              cp infra/*.json "$(Build.ArtifactStagingDirectory)/infra/" || true
-            displayName: Compile and validate Bicep
-
-          - bash: |
-              python -m compileall -q function_app.py src
-              package_dir="$(Build.ArtifactStagingDirectory)/function-package"
-              mkdir -p "$package_dir"
-              cp function_app.py host.json requirements.txt "$package_dir/"
-              cp -R src "$package_dir/src"
-            displayName: Validate and stage Function package
-
-          - task: ArchiveFiles@2
-            displayName: Archive Function package
-            inputs:
-              rootFolderOrFile: $(Build.ArtifactStagingDirectory)/function-package
-              includeRootFolder: false
-              archiveType: zip
-              archiveFile: $(Build.ArtifactStagingDirectory)/gbsv-nfl-function.zip
-              replaceExistingArchive: true
-
-          - task: PublishPipelineArtifact@1
-            displayName: Publish build artifacts
-            inputs:
-              targetPath: $(Build.ArtifactStagingDirectory)
-              artifact: drop
-              publishLocation: pipeline
+          - template: templates/ci-steps.yml
+            parameters:
+              pythonVersion: $(pythonVersion)
+              uvVersion: $(uvVersion)
+              artifactName: drop
 
   - stage: validate_infra
     displayName: Validate Infrastructure
@@ -221,7 +132,7 @@ stages:
     dependsOn:
       - build
       - validate_infra
-    condition: and(succeeded(), eq(${{ parameters.skipDeploy }}, false))
+    condition: and(succeeded('build'), in(dependencies.validate_infra.result, 'Succeeded', 'Skipped'), eq(${{ parameters.skipDeploy }}, false))
     jobs:
       - deployment: deploy_function
         displayName: Provision and Deploy Function App
@@ -278,6 +189,12 @@ stages:
                   fetchDepth: 1
                   persistCredentials: false
 
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for package verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
+
                 - task: DownloadPipelineArtifact@2
                   displayName: Download build artifacts
                   inputs:
@@ -297,7 +214,7 @@ stages:
                     addSpnToEnvironment: true
                     inlineScript: |
                       set -euo pipefail
-                      chmod +x scripts/ado/deploy_nonprod.sh
+                      chmod +x scripts/ado/deploy_production.sh
                       
                       subscription_id="$(az account show --query id -o tsv)"
                       tenant_id="$(az account show --query tenantId -o tsv)"
@@ -309,11 +226,12 @@ stages:
                       export AZURE_LOCATION="$(azureLocation)"
                       export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                       export AZURE_FUNCTION_NAME="$(azureFunctionName)"
-                      export AZD_PREVIEW="true"
+                      export AZD_PREVIEW="false"
                       export AZD_SKIP_PROVISION="${{ parameters.skipProvision }}"
                       export DEPLOYMENT_COMMIT_SHA="$commit_sha"
                       
-                      scripts/ado/deploy_nonprod.sh
+                      export FUNCTION_PACKAGE="$(Pipeline.Workspace)/drop/gbsv-nfl-function.zip"
+                      bash scripts/ado/deploy_production.sh
                       
                       # Write deployment markers to blob storage (not app settings)
                       if [ -n "$(azureFunctionName)" ]; then
@@ -360,7 +278,7 @@ stages:
   - stage: smoke_tests
     displayName: Post-Deploy Smoke Tests
     dependsOn: deploy
-    condition: and(succeeded('deploy'), eq(${{ parameters.skipSmokeTests }}, false))
+    condition: succeeded('deploy')
     jobs:
       - job: smoke_test
         displayName: Smoke Test Endpoints
@@ -371,6 +289,33 @@ stages:
             clean: true
             fetchDepth: 1
             persistCredentials: false
+
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion) for serving verification
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download the expected release manifest
+            inputs:
+              artifact: drop
+              path: $(Pipeline.Workspace)/drop
+
+          - task: AzureCLI@2
+            displayName: Rebuild the release board from stored odds without capture
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/drop/gbsv-nfl-function.manifest.json"
+                bash scripts/ado/refresh_release_board.sh
 
           - task: AzureCLI@2
             displayName: Run smoke tests
@@ -385,7 +330,9 @@ stages:
                 
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                 export AZURE_FUNCTION_NAME="$(azureFunctionName)"
-                
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/drop/gbsv-nfl-function.manifest.json"
+
                 scripts/ado/verify_postdeploy.sh
 
           - bash: |
@@ -434,76 +381,6 @@ stages:
                   --auth-mode login \
                   --overwrite \
                   >/dev/null 2>&1 || echo "Warning: failed to write last-known-good to blob"
-
-  - stage: data_freshness_check
-    displayName: Data Freshness Verification
-    dependsOn: smoke_tests
-    condition: succeeded('smoke_tests')
-    jobs:
-      - job: check_freshness
-        displayName: Verify Model and Odds Freshness
-        pool:
-          vmImage: ubuntu-latest
-        steps:
-          - checkout: self
-            clean: true
-            fetchDepth: 1
-            persistCredentials: false
-
-          - task: AzureCLI@2
-            displayName: Check data freshness
-            continueOnError: true
-            inputs:
-              azureSubscription: $(azureServiceConnection)
-              scriptType: bash
-              scriptLocation: inlineScript
-              addSpnToEnvironment: true
-              inlineScript: |
-                set -euo pipefail
-                
-                function_app="$(azureFunctionName)"
-                rg="$(azureResourceGroup)"
-                
-                # Get function key
-                function_key=$(az functionapp keys list -g "$rg" -n "$function_app" \
-                  --query "functionKeys.default" -o tsv 2>/dev/null || \
-                  az functionapp keys list -g "$rg" -n "$function_app" \
-                  --query "masterKey" -o tsv)
-                
-                if [ -z "$function_key" ]; then
-                  echo "Unable to retrieve function key"
-                  exit 1
-                fi
-                
-                # Get default hostname
-                hostname=$(az functionapp show -g "$rg" -n "$function_app" \
-                  --query "defaultHostName" -o tsv)
-                
-                # Check health for data timestamps
-                health_url="https://${hostname}/api/health"
-                health_response=$(curl -sS -H "x-functions-key: $function_key" "$health_url")
-                
-                echo "Health Response:"
-                echo "$health_response" | python3 -m json.tool
-                
-                # Check predictions endpoint for model version and freshness
-                pred_url="https://${hostname}/api/predictions"
-                pred_response=$(curl -sS -H "x-functions-key: $function_key" "$pred_url")
-                
-                echo ""
-                echo "Predictions metadata:"
-                echo "$pred_response" | python3 -c "import sys, json; d=json.load(sys.stdin); print(json.dumps({k:v for k,v in d.items() if k in ['model_version', 'run_id', 'status', 'staking_policy']}, indent=2))" || echo "Failed to parse"
-                
-                # Check for stale data warning (example: odds older than 48 hours)
-                # This is a soft check - warns but doesn't fail the pipeline
-                echo ""
-                echo "⚠️  FRESHNESS CHECK:"
-                echo "Manual verification required:"
-                echo "1. Check model predictions are from current week"
-                echo "2. Verify odds observations are recent (< 24-48 hours old)"
-                echo "3. Confirm scheduled model pipeline is running"
-                
-                exit 0
 
   - stage: auto_rollback
     displayName: Automatic Rollback on Failure
@@ -577,6 +454,8 @@ stages:
 
           - task: AzureCLI@2
             displayName: Redeploy last known-good package
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
             inputs:
               azureSubscription: $(azureServiceConnection)
               scriptType: bash
@@ -596,15 +475,36 @@ stages:
                 
                 echo "Deploying rollback package: $rollback_package"
                 
-                # Deploy using zip deploy
-                az functionapp deployment source config-zip \
-                  -g "$rg" \
-                  -n "$function_app" \
-                  --src "$rollback_package" \
-                  --build-remote false
+                export AZD_ENV_NAME="$(azdEnvironmentName)"
+                export AZURE_LOCATION="$(azureLocation)"
+                export AZURE_RESOURCE_GROUP="$rg"
+                export AZURE_FUNCTION_NAME="$function_app"
+                export AZD_SKIP_PROVISION="true"
+                export AZD_PREVIEW="false"
+                export FUNCTION_PACKAGE="$rollback_package"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                DEPLOYMENT_COMMIT_SHA="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export DEPLOYMENT_COMMIT_SHA
+                bash scripts/ado/deploy_production.sh
                 
                 echo "Rollback deployment complete; waiting for function app to restart..."
                 sleep 30
+
+          - task: AzureCLI@2
+            displayName: Rebuild the rollback board from stored odds without capture
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                EXPECTED_SOURCE_REVISION="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export EXPECTED_SOURCE_REVISION
+                bash scripts/ado/refresh_release_board.sh
 
           - task: AzureCLI@2
             displayName: Re-verify smoke tests after rollback
@@ -619,7 +519,10 @@ stages:
                 
                 export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
                 export AZURE_FUNCTION_NAME="$(azureFunctionName)"
-                
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                EXPECTED_SOURCE_REVISION="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export EXPECTED_SOURCE_REVISION
+
                 echo "Re-running smoke tests after rollback..."
                 scripts/ado/verify_postdeploy.sh
                 

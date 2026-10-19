@@ -142,7 +142,7 @@ def _game_entry(game_id: str, quoted: int, *, status: str = "sharp_only") -> dic
     }
 
 
-def test_public_board_view_exposes_cells_for_every_captured_game() -> None:
+def test_public_board_view_exposes_cells_for_quoted_and_captured_games() -> None:
     payload = {
         "generated_at_utc": "2026-10-03T12:00:00+00:00",
         "capture": {"game_ids": ["game-1", "game-2"], "captured_event_count": 2},
@@ -159,14 +159,14 @@ def test_public_board_view_exposes_cells_for_every_captured_game() -> None:
         max_board_age_hours=8,
     )
     by_id = {entry["game_id"]: entry for entry in view["quoted_games"]}
-    # Captured games always appear with cells, quoted-but-not-captured appear without cells,
-    # unquoted-and-uncaptured are omitted.
+    # Quoted games expose existing cells even without a paid capture in this run;
+    # captured_this_run still distinguishes captures. Unquoted uncaptured rows are omitted.
     assert set(by_id) == {"game-1", "game-2", "game-3"}
     assert by_id["game-1"]["captured_this_run"] is True and "cells" in by_id["game-1"]
     assert by_id["game-2"]["captured_this_run"] is True and "cells" in by_id["game-2"]
-    assert by_id["game-3"]["captured_this_run"] is False and "cells" not in by_id["game-3"]
-    # Sharp/square summary aggregates across all captured games, not just the first.
-    assert view["sharp_square"]["cells_sharp_only"] == 1
+    assert by_id["game-3"]["captured_this_run"] is False and "cells" in by_id["game-3"]
+    # Sharp/square summary aggregates across every game whose cells are visible.
+    assert view["sharp_square"]["cells_sharp_only"] == 2
     assert view["freshness"] == "FRESH"
     assert view["board_age_seconds"] == 2 * 3600
     assert view["max_board_age_hours"] == 8

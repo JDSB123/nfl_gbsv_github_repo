@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,7 @@ def _record(bet_id: str, game_id: str = "g1") -> BetRecord:
         kickoff_utc=datetime(2026, 10, 12, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 10, 12, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -103,6 +105,7 @@ def _blob_records(service: _Service, tmp_path: Path) -> dict[str, BetRecord]:
 
 CLOSE = dict(
     closing_bookmaker="pinnacle",
+    closing_selection_side="home",
     closing_line=-4.5,
     closing_american_price=-105,
     closing_implied_probability=0.512,
@@ -127,7 +130,7 @@ def test_single_closing_update_persists_to_blob(
     assert store.update_closing("b1", **CLOSE) is True  # type: ignore[arg-type]
     rec = _blob_records(service, tmp_path)["b1"]
     assert rec.closing_line == -4.5
-    assert rec.clv_points == pytest.approx(-1.0)
+    assert rec.clv_points == pytest.approx(1.0)
     # The worker's local ledger copy is never created or touched.
     assert not store.local_path.exists()
 
@@ -176,3 +179,28 @@ def test_batch_is_noop_without_blob(tmp_path: Path) -> None:
     with store.batch():
         assert store.update_result("b1", **RESULT)  # type: ignore[arg-type]
     assert store.all()[0].result == "win"
+
+
+@patch("gbsv_nfl.concurrency.locks.DistributedLock", _Lock)
+def test_duplicate_publishes_refresh_every_comparable_blob_entry(
+    blob_ledger: tuple[BetRecordStore, _Service], tmp_path: Path
+) -> None:
+    store, service = blob_ledger
+    latest = tuple(
+        replace(
+            _record(bet_id, game_id),
+            line=-4.5,
+            published_at_utc=datetime(2026, 10, 12, 19, 45, tzinfo=UTC),
+            quote_timestamp_utc=datetime(2026, 10, 12, 19, 40, tzinfo=UTC),
+            opening_no_vig_probability=0.5,
+        )
+        for bet_id, game_id in (("b1", "g1"), ("b3", "g2"))
+    )
+    assert store.persist(latest) == (0, 2)
+    records = _blob_records(service, tmp_path)
+    for bet_id in ("b1", "b3"):
+        assert records[bet_id].line == -3.5
+        assert records[bet_id].closing_line == -4.5
+        assert records[bet_id].clv_points == 1.0
+        assert records[bet_id].closing_source == "board_last_publish"
+    assert records["b2"].closing_source is None

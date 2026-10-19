@@ -25,6 +25,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 TOTAL_RECAL_ID = "total_recal_ew_v1"
+# These residuals came from the former surname-based QB feature reconstruction.
+# Corrected identity inputs require their own residual seed before this layer applies.
+RESIDUAL_SEED_IDENTITY_VERSION = "surname_v1"
 HALFLIFE_WEEKS = 8.0
 SHRINK_GAMES = 50.0
 WEEK_STRIDE = 25
@@ -140,11 +143,16 @@ def offset(
     *,
     halflife: float = HALFLIFE_WEEKS,
     shrink: float = SHRINK_GAMES,
+    identity_version: str | None = None,
+    residual_identity_version: str = RESIDUAL_SEED_IDENTITY_VERSION,
 ) -> float:
     """Recalibration offset (points) for a game in ``season``/``week``.
 
     Only residual weeks strictly before the target week are used (no same-week leakage).
+    A caller declaring its identity policy may only use a seed from the same policy.
     """
+    if identity_version is not None and identity_version != residual_identity_version:
+        return 0.0
     now = week_index(season, week)
     num = den = 0.0
     for s, w, n, total in residuals:

@@ -7,8 +7,8 @@ Market inputs are the FG cells on the board (sharp book). The cell's
 ``american_price`` is the home (spread, moneyline) or over (total) side and
 ``opposite_american_price`` is the same book's away/under price at the same line.
 Market probability is a two-way no-vig: p_a / (p_a + p_b) from both break-even
-probabilities. Only when the opposite price is missing does it fall back to the
-one-sided approximation (break-even minus half of ASSUMED_OVERROUND).
+probabilities. If the matching opposite price is unavailable, no-vig probability
+and price edge remain unavailable; a single quote does not establish the vig.
 
 Model probabilities come from the projection: P(side | no push) = normal(projection -
 line, sigma) with the 2018-2022 residual SDs (``board_pricing``). The former Platt map
@@ -40,7 +40,6 @@ from gbsv_nfl.pipeline.board_pricing import (
     fire,
 )
 
-ASSUMED_OVERROUND = 0.025
 FIRE_THRESHOLDS: tuple[tuple[float, int], ...] = ((0.037, 5), (0.025, 4), (0.016, 3), (0.009, 2))
 
 
@@ -65,8 +64,6 @@ def no_vig(price: Any, opposite: Any) -> tuple[float | None, str | None]:
     pa, pb = _breakeven(price), _breakeven(opposite)
     if pa is not None and pb is not None and pa + pb > 0:
         return pa / (pa + pb), "two_way"
-    if pa is not None:
-        return min(max(pa - ASSUMED_OVERROUND / 2, 0.0), 1.0), "one_sided_approx"
     return None, None
 
 
@@ -181,9 +178,13 @@ def build_game_preview(
         "market_home_ml": ml_cell.get("american_price"),
         "market_away_ml": ml_cell.get("opposite_american_price"),
         "market_bookmaker": spread_cell.get("bookmaker") or total_cell.get("bookmaker"),
-        "market_devig_method": (
-            "two_way" if methods == {"two_way"} else ("one_sided_approx" if methods else None)
-        ),
+        "market_spread_bookmaker": spread_cell.get("bookmaker"),
+        "market_total_bookmaker": total_cell.get("bookmaker"),
+        "market_ml_bookmaker": ml_cell.get("bookmaker"),
+        "market_spread_quote_asof_utc": spread_cell.get("quote_timestamp_utc"),
+        "market_total_quote_asof_utc": total_cell.get("quote_timestamp_utc"),
+        "market_ml_quote_asof_utc": ml_cell.get("quote_timestamp_utc"),
+        "market_devig_method": "two_way" if methods == {"two_way"} else None,
         "home_cover_prob": _r(None if p_home is None else p_home * (1 - push)),
         "away_cover_prob": _r(None if p_home is None else (1 - p_home) * (1 - push)),
         "push_prob": _r(push),

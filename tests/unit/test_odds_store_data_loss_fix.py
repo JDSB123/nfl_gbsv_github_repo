@@ -312,8 +312,13 @@ class TestLoggingRedaction:
         filt = RedactSecretsFilter()
         filt.filter(record)
         
-        assert "secret123" not in str(record.args)
-        assert "apiKey=REDACTED" in str(record.args)
+        # Redaction renders interpolation before clearing args so split secrets and
+        # apiKey=%s templates cannot leak through logging's formatting error path.
+        assert logging.Formatter().format(record) == (
+            "Request to https://api.example.com?apiKey=REDACTED"
+        )
+        assert record.args == ()
+        assert "secret123" not in str(record.__dict__)
     
     def test_httpx_event_hooks_redact_request_url(self) -> None:
         """httpx event hooks should redact secrets from request URLs."""

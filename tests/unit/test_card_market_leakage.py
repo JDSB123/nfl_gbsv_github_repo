@@ -31,7 +31,7 @@ PREVIEW: dict[str, Any] = {
 BOARD = {"games": [{"game": {"game_id": "g1"}, "preview": PREVIEW}]}
 
 
-def test_market_anchor_rows_are_relabelled_as_stats() -> None:
+def test_all_artifact_quality_labels_are_isolated_from_stats_validation() -> None:
     artifact: dict[str, Any] = {
         "g1": {
             "home_cover": {
@@ -46,7 +46,12 @@ def test_market_anchor_rows_are_relabelled_as_stats() -> None:
     assert card["home_cover"]["model_quality"] == STATS_QUALITY
     assert card["home_cover"]["artifact_model_quality"] == "candidate_v2_ridgecv_market_anchor"
     assert card["home_cover"]["market_inputs_used"] is False
-    assert card["home_win"]["model_quality"] == "walk_forward_x"
+    assert card["home_win"]["model_quality"] == STATS_QUALITY
+    assert card["home_win"]["artifact_model_quality"] == "walk_forward_x"
+    for row in card.values():
+        assert row["projection_validation_status"] == "REQUIRES_REVALIDATION"
+        assert row["model_quality"].endswith("_stub")
+        assert row["model_quality_blockers"]
 
 
 def test_1q_spread_unavailable_without_stats_source() -> None:
@@ -56,6 +61,14 @@ def test_1q_spread_unavailable_without_stats_source() -> None:
         "g1": {"home_cover_1q": {"model_kind": "regression", "line_used": -3.0}}
     }
     assert "home_cover_1q" not in overlay_stats_predictions(artifact, BOARD, ["g1"])["g1"]
+
+
+def test_finite_scores_from_a_non_stats_model_cannot_supply_card_projection() -> None:
+    preview = {**PREVIEW, "model_id": "ridgecv_market_anchor_v2_pit"}
+    assert not has_stats_source(preview, "FG")
+    board = {"games": [{"game": {"game_id": "g1"}, "preview": preview}]}
+    artifact = {"g1": {"home_cover": {"model_kind": "regression"}}}
+    assert overlay_stats_predictions(artifact, board, ["g1"]) == {"g1": {}}
 
 
 def test_ml_is_derived_from_predicted_score() -> None:

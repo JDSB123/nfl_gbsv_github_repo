@@ -1,5 +1,7 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import azure.functions as func
@@ -46,12 +48,26 @@ def _request(route: str) -> func.HttpRequest:
     )
 
 
+def _current_pick_row(decision: str) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    return {
+        "game_id": "test-only-game",
+        "segment": "FG",
+        "market": "spread",
+        "decision": decision,
+        "kickoff_utc": (now + timedelta(hours=1)).isoformat(),
+        "market_quote_asof_utc": now.isoformat(),
+    }
+
+
 def test_health_is_secret_safe_and_reports_invariant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
     monkeypatch.delenv("VIRTUAL_CROSSING_API_KEY", raising=False)
+    expected_release = {"status": "UNAVAILABLE", "reason": "test-only metadata absent"}
+    monkeypatch.setattr("function_app.load_release_metadata", lambda: expected_release)
     response = health(_request("health"))
     body = json.loads(response.get_body())
     assert response.status_code == 200
@@ -62,6 +78,7 @@ def test_health_is_secret_safe_and_reports_invariant(
         "environment": "dev",
         "expected_cells_per_game": 15,
         "production_fetch": "/fetch/nfl",
+        "release": expected_release,
         "providers": {
             "the_odds_api": "not_configured",
             "virtual_crossing": "not_configured",
@@ -623,6 +640,7 @@ def test_picks_today_returns_fail_closed_when_readiness_fails() -> None:
 
 
 def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None:
+    row = _current_pick_row("LEAN")
     with (
         patch("function_app.evaluate_readiness") as mock_readiness,
         patch("function_app.build_today_pick_card") as mock_card,
@@ -636,14 +654,15 @@ def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None
         )
         mock_card.return_value.payload = {
             "schema_version": "nfl-pick-card-v2",
+            "generated_at_utc": datetime.now(UTC).isoformat(),
             "staking_policy": "PASS",
             "official_bet_count": 0,
             "official_bets": [],
             "tracking_lean_count": 1,
-            "tracking_leans": [{"decision": "LEAN"}],
+            "tracking_leans": [row],
             "pick_count": 1,
-            "picks": [{"decision": "LEAN"}],
-            "games": [{"decision": "DATA_QUALITY_BLOCK"}],
+            "picks": [row],
+            "games": [row],
         }
         request = func.HttpRequest(
             method="GET",
@@ -662,7 +681,8 @@ def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None
     assert body["serving_status"] == "DEGRADED_RESEARCH_ONLY"
     assert body["staking_policy"] == "PASS"
     assert body["pick_count"] == 1
-    assert body["picks"] == [{"decision": "LEAN"}]
+    assert body["picks"][0]["decision"] == "LEAN"
+    assert body["picks"][0]["serving_eligible"] is True
     assert body["official_bets"] == []
     assert body["staking_blockers"] == ["test blocker"]
     assert "blockers" not in body
@@ -762,6 +782,7 @@ def test_picks_today_unlock_staking_propagates_to_builder(
     mock_card: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    row = _current_pick_row("BET")
     monkeypatch.setenv("GBSV_NFL_UNLOCK_STAKING", "true")
     mock_readiness.return_value = ReadinessReport(
         ready=True,
@@ -771,12 +792,14 @@ def test_picks_today_unlock_staking_propagates_to_builder(
         evidence={},
     )
     mock_card.return_value.payload = {
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "staking_policy": "ACTIVE",
         "official_bet_count": 1,
+        "official_bets": [row],
         "pick_count": 1,
-        "picks": [{"decision": "BET"}],
+        "picks": [row],
         "tracking_leans": [],
-        "games": [],
+        "games": [row],
     }
     request = func.HttpRequest(
         method="GET",
@@ -812,6 +835,9 @@ def test_dashboard_picks_response_is_cached_single_flight() -> None:
     with patch("function_app._picks_response_uncached", side_effect=fake):
         first = fa._picks_response(request, dashboard_safe=True)
         second = fa._picks_response(request, dashboard_safe=True)
-    assert first.get_body() == second.get_body() == b"{}"
+    first_body, second_body = json.loads(first.get_body()), json.loads(second.get_body())
+    assert first_body.pop("served_at_utc") <= second_body.pop("served_at_utc")
+    assert first_body == second_body
+    assert first_body["pick_count"] == 0
     assert len(calls) == 1
     fa._picks_cache.clear()

@@ -13,10 +13,12 @@ QB modes:
            so this is mildly optimistic for surprise QB changes).
   blind  - target-week starter unknown: last starter, replaced only if listed Out/Doubtful
            on that week's nflverse injury report (depth order proxied by recent dropbacks).
-  pregame - blind + no target-game temp/wind (nflverse fills them only after the game, so the
-           production board never has them): the prediction-time-faithful base.
+  pregame - blind + no target-game observed temp/wind. This is a conservative historical
+           input set; replaying the current live weather path requires archived forecasts
+           issued before each target kickoff, which this script does not load.
 
-Usage: python backtest_joint.py SEASON [--mode sched|blind] [--elo-v2-src PATH]
+Usage: python backtest_joint.py SEASON --mode pregame --out OUTPUT_DIR
+       python backtest_joint.py SEASON --check-inputs
 Data: nflverse cache dir (NFLVERSE_CACHE, default /workspace/paper_trade/nflverse_cache).
 Market lines are never inputs; they are joined only at evaluation time.
 """
@@ -24,6 +26,7 @@ Market lines are never inputs; they are joined only at evaluation time.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -76,6 +79,8 @@ class EloRow:  # GameRow + venue, for elo_v2 (PR 878) which reads ``venue`` via 
     div_game: bool
     gameday: str | None
     venue: str | None
+    home_qb_id: str | None
+    away_qb_id: str | None
 
     @property
     def completed(self) -> bool:
@@ -114,6 +119,9 @@ def row(g, blind: bool = False) -> GameRow:
         None if blind else _s(g.away_qb_name),
         bool(g.div_game == 1),
         _s(g.gameday),
+        venue=_s(getattr(g, "stadium_id", None)),
+        home_qb_id=None if blind else _s(getattr(g, "home_qb_id", None)),
+        away_qb_id=None if blind else _s(getattr(g, "away_qb_id", None)),
     )
 
 
@@ -142,8 +150,40 @@ def main() -> None:
     ap.add_argument("--mode", default="sched", choices=["sched", "blind", "scores", "pregame"])
     ap.add_argument("--elo-v2-src", default=os.environ.get("ELO_V2_SRC", ""))
     ap.add_argument("--out", default="/workspace/scoregap_out")
+    ap.add_argument("--check-inputs", action="store_true", help="Report local data availability")
+    ap.add_argument("--max-week", type=int, help="Bound a diagnostic replay to early weeks")
     args = ap.parse_args()
     s, blind = args.season, args.mode in ("blind", "pregame")
+    required = [
+        C + "games.csv",
+        *(C + f"pbp_{year}.csv.gz" for year in (s - 2, s - 1, s)),
+        C + f"snap_counts_{s - 1}.csv",
+        C + f"snap_counts_{s}.csv",
+        C + f"injuries_{s}.csv",
+        NV + "qbr_week_level.csv.gz",
+        C + "ngs_passing.csv.gz",
+    ]
+    missing = [path for path in required if not Path(path).is_file()]
+    if args.check_inputs or missing:
+        print(
+            json.dumps(
+                {
+                    "season": s,
+                    "status": "UNAVAILABLE" if missing else "AVAILABLE",
+                    "required_inputs": required,
+                    "missing_inputs": missing,
+                    "depth_2026_available": Path(DEPTH26).is_file(),
+                    "forecast_replay_available": False,
+                },
+                indent=2,
+            )
+        )
+        if missing:
+            raise SystemExit(2)
+        return
+    if args.max_week is not None and args.max_week < 1:
+        ap.error("--max-week must be positive")
+    Path(args.out).mkdir(parents=True, exist_ok=True)
     elo_v2 = None
     if args.elo_v2_src:  # PR 878 checkout's src dir; module is self-contained
         import importlib.util
@@ -177,11 +217,13 @@ def main() -> None:
     venues = dict(zip(G.game_id, G.stadium_id, strict=False))
     out = []
     for w in sorted(G[(G.season == s) & G.result.notna()].week.unique()):
+        if args.max_week is not None and w > args.max_week:
+            continue
         hist_df = G[(G.season >= s - 2) & ((G.season < s) | ((G.season == s) & (G.week < w)))]
         hist = [row(g) for g in hist_df.itertuples()]
         tdf = G[(G.season == s) & (G.week == w) & G.result.notna()]
         tg = [row(g, blind) for g in tdf.itertuples()]
-        if args.mode == "pregame":  # nflverse temp/wind are filled post-game; prod never sees them
+        if args.mode == "pregame":  # no archived pre-kickoff forecasts loaded by this replay
             tg = [replace(t, temp=None, wind=None) for t in tg]
         qb_out = nflverse_qb_out(ij, season=s, week=w)
         dq = depth_proxy(qe, s, w)
@@ -213,6 +255,9 @@ def main() -> None:
                 week=int(w),
                 mode=args.mode,
                 model_id=p["model_id"],
+                qb_identity_version=j.get("qb_identity_version"),
+                coefficient_validation=j.get("coefficient_validation"),
+                total_recal_status=(j.get("total_recal") or {}).get("status"),
                 pred_margin=p["ensemble"]["home_margin"],
                 pred_total=p["ensemble"]["total"],
                 elo_c=p["components"]["elo"]["home_margin"],

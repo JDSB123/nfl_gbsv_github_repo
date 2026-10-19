@@ -9,6 +9,7 @@ Tuned on expanding walk-forward folds 2018-2022 (54 configs); kept by forward se
 CV MAE gain >= 0.01 pts. Final linear stack fit 2015-2022; tested once on 2023-2025:
 margin MAE 10.125 -> 10.088, totals MAE 10.385 -> 10.330 (closing line 9.786 / 10.120).
 Betting gate failed (ATS 49.2%, O/U 50.7%, CLV < 0), so staking is unchanged; accuracy only.
+Those historical fit metrics predate the QB identity correction and must be revalidated.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from gbsv_nfl.models.stats_joint import _t, qb_epa_key
+from gbsv_nfl.models.qb_identity import QbIdentityIndex
+from gbsv_nfl.models.stats_joint import _t
 
 QB_ADJUST_ID = "qb_value_v1"
 REPLACEMENT_EPA = -0.05
@@ -34,18 +36,25 @@ TOTAL_STACK = {
 
 
 def qb_value_fn(
-    qb_eff: Iterable[Any], wi: Mapping[tuple[int, int], int], now: int, halflife: float
+    qb_eff: Iterable[Any],
+    wi: Mapping[tuple[int, int], int],
+    now: int,
+    halflife: float,
+    *,
+    identity: QbIdentityIndex | None = None,
 ) -> Any:
     """name -> shrunk recency-weighted EPA/dropback using QB-games strictly before ``now``."""
     decay = 0.5 ** (1.0 / halflife)
     games: dict[str, list[tuple[int, float, float]]] = {}
-    for q in qb_eff:
+    prior = [q for q in qb_eff if (q.season, q.week) in wi and wi[(q.season, q.week)] < now]
+    identity = identity or QbIdentityIndex((q.passer, getattr(q, "passer_id", None)) for q in prior)
+    for q in prior:
         idx = wi.get((q.season, q.week))
         if idx is None or idx >= now or not q.dropbacks:
             continue
-        games.setdefault(qb_epa_key(q.passer), []).append(
-            (idx, float(q.qb_epa_sum), float(q.dropbacks))
-        )
+        key = identity.resolve(q.passer, getattr(q, "passer_id", None))
+        if key is not None:
+            games.setdefault(key, []).append((idx, float(q.qb_epa_sum), float(q.dropbacks)))
     state: dict[str, tuple[float, float]] = {}
     for key, rows in games.items():
         se = sn = 0.0
@@ -53,31 +62,39 @@ def qb_value_fn(
             se, sn = se * decay + e, sn * decay + n
         state[key] = (se, sn)
 
-    def value(name: str | None) -> float:
-        se, sn = state.get(qb_epa_key(name), (0.0, 0.0))
+    def value(name: str | None, player_id: str | None = None) -> float:
+        key = identity.resolve(name, player_id)
+        se, sn = state.get(key, (0.0, 0.0)) if key is not None else (0.0, 0.0)
         return (se + SHRINK_DROPBACKS * REPLACEMENT_EPA) / (sn + SHRINK_DROPBACKS)
 
     return value
 
 
-def backup_fn(history: Sequence[Any]) -> Any:
+def backup_fn(history: Sequence[Any], *, identity: QbIdentityIndex | None = None) -> Any:
     """(team, starter) -> 1.0 if a non-primary starter with < 8 known starts."""
     recent: dict[str, list[str]] = {}
     starts: Counter[str] = Counter()
+    identity = identity or QbIdentityIndex(
+        (getattr(g, f"{side}_qb", None), getattr(g, f"{side}_qb_id", None))
+        for g in history
+        if g.completed
+        for side in ("home", "away")
+    )
     for g in history:
         if not g.completed:
             continue
-        for team, qb in ((_t(g.home), g.home_qb), (_t(g.away), g.away_qb)):
-            if qb:
-                key = qb_epa_key(qb)
+        for side in ("home", "away"):
+            team, qb = _t(getattr(g, side)), getattr(g, f"{side}_qb")
+            key = identity.resolve(qb, getattr(g, f"{side}_qb_id", None))
+            if key is not None:
                 recent.setdefault(team, []).append(key)
                 starts[key] += 1
 
-    def flag(team: str, qb: str | None) -> float:
+    def flag(team: str, qb: str | None, player_id: str | None = None) -> float:
         rec = recent.get(_t(team), [])[-BACKUP_WINDOW:]
-        if not qb or not rec:
+        key = identity.resolve(qb, player_id)
+        if key is None or not rec:
             return 0.0
-        key = qb_epa_key(qb)
         primary = Counter(rec).most_common(1)[0][0]
         return float(key != primary and starts[key] < BACKUP_MAX_STARTS)
 

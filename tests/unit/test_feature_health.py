@@ -343,14 +343,44 @@ def _record(game: CanonicalGame) -> NflverseScheduleRecord:
 
 
 def _board(tmp_path: Path) -> dict[str, Any]:
-    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None)
-    with patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules:
-        mock_schedules.return_value.fetch.return_value = SimpleNamespace(
-            records=(_record(_game()),)
+    # Exercise the real board and health guard with explicitly empty optional inputs.
+    # Provider parsing and model fitting have separate tests; this fixture must not
+    # download multi-season history or depend on the machine's storage configuration.
+    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None, store_backend="sqlite")
+    with (
+        patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules,
+        patch(
+            "gbsv_nfl.pipeline.board.NflversePbpEfficiency.fetch_all",
+            return_value=((), (), ()),
+        ),
+        patch("gbsv_nfl.pipeline.board.NflverseQbContext") as mock_qb,
+        patch("gbsv_nfl.pipeline.board.NflverseInjuries.fetch", return_value=()),
+        patch("gbsv_nfl.pipeline.board.NflverseSnapCounts.fetch", return_value=()),
+        patch("gbsv_nfl.storage.blob_sync.open_container", return_value=None),
+        patch("gbsv_nfl.pipeline.board.load_snapshot", return_value=[]),
+        patch("gbsv_nfl.props.rec_yds_over.publish_and_grade", return_value={}),
+        patch("gbsv_nfl.props.solo_tackles_under.publish_and_grade", return_value={}),
+        patch("gbsv_nfl.props.tackles_assists_under.publish_and_grade", return_value={}),
+        patch(
+            "httpx.Client.send", side_effect=AssertionError("health fixture made an HTTP call")
+        ) as mock_http,
+    ):
+        mock_schedules.return_value.fetch.side_effect = lambda season: SimpleNamespace(
+            records=(_record(_game()),) if season == 2026 else ()
         )
+        context = mock_qb.return_value
+        context.qbr.return_value = ()
+        context.ngs.return_value = ()
+        context.depth.return_value = ()
+        context.depth_qbs.return_value = {}
+        context.espn_qb_out.return_value = {}
+        context.espn_injury_report.return_value = ()
         run_prediction_board(
             settings, 2026, capture_limit=0, now_utc=datetime(2026, 8, 31, 16, tzinfo=UTC)
         )
+        # Board's optional-provider guards swallow failures, so assert after the run
+        # as well as failing at the transport boundary if a new fetch path is added.
+        mock_http.assert_not_called()
     data: dict[str, Any] = json.loads(
         (tmp_path / "predictions" / "latest.json").read_text(encoding="utf-8")
     )

@@ -10,8 +10,8 @@ Layout (container gbsv-nfl-data):
     pipeline-requests/v1/status/<request_id>.json    queued/running/completed/failed/expired
 
 A request with any status other than ``queued`` is never re-run, so a run killed
-mid-flight cannot loop. A train that spends its budget (``TrainDeferred``) puts its
-request back to ``queued`` itself, up to ``MAX_TRAIN_ATTEMPTS`` times.
+mid-flight cannot loop. A train that spends its budget (``TrainDeferred``) or a
+transient artifact-publication failure can explicitly requeue with bounded attempts.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from gbsv_nfl.logging_redact import redact_any
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +53,7 @@ def write_status(container: Any, request_id: str, state: str, **extra: Any) -> d
         "request_id": request_id,
         "state": state,
         "updated_utc": datetime.now(UTC).isoformat(),
-        **extra,
+        **redact_any(extra),
     }
     container.upload_blob(f"{STATUS}{request_id}.json", json.dumps(body, default=str).encode())
     return body
@@ -65,6 +67,9 @@ def enqueue_request(
     force: bool,
     now: datetime,
     resume: bool = False,
+    window_key: str | None = None,
+    idempotency_date: datetime | None = None,
+    publication_retry: bool = False,
 ) -> dict[str, Any]:
     if mode not in VALID_MODES:
         raise ValueError(f"mode must be one of {sorted(VALID_MODES)}")
@@ -79,6 +84,11 @@ def enqueue_request(
     if resume:
         # Queued by the timer after a deferred train; skipped if a newer train lands.
         request["resume"] = True
+    if window_key is not None:
+        request["window_key"] = window_key
+        request["idempotency_date_utc"] = (idempotency_date or now).astimezone(UTC).isoformat()
+    if publication_retry:
+        request["publication_retry"] = True
     container.upload_blob(f"{PENDING}{request_id}.json", json.dumps(request).encode())
     write_status(container, request_id, "queued")
     logger.info("PIPELINE_REQUEST_QUEUED: id=%s mode=%s season=%d", request_id, mode, season)
@@ -91,7 +101,9 @@ def get_request_status(container: Any, request_id: str) -> dict[str, Any] | None
     return _read(container, f"{STATUS}{request_id}.json")
 
 
-def has_queued_request(container: Any, *, mode: str, season: int) -> bool:
+def has_queued_request(
+    container: Any, *, mode: str, season: int, window_key: str | None = None
+) -> bool:
     """True when a request for ``mode``/``season`` is still waiting in the queue."""
     for name in _list(container, PENDING):
         request_id = name.removeprefix(PENDING).removesuffix(".json")
@@ -99,7 +111,12 @@ def has_queued_request(container: Any, *, mode: str, season: int) -> bool:
         if status is not None and status.get("state") != "queued":
             continue
         request = _read(container, name)
-        if request and request.get("mode") == mode and int(request.get("season", 0)) == season:
+        if (
+            request
+            and request.get("mode") == mode
+            and int(request.get("season", 0)) == season
+            and (window_key is None or request.get("window_key") == window_key)
+        ):
             return True
     return False
 
@@ -119,5 +136,9 @@ def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:
             write_status(container, request_id, "expired")
             continue
         write_status(container, request_id, "running", started_utc=now.isoformat())
-        return request
+        # Carry prior retry metadata in memory; the immutable request remains intact.
+        return {
+            **request,
+            "_publication_attempt": int((status or {}).get("publication_attempts", 0)),
+        }
     return None

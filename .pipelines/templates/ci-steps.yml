@@ -8,6 +8,9 @@ parameters:
   - name: artifactStagingDirectory
     type: string
     default: "$(Build.ArtifactStagingDirectory)"
+  - name: artifactName
+    type: string
+    default: validation
 
 steps:
   - checkout: self
@@ -24,8 +27,11 @@ steps:
   - bash: python -m pip install --disable-pip-version-check "uv==${{ parameters.uvVersion }}"
     displayName: Install pinned uv
 
-  - bash: uv sync --frozen --all-groups
+  - bash: uv sync --locked --all-groups
     displayName: Restore locked dependencies
+
+  - bash: bash scripts/ado/export_requirements.sh --check
+    displayName: Verify deployment requirements match uv.lock
 
   - bash: uv run ruff check .
     displayName: Run Ruff
@@ -34,16 +40,22 @@ steps:
     displayName: Run strict mypy
 
   - bash: |
+      set -euo pipefail
       mkdir -p "${{ parameters.artifactStagingDirectory }}/test-results"
       uv run python -m pytest \
         --junitxml="${{ parameters.artifactStagingDirectory }}/test-results/junit.xml" \
-        --cov-report=xml:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml"
-    displayName: Run tests and enforce coverage
+        --cov=gbsv_nfl --cov=function_app \
+        --cov-fail-under=78 \
+        --cov-report=term \
+        --cov-report=xml:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml" \
+        --cov-report=json:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
+      test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml"
+      test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
+    displayName: Run tests and collect application coverage
 
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: succeededOrFailed()
-    continueOnError: true
     inputs:
       testResultsFormat: JUnit
       testResultsFiles: ${{ parameters.artifactStagingDirectory }}/test-results/junit.xml
@@ -52,54 +64,46 @@ steps:
   - task: PublishCodeCoverageResults@2
     displayName: Publish coverage results
     condition: succeededOrFailed()
-    continueOnError: true
     inputs:
       summaryFileLocation: ${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml
+      failIfCoverageEmpty: true
 
   - bash: uv run python scripts/secret_scan.py
     displayName: Scan repository for secrets
 
-  - bash: python -m pip install --disable-pip-version-check pip-audit
-    displayName: Install pip-audit
+  - bash: python -m pip install --disable-pip-version-check pip-audit==2.10.1
+    displayName: Install pinned pip-audit
 
   - bash: |
-      set -e
-      echo "Generating requirements.txt from uv.lock for vulnerability scanning..."
-      uv pip compile pyproject.toml --all-extras --output-file /tmp/requirements-scan.txt
-      echo "Running pip-audit..."
-      pip-audit --requirement /tmp/requirements-scan.txt --desc --format json --output "${{ parameters.artifactStagingDirectory }}/pip-audit.json" || true
-      set +e
-      pip-audit --requirement /tmp/requirements-scan.txt --desc || echo "::warning::Dependency vulnerabilities detected. Review pip-audit.json artifact."
-      exit 0
-    displayName: Run pip-audit vulnerability scan
+      bash scripts/ado/audit_runtime.sh "${{ parameters.artifactStagingDirectory }}/pip-audit.json"
+    displayName: Enforce audit of the frozen deployment dependencies
 
   - bash: |
+      set -euo pipefail
       mkdir -p "${{ parameters.artifactStagingDirectory }}/infra"
       az bicep build \
         --file infra/main.bicep \
         --outfile "${{ parameters.artifactStagingDirectory }}/infra/main.json"
+      if [ -f infra/alerts.bicep ]; then
+        az bicep build --file infra/alerts.bicep \
+          --outfile "${{ parameters.artifactStagingDirectory }}/infra/alerts.json"
+      fi
+      cp infra/*.json "${{ parameters.artifactStagingDirectory }}/infra/"
     displayName: Compile Bicep
 
   - bash: |
+      set -euo pipefail
       python -m compileall -q function_app.py src
-      package_dir="${{ parameters.artifactStagingDirectory }}/function-package"
-      mkdir -p "$package_dir"
-      cp function_app.py host.json requirements.txt "$package_dir/"
-      cp -R src "$package_dir/src"
-    displayName: Validate and stage Function package
-
-  - task: ArchiveFiles@2
-    displayName: Archive Function package
-    inputs:
-      rootFolderOrFile: ${{ parameters.artifactStagingDirectory }}/function-package
-      includeRootFolder: false
-      archiveType: zip
-      archiveFile: ${{ parameters.artifactStagingDirectory }}/gbsv-nfl-function.zip
-      replaceExistingArchive: true
+      uv run python scripts/ado/package_release.py build \
+        --source-root . \
+        --output "${{ parameters.artifactStagingDirectory }}/gbsv-nfl-function.zip" \
+        --revision "$BUILD_SOURCEVERSION"
+    displayName: Package validated source with a verified release manifest
 
   - task: PublishPipelineArtifact@1
     displayName: Publish validation artifacts
+    condition: succeededOrFailed()
     inputs:
       targetPath: ${{ parameters.artifactStagingDirectory }}
-      artifact: validation
+      artifact: ${{ parameters.artifactName }}
       publishLocation: pipeline

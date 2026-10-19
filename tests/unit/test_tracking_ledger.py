@@ -5,6 +5,8 @@ from pathlib import Path
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.tracking.ledger import (
+    CLV_METHOD,
+    GRADING_METHOD,
     BetRecord,
     BetRecordStore,
     compute_clv_summary,
@@ -38,6 +40,7 @@ def test_bet_record_store_persists_and_deduplicates(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -74,6 +77,7 @@ def test_bet_record_store_updates_closing_line(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -96,6 +100,7 @@ def test_bet_record_store_updates_closing_line(tmp_path: Path) -> None:
         closing_american_price=-108,
         closing_implied_probability=0.5190,
         closing_timestamp_utc=datetime(2026, 9, 7, 19, 30, tzinfo=UTC),
+        closing_selection_side="home",
     )
 
     assert updated is True
@@ -103,9 +108,8 @@ def test_bet_record_store_updates_closing_line(tmp_path: Path) -> None:
     assert retrieved.closing_bookmaker == "pinnacle"
     assert retrieved.closing_line == -3.0
     assert retrieved.closing_american_price == -108
-    assert retrieved.clv_points == 0.5
-    assert retrieved.clv_probability is not None
-    assert abs(retrieved.clv_probability - (-0.0048)) < 0.001
+    assert retrieved.clv_points == -0.5
+    assert retrieved.clv_probability is None  # Different thresholds cannot compare price CLV.
 
 
 def test_bet_record_store_updates_result(tmp_path: Path) -> None:
@@ -120,6 +124,7 @@ def test_bet_record_store_updates_result(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -166,6 +171,7 @@ def test_bet_record_store_filters_by_season(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -189,6 +195,7 @@ def test_bet_record_store_filters_by_season(tmp_path: Path) -> None:
         kickoff_utc=datetime(2027, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2027, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -220,6 +227,7 @@ def test_bet_record_store_filters_by_game(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -243,6 +251,7 @@ def test_bet_record_store_filters_by_game(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -274,6 +283,7 @@ def test_bet_record_store_filters_by_segment_market(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -297,6 +307,7 @@ def test_bet_record_store_filters_by_segment_market(tmp_path: Path) -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="total",
+        selection_side="over",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -336,6 +347,7 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -348,8 +360,11 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         stake_amount=1.0,
         stake_type="paper",
         block_reason=None,
+        opening_no_vig_probability=0.5,
+        clv_method=CLV_METHOD,
+        grading_method=GRADING_METHOD,
         closing_bookmaker="pinnacle",
-        closing_line=-3.0,
+        closing_line=-3.5,
         closing_american_price=-108,
         closing_implied_probability=0.5190,
         closing_timestamp_utc=datetime(2026, 9, 7, 19, 30, tzinfo=UTC),
@@ -359,7 +374,8 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         result_segment_home=24,
         result_segment_away=17,
         graded_at_utc=datetime(2026, 9, 8, 0, 0, tzinfo=UTC),
-        clv_points=0.5,
+        clv_points=0.0,
+        closing_no_vig_probability=0.4952,
         clv_probability=-0.0048,
         won=True,
         roi=(100 / 110),
@@ -374,6 +390,7 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         kickoff_utc=datetime(2026, 9, 7, 20, 0, tzinfo=UTC),
         segment="FG",
         market="spread",
+        selection_side="home",
         published_at_utc=datetime(2026, 9, 7, 12, 0, tzinfo=UTC),
         model_probability=0.55,
         model_family="blend",
@@ -386,8 +403,11 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         stake_amount=1.0,
         stake_type="paper",
         block_reason=None,
+        opening_no_vig_probability=0.5,
+        clv_method=CLV_METHOD,
+        grading_method=GRADING_METHOD,
         closing_bookmaker="pinnacle",
-        closing_line=-4.0,
+        closing_line=-3.5,
         closing_american_price=-112,
         closing_implied_probability=0.5286,
         closing_timestamp_utc=datetime(2026, 9, 7, 19, 30, tzinfo=UTC),
@@ -397,7 +417,8 @@ def test_compute_clv_summary_with_closing_and_results() -> None:
         result_segment_home=17,
         result_segment_away=24,
         graded_at_utc=datetime(2026, 9, 8, 0, 0, tzinfo=UTC),
-        clv_points=-0.5,
+        clv_points=0.0,
+        closing_no_vig_probability=0.5048,
         clv_probability=0.0048,
         won=False,
         roi=-1.0,

@@ -14,8 +14,8 @@ target), the timer records a deferral and the next tick continues.
 
 Layout (container gbsv-nfl-data), one slot per season:
     predictions-cache/v2/season-<s>/train-checkpoint/state.json
-    predictions-cache/v2/season-<s>/train-checkpoint/rows.pkl.gz
-    predictions-cache/v2/season-<s>/train-checkpoint/targets/<target>.json.gz
+    predictions-cache/v2/season-<s>/train-checkpoint/generations/<id>/rows.pkl.gz
+    predictions-cache/v2/season-<s>/train-checkpoint/generations/<id>/targets/<target>.json.gz
 
 The slot is keyed by model code fingerprint, input policy and train window, so a
 deploy or policy change never resumes from rows built by other code. Rows older
@@ -29,7 +29,9 @@ import json
 import logging
 import os
 import pickle
+import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -42,6 +44,8 @@ TRAIN_BUDGET_ENV = "GBSV_NFL_TRAIN_BUDGET_MINUTES"
 MAX_CHECKPOINT_AGE = timedelta(hours=6)
 MAX_TRAIN_ATTEMPTS = 6
 ROW_FLUSH_INTERVAL_SECONDS = 60.0
+CHECKPOINT_SCHEMA_VERSION = 2
+_GENERATION = re.compile(r"^[0-9a-f]{32}$")
 
 
 class TrainDeferred(Exception):
@@ -107,6 +111,7 @@ class TrainCheckpoint:
         self._container = container
         self.season = season
         self.key = key
+        self.generation = uuid.uuid4().hex
         self._slot = _slot(season)
         self._rows: dict[str, dict[str, Any]] = {}
         self._rows_dirty = False
@@ -138,12 +143,20 @@ class TrainCheckpoint:
         state: dict[str, Any] = {}
         if raw:
             try:
-                state = json.loads(raw)
-            except ValueError:
+                loaded_state = json.loads(raw)
+                if isinstance(loaded_state, dict):
+                    state = loaded_state
+            except (ValueError, TypeError):
                 state = {}
         reason = None
         if not state:
             reason = "no checkpoint"
+        elif (
+            state.get("schema_version") != CHECKPOINT_SCHEMA_VERSION
+            or not _GENERATION.fullmatch(str(state.get("generation", "")))
+            or state.get("season") != self.season
+        ):
+            reason = "checkpoint generation unavailable or incompatible"
         elif state.get("key") != self.key:
             reason = "different model code/policy"
         elif state.get("completed"):
@@ -153,18 +166,28 @@ class TrainCheckpoint:
                 created = datetime.fromisoformat(str(state["created_utc"]))
             except (KeyError, ValueError):
                 created = None
-            if created is None or now_utc - created > max_age:
+            if (
+                created is None
+                or created.utcoffset() is None
+                or not timedelta(0) <= now_utc - created <= max_age
+            ):
                 reason = "checkpoint too old"
             else:
                 self.created_utc = created
         if reason is None:
+            self.generation = str(state["generation"])
             self.attempt = int(state.get("attempts", 1)) + 1
-            rows_raw = self._download("rows.pkl.gz")
+            rows_raw = self._download(self._generation_path("rows.pkl.gz"))
             if rows_raw:
                 try:
                     loaded = pickle.loads(gzip.decompress(rows_raw))  # own blob
-                    if isinstance(loaded, dict):
-                        self._rows = loaded
+                    if (
+                        isinstance(loaded, dict)
+                        and loaded.get("generation") == self.generation
+                        and loaded.get("key") == self.key
+                        and isinstance(loaded.get("rows"), dict)
+                    ):
+                        self._rows = loaded["rows"]
                 except Exception:
                     logger.warning("train checkpoint: rows unreadable; rebuilding", exc_info=True)
                     self._rows = {}
@@ -183,6 +206,8 @@ class TrainCheckpoint:
             )
             state = {}
         self._state: dict[str, Any] = {
+            "schema_version": CHECKPOINT_SCHEMA_VERSION,
+            "generation": self.generation,
             "key": self.key,
             "season": self.season,
             "created_utc": self.created_utc.isoformat(),
@@ -191,8 +216,12 @@ class TrainCheckpoint:
             "targets": dict(state.get("targets", {})) if self.resumed else {},
         }
         if not self.resumed:
-            self._rows_dirty = True  # overwrite any rows left by an older key
+            self._rows_dirty = True
         self._save_state()
+
+    def _generation_path(self, name: str) -> str:
+        """A new state can never reference payloads left by a previous run."""
+        return f"generations/{self.generation}/{name}"
 
     def _save_state(self) -> None:
         self._state["updated_utc"] = datetime.now(UTC).isoformat()
@@ -217,8 +246,9 @@ class TrainCheckpoint:
     def flush(self) -> None:
         if not self._rows_dirty:
             return
-        payload = gzip.compress(pickle.dumps(self._rows, protocol=pickle.HIGHEST_PROTOCOL), 6)
-        if self._upload("rows.pkl.gz", payload):
+        envelope = {"generation": self.generation, "key": self.key, "rows": self._rows}
+        payload = gzip.compress(pickle.dumps(envelope, protocol=pickle.HIGHEST_PROTOCOL), 6)
+        if self._upload(self._generation_path("rows.pkl.gz"), payload):
             self._rows_dirty = False
             self._last_flush = time.monotonic()
             self._save_state()
@@ -230,14 +260,20 @@ class TrainCheckpoint:
         meta = self._state["targets"].get(target)
         if not meta or meta.get("training_data_hash") != data_hash:
             return None
-        raw = self._download(f"targets/{target}.json.gz")
+        raw = self._download(self._generation_path(f"targets/{target}.json.gz"))
         if not raw:
             return None
         try:
             body = json.loads(gzip.decompress(raw))
-        except ValueError:
+        except (ValueError, OSError, TypeError, EOFError):
             return None
-        if body.get("training_data_hash") != data_hash:
+        if (
+            not isinstance(body, dict)
+            or body.get("training_data_hash") != data_hash
+            or body.get("generation") != self.generation
+            or body.get("key") != self.key
+            or not isinstance(body.get("predictions"), list)
+        ):
             return None
         return list(body["predictions"]), list(body.get("fold_skips", []))
 
@@ -249,12 +285,14 @@ class TrainCheckpoint:
         fold_skips: list[dict[str, Any]],
     ) -> None:
         body = {
+            "generation": self.generation,
+            "key": self.key,
             "training_data_hash": data_hash,
             "predictions": predictions,
             "fold_skips": fold_skips,
         }
         raw = gzip.compress(json.dumps(body, allow_nan=False, default=str).encode("utf-8"), 6)
-        if self._upload(f"targets/{target}.json.gz", raw):
+        if self._upload(self._generation_path(f"targets/{target}.json.gz"), raw):
             self._state["targets"][target] = {
                 "training_data_hash": data_hash,
                 "prediction_count": len(predictions),

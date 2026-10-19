@@ -26,6 +26,11 @@ def test_dashboard_read_serves_stale_snapshot_without_compute(monkeypatch: Any) 
         method="GET", url="/api/nfl/fetch", body=b"", params={"lookahead_hours": "168"}
     )
     resp = fa._picks_response(req, dashboard_safe=True)
-    assert resp.status_code == 200 and resp.get_body() == body
+    assert resp.status_code == 200
+    served = json.loads(resp.get_body())
+    assert served["snapshot_generated_at_utc"] == old
+    assert served["snapshot_freshness"]["status"] == "STALE"
+    assert served["serving_status"] == "STALE_RESEARCH_ONLY"
+    assert served["pick_count"] == served["tracking_lean_count"] == 0
     # strict (fresh-only) load ignores the stale copy
     assert fa._load_picks_snapshot(("", "168")) is None

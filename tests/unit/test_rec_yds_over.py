@@ -15,8 +15,8 @@ def test_ewma_matches_pandas() -> None:
 
 
 def test_median_price_and_prob() -> None:
-    assert r.median_price([-110, 110]) == -100
-    assert r.median_price([-115, -110, -105]) == -110
+    assert r.median_price([-110, 110]) == 100
+    assert r.median_price([-115, -110, -105]) == pytest.approx(-110)
     assert r.prob_over(50.0, 0.1) > r.prob_over(50.0, 60.5)
 
 

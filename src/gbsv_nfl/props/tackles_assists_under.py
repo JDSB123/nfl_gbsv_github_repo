@@ -1,8 +1,7 @@
 """Tackles+assists Under player-prop picks (approved for production 2026-10-15).
 
-Exactly the pre-registered sweep config (research: propsweep/sweep.py, market
-player_tackles_assists, side Under; test 2023-25: 3079 bets, 56.2% vs 53.0% BE, z 3.59,
-CLV +0.0015; 2026 holdout 78 bets z 1.05):
+Statistical model and modal-line policy retained from the pre-registered sweep;
+corrected executable-price and matched-book CLV rules require forward revalidation:
 - stat = official ESPN total tackles (solo + assists); a player who played (nflverse snap
   counts > 0) but is absent from the ESPN defensive table counts as 0;
 - projection = recursive EWMA (alpha=0.2, tuned on 2015-22 MAE) over prior played games,
@@ -16,8 +15,9 @@ CLV +0.0015; 2026 holdout 78 bets z 1.05):
   (2026-10-17 coverage backtest);
 - edge = P - implied >= 0.04, larger-edge side only; only Under picks are published and they
   freeze when first priced;
-- graded on the ESPN box score (played but absent = 0, did not play = void); CLV = median
-  implied at the same line at close - implied at T-24h.
+- actionable price is an actual two-sided book offer; the median is descriptive;
+- graded on the ESPN box score (played but absent = 0, did not play = void); CLV compares
+  the selected side's no-vig probability at the same book and line.
 """
 
 from __future__ import annotations
@@ -40,10 +40,16 @@ import httpx
 
 from gbsv_nfl.props import solo_tackles_under as solo
 from gbsv_nfl.props.rec_yds_over import (
+    PRICING_VERSION,
     _load_week_stats,
+    _reprice_unstarted_games,
     _Store,
     _team_id,
+    attach_matched_clv,
+    attach_pricing_provenance,
+    executable_offer,
     implied,
+    quote_snapshot,
     summarize,
     to_american,
 )
@@ -69,13 +75,18 @@ RULES = {
     "side": "Under",
     "projection": "EWMA(alpha=0.2) ESPN total tackles over prior played games (0 if absent)",
     "probability": "K=500 nearest 2015-22 projections, empirical, pushes excluded",
-    "price": "median implied prob at modal balanced line, layer books, T-24h (22-26h)",
+    "price": "actual two-sided book offer at modal balanced line, T-24h (22-26h)",
+    "consensus": "descriptive median implied probability; not an executable offer",
+    "clv": "same-book, same-line, two-sided no-vig probability movement",
+    "validation_status": "corrected pricing and CLV require forward revalidation",
     "fallback": "game with no T-24h line: priced once at the T-6h snapshot (5.5-6.5h)",
     "main_books": list(BOOKS),
     "edge_min": EDGE_MIN,
     "grading": "ESPN box score; played (snaps>0) but absent = 0; did not play = void",
-    "test_2023_2025": "3079 bets, 56.2% vs 53.0% BE, z 3.59, CLV +0.0015 (2026 holdout 78, z 1.05)",
-    "test_2023_2025_coverage": (
+    "legacy_test_2023_2025": (
+        "old pricing: 3079 bets, 56.2% vs 53.0% BE, z 3.59, CLV +0.0015 (2026 holdout 78, z 1.05)"
+    ),
+    "legacy_test_2023_2025_coverage": (
         "T-24h else T-6h, all layer books: 4032 bets, 56.6% vs 53.3% BE, z 4.23, CLV +0.0014; "
         "T-6h fallback games only: 59 bets, z 2.48, CLV +0.0052 (2026 holdout 160, z 0.44)"
     ),
@@ -133,10 +144,14 @@ def player_identities(
     season: int,
     box: dict[str, Any],
     data_dir: Path | None = None,
+    *,
+    before_week: int | None = None,
 ) -> Identity:
-    """Latest team plus nflverse gsis id / ESPN athlete id per player key."""
+    """Latest eligible team and provider IDs, optionally strictly before a target week."""
     out: Identity = {}
     for g in sorted((box.get("games") or {}).values(), key=lambda g: int(g["week"])):
+        if before_week is not None and int(g["week"]) >= before_week:
+            continue
         for r in g["rows"]:
             ent = out.setdefault(nk(r["name"]), {})
             team = _team_id(str(r.get("team") or ""))
@@ -154,6 +169,8 @@ def player_identities(
             try:
                 wk = int(row.get("week") or 0)
             except ValueError:
+                continue
+            if before_week is not None and wk >= before_week:
                 continue
             key = nk(row.get("player_display_name") or row.get("player_name") or "")
             if key and wk >= int(by_key.get(key, {}).get("week") or 0):
@@ -237,11 +254,13 @@ def week_totals(box: dict[str, Any]) -> dict[int, dict[str, float]]:
     return out
 
 
-def ambiguous_names(box: dict[str, Any]) -> frozenset[str]:
+def ambiguous_names(box: dict[str, Any], *, before_week: int | None = None) -> frozenset[str]:
     """Player keys seen on two different teams in the same week (name collisions)."""
     seen: dict[tuple[int, str], str] = {}
     out: set[str] = set()
     for g in (box.get("games") or {}).values():
+        if before_week is not None and int(g["week"]) >= before_week:
+            continue
         for r in g["rows"]:
             key = (int(g["week"]), nk(r["name"]))
             team = str(r.get("team"))
@@ -293,7 +312,7 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
     game = record.game
     hours = (game.scheduled_start_utc - now).total_seconds() / 3600
     lines = extract_lines(payload)
-    if not lines or hours <= 0:
+    if hours <= 0:
         return None
     name = f"{PREFIX}/quotes/{game.game_id}.json"
     doc = store.get(name) or {
@@ -304,7 +323,7 @@ def record_quotes(store: _Store, record: Any, payload: dict[str, Any], now: date
         "home": game.home_team_id,
         "away": game.away_team_id,
     }
-    snap = {"snap_utc": now.isoformat(), "hours_to_kickoff": round(hours, 3), "lines": lines}
+    snap = quote_snapshot(payload, MARKET, lines, now, hours)
     tag = solo.snapshot_tag(doc, hours)
     if tag:
         doc[tag] = snap
@@ -342,8 +361,9 @@ def price_player(sides: dict[str, dict[str, dict[str, float]]]) -> dict[str, Any
     counts = Counter(p for _, p in best_by_book.values())
     top = max(counts.values())
     line_key = min((p for p, c in counts.items() if c == top), key=float)
-    imp_o = statistics.median(implied(v) for v in over.get(line_key, {}).values())
-    imp_u = statistics.median(implied(v) for v in under.get(line_key, {}).values())
+    paired = set(over.get(line_key, {})) & set(under.get(line_key, {}))
+    imp_o = statistics.median(implied(over[line_key][book]) for book in paired)
+    imp_u = statistics.median(implied(under[line_key][book]) for book in paired)
     if not OVERROUND[0] <= imp_o + imp_u <= OVERROUND[1]:
         return None
     return {"line": float(line_key), "line_key": line_key, "imp_over": imp_o, "imp_under": imp_u}
@@ -380,8 +400,11 @@ def compute_picks(
         e_over, e_under = po - priced["imp_over"], pu - priced["imp_under"]
         if max(e_over, e_under) < EDGE_MIN or e_over >= e_under:
             continue  # larger-edge side only; Over picks are not published
-        books = sides["Under"][priced["line_key"]]
-        best_book = max(books, key=lambda b: books[b])
+        offer = executable_offer(
+            sides, "Under", priced["line_key"], set(BOOKS) - solo.EXCLUDED_BOOKS
+        )
+        if offer is None:
+            continue
         picks.append(
             {
                 "pick_id": f"{gid}|{nk(player)}|{MARKET}|Under",
@@ -393,13 +416,11 @@ def compute_picks(
                 "market": MARKET,
                 "side": "Under",
                 "line": priced["line"],
-                "price": _american_from_prob(priced["imp_under"]),
-                "implied_prob": round(priced["imp_under"], 4),
+                **offer,
+                "implied_prob": round(implied(offer["price"]), 4),
                 "model_prob": round(pu, 4),
-                "edge": round(e_under, 4),
-                "books": books,
-                "best_book": best_book,
-                "best_price": books[best_book],
+                "edge": round(pu - implied(offer["price"]), 4),
+                "consensus_edge": round(e_under, 4),
                 "projection": round(float(st[0]), 3),
                 "projection_median": outcome_median(float(st[0])),
                 "prior_games": int(st[1]),
@@ -409,6 +430,7 @@ def compute_picks(
                 "status": "pending",
             }
         )
+        attach_pricing_provenance(picks[-1], t24)
         enrich_identity(picks[-1], ids or {}, {quotes.get("home"), quotes.get("away")} - {None})
         picks[-1]["identity_checked"] = True
     return picks
@@ -449,12 +471,7 @@ def grade_pick(
     pick["actual"] = actual
     line = pick["line"]
     pick["status"] = "push" if actual == line else ("won" if actual < line else "lost")
-    close = ((quotes or {}).get("close") or {}).get("lines", {}).get(pick["player"], {})
-    books = (close.get("Under") or {}).get(str(float(line)))
-    if books:
-        cimp = statistics.median(implied(v) for v in books.values())
-        pick["close_price"] = _american_from_prob(cimp)
-        pick["clv"] = round(cimp - pick["implied_prob"], 4)
+    attach_matched_clv(pick, quotes)
 
 
 def publish_and_grade(
@@ -467,7 +484,12 @@ def publish_and_grade(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     store = _Store(data_dir)
     ledger_name = f"{PREFIX}/ledger_{season}.json"
-    ledger = store.get(ledger_name) or {"season": season, "picks": {}, "games_priced": {}}
+    ledger = store.get(ledger_name) or {
+        "season": season,
+        "picks": {},
+        "games_priced": {},
+        "pricing_version": PRICING_VERSION,
+    }
     cache: dict[str, Any] = {}
 
     def box() -> dict[str, Any]:
@@ -480,16 +502,18 @@ def publish_and_grade(
             cache["snaps"] = load_snap_weeks(season, data_dir / "cache" / "nflverse_snaps")
         return dict(cache["snaps"])
 
-    changed = False
+    changed = _reprice_unstarted_games(store, ledger, season, now, prefix=PREFIX)
     wanted = set(game_ids)
     pending = {p["game_id"] for p in ledger["picks"].values() if p["status"] == "pending"}
     for gid in sorted(wanted | pending):
         quotes = store.get(f"{PREFIX}/quotes/{gid}.json")
         priced = solo.pricing_snapshot(quotes) if quotes else None
         if quotes and priced and gid not in ledger["games_priced"]:
-            state = season_state(box(), snaps(), int(quotes["week"]))
-            ids = player_identities(season, box(), data_dir)
-            for pick in compute_picks(quotes, state, now, ambiguous_names(box()), ids):
+            week = int(quotes["week"])
+            state = season_state(box(), snaps(), week)
+            ids = player_identities(season, box(), data_dir, before_week=week)
+            ambiguous = ambiguous_names(box(), before_week=week)
+            for pick in compute_picks(quotes, state, now, ambiguous, ids):
                 ledger["picks"].setdefault(pick["pick_id"], pick)
             ledger["games_priced"][gid] = priced[1]["snap_utc"]
             changed = True
@@ -497,11 +521,17 @@ def publish_and_grade(
             if pick["game_id"] != gid or pick["status"] != "pending":
                 continue
             if quotes and not pick.get("identity_checked"):
-                if "ids" not in cache:
-                    cache["ids"] = player_identities(season, box(), data_dir)
+                week = int(pick["week"])
+                identity_cache_key = f"ids_before_week_{week}"
+                if identity_cache_key not in cache:
+                    cache[identity_cache_key] = player_identities(
+                        season, box(), data_dir, before_week=week
+                    )
                 pick["identity_checked"] = True
                 enrich_identity(
-                    pick, cache["ids"], {quotes.get("home"), quotes.get("away")} - {None}
+                    pick,
+                    cache[identity_cache_key],
+                    {quotes.get("home"), quotes.get("away")} - {None},
                 )
                 if "projection_median" not in pick and pick.get("projection") is not None:
                     pick["projection_median"] = outcome_median(float(pick["projection"]))

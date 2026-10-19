@@ -1,128 +1,181 @@
-# DEPLOYMENT RUNBOOK
+# NFL production deployment
 
-Updated: 2026-09-09 UTC
+Updated: 2026-10-19 UTC
 
-## Purpose
+## Target and ownership
 
-Deploy the Azure Functions service safely to the dedicated non-production environment using reproducible `azd` + Bicep commands.
+The active pipeline deploys code to the dedicated **live NFL production** Function App
+`azfnw4mvyt43ca5us` in `nfl_gbsv_v1.26_az_rg`. This is the existing production stack.
+The Azure DevOps environment `nfl-gbsv-dev` and azd environment
+`nfl-gbsv-v126-dev` retain their historical resource identifiers. Their names do not
+indicate a separate staging service. The pipeline display names identify production.
 
-## Preconditions
+The existing service connection is `gbsv-dashboard-wif`. This workflow does not
+create or change service connections or resources for another application.
+Infrastructure provisioning is skipped by the active code pipeline.
 
-- Azure service connection exists and can access the target subscription.
-- Azure DevOps environment `nfl-gbsv-dev` has required approvals/checks.
-- Pipeline variables are configured:
-  - `azureServiceConnection`
-  - `azdEnvironmentName` (default `nfl-gbsv-v126-dev`)
-  - `azureLocation` (default `centralus`)
-  - `azureResourceGroup` (default `nfl_gbsv_v1.26_az_rg`)
-  - `azureFunctionName` (optional; required when multiple Function Apps exist in the target resource group)
-  - `runDeploy` (`true` to enable deploy stage)
+## Active Azure DevOps workflow
 
-## Azure DevOps execution
+`azure-pipelines.yml` is registered as `nfl-gbsv-ci` (pipeline 12). PR validation runs
+quality checks; only a successful build on `refs/heads/main` with `runDeploy=true`
+enters production deployment. `trigger.batch: true` can combine successive main
+changes into one build. Check builds by exact source revision before queuing a
+manual retry.
 
-### Pipeline Strategy
+1. Restore the existing dependency graph with `uv sync --locked --all-groups`.
+2. Verify `requirements.txt` exactly equals the frozen production export of `uv.lock`.
+3. Run Ruff, strict mypy, and pytest with coverage for both `gbsv_nfl` and `function_app`.
+   Combined line/branch coverage below 78% or missing coverage output fails validation.
+   Coverage reports are published with test results. The measured baseline and floor
+   rationale are recorded in `docs/audits/release_ci_validation_2026-10-19.json`.
+4. Run the repository secret scan and a blocking vulnerability audit of the same
+   pinned, hashed runtime requirements that will be deployed. Audit collection
+   failures and vulnerability findings fail this step.
+5. Compile Bicep for validation, then create `gbsv-nfl-function.zip` from the validated
+   source and runtime assets. The archive contains a `release_manifest.json` with
+   the exact build source revision, dependency-file hashes, and runtime-file hashes.
+6. Download that validation artifact in the deployment job. Verify its manifest,
+   then pass the same ZIP to `azd deploy api --from-package`. The existing Flex
+   remote build installs the committed, hash-pinned requirements; it does not
+   resolve the broad dependency ranges in `pyproject.toml`.
+7. Wait for the expected worker release, then explicitly rebuild and publish the
+   board from stored odds with `board_only=true`. This action uses the model-pipeline
+   lease and never captures paid odds. It must acknowledge durable publication.
+8. Poll read-only endpoints for the expected revision and fresh usable research
+   output. A failure enters the existing manual rollback decision gate.
 
-**Code Deployment**: `azure-pipelines.yml` (registered as `nfl-gbsv-ci`, pipeline id 12)
-- Triggered on: CI merge to `main`, PR validation
-- Deploys: Code only (`AZD_SKIP_PROVISION=true`)
-- Target: `azfnw4mvyt43ca5us` in `nfl_gbsv_v1.26_az_rg`
-- Environment: `nfl-gbsv-dev` (has Exclusive Lock to prevent concurrent deploys)
+`Publish validation artifacts` runs even when validation fails so test/coverage/audit
+reports remain available. A failed build cannot enter the deployment stage.
 
-**Infrastructure Provisioning**: `.pipelines/nfl-gbsv-deploy.yml` (manual only, not registered)
-- Triggered on: Manual runs only (`trigger: none`)
-- Deploys: Infrastructure + code (default `skipProvision=true`, override to provision)
-- Target: Same live stack (`azfnw4mvyt43ca5us`)
-- Use when: Alert rules need updates, Bicep changes, or full stack validation required
+## Updating dependencies
 
-**Note**: Both pipelines target the same production stack. The live RG `nfl_gbsv_v1.26_az_rg` 
-and resources (`azfnw4mvyt43ca5us`, `azstw4mvyt43ca5us`, etc.) are the only deployment targets. 
-Bicep is guarded against accidental duplicate resource creation.
-
-### Deployment Metadata
-
-Deployment markers are stored in blob storage (not app settings) to avoid wholesale overwrites:
-- `gbsv-nfl-data/.deployment/latest-deployment.json` - current deployment metadata
-- `gbsv-nfl-data/.deployment/last-known-good.json` - last verified deployment (recorded after smoke tests)
-
-### Hosted Surface
-
-The only paid production capture is `GET`/`POST` `/fetch/nfl`. Browser dashboards
-must read `/api/nfl` and must not ship Function keys. Server-side/internal clients
-may read `/api/predictions` with a Function key. Dashboards must not poll `/fetch/nfl`
-because that path spends Odds API quota (`HOSTED_CAPTURE_LIMIT=1`).
-
-Read-only hosted surface:
-
-- `GET /api/health` returns `status=alive`, `serving_readiness=not_evaluated`,
-  `production_fetch=/fetch/nfl`, and no paid call.
-- `GET /api/scope` returns the 15 NFL cells and no paid call.
-- `GET /api/predictions` returns the latest board or explicit `UNAVAILABLE` with Function-key auth and no paid call.
-- `GET /api/nfl` is the anonymous dashboard-safe latest NFL board alias and no paid call.
-- `GET|POST /fetch/nfl` is the paid capture path and returns versioned `nfl-fetch-v2`
-  with strict readiness plus a nested `nfl-pick-card-v2`.
-- `GET|POST /api/nfl/fetch` is an anonymous, read-only dashboard alias for stored picks. It never
-  captures provider data. Authenticated `GET|POST /fetch/nfl` remains the only paid refresh path.
-
-### CI Pipeline Execution
-
-Pipeline file: `azure-pipelines.yml`
-
-1. Start pipeline on `main` or merge a PR to `main`.
-   - The pipeline uses `trigger.batch: true`: Azure DevOps may coalesce rapid
-     pushes and queue a `batchedCI` run for the newest commit after the active
-     run completes. Query runs by exact source SHA before treating a first empty
-     list response as a trigger failure.
-   - Do not immediately queue a manual duplicate after a push. It can contend
-     with the automatic deployment at the Kudu endpoint. Queue a manual run only
-     after an incident record establishes that no `batchedCI` run was created
-     for the exact source SHA.
-2. Confirm `Validate` stage passes.
-3. Approve `Deploy Non-Production` environment checks if prompted.
-4. Confirm deploy stage completes `azd provision --preview`, `azd provision`, and `azd deploy api`.
-5. Confirm `Verify Non-Production Deployment` passes authenticated health, scope, predictions, and `/api/nfl` checks without calling `/fetch/nfl`.
-6. If either deployment or verification fails, use the `Rollback Gate` stage to capture a manual rollback decision and operator evidence.
-
-## Local fallback deployment
-
-Run from repository root after Azure authentication:
+Change `pyproject.toml` when dependency constraints need to change, update `uv.lock`
+with uv, then regenerate the runtime export:
 
 ```bash
-azd env select nfl-gbsv-v126-dev
-azd provision --preview --no-prompt
-azd provision --no-prompt
-azd deploy api --no-prompt
-azd show
+bash scripts/ado/export_requirements.sh
+bash scripts/ado/export_requirements.sh --check
 ```
 
-## Post-deployment verification
+Commit `pyproject.toml`, `uv.lock`, and `requirements.txt` together when applicable.
+The export excludes development dependencies and the local project, includes all
+transitive runtime pins and hashes, and preserves Python/platform markers. Do not
+hand-edit generated requirements or use a fresh compile as the deployment audit input.
 
-1. Check function app status and indexed functions.
-2. Validate authenticated endpoints:
-- `GET /api/health` returns HTTP 200, `status=alive`,
-  `serving_readiness=not_evaluated`, `production_fetch=/fetch/nfl`.
-- `GET /api/scope` returns HTTP 200 and `count=15`.
-- `GET /api/predictions` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
-- `GET /api/nfl` returns HTTP 200, `staking_policy=PASS`, `production_fetch=/fetch/nfl`.
-- `GET|POST /fetch/nfl` returns HTTP 200 after a successful board refresh. Model gates are
-  represented separately: `ready=true, serving_status=READY` or
-  `ready=false, serving_status=DEGRADED_RESEARCH_ONLY` with explicit blockers and PASS-only card.
-- `GET|POST /api/nfl/fetch` returns the dashboard-safe stored research card without a Function key.
-3. Do not call `/fetch/nfl` unless an operator explicitly authorizes a paid capture.
-4. Confirm provider settings remain Key Vault references.
-5. Confirm no resources outside `nfl_gbsv_v1.26_az_rg` were changed.
+## Release identity
 
-## Rollback guidance
+`GET /api/health` remains a liveness endpoint. Its `release` object separately reports
+`VERIFIED`, `UNAVAILABLE`, or `INVALID` bundle metadata. A worker reports `VERIFIED`
+only after matching the bundled immutable files to its release manifest. The check
+is cached once per worker; runtime data, logs, reports, and Python caches are excluded.
+An unbundled local checkout honestly reports release metadata as unavailable.
 
-- Re-run deployment from a known-good commit using the same pipeline.
-- If a code-only regression occurs, run `azd deploy api --no-prompt` from the known-good revision.
-- If infrastructure drift is introduced, re-run `azd provision --no-prompt` from the known-good revision and re-verify endpoint behavior.
+Post-deployment verification compares the worker's full `source_revision`,
+`requirements_sha256`, `uv_lock_sha256`, and `source_tree_sha256` with the artifact
+from that pipeline build. This uses the source revision of the artifact, including
+an Azure DevOps merge revision when applicable, rather than an app setting or a
+mutable deployment tag.
 
-Use the Azure DevOps `Rollback Gate` stage to ensure rollback is explicit, auditable,
-and approved before execution.
+Each computed board also records the verified `release` metadata of its producing
+worker. Both serving endpoints must return a board with that expected revision and
+the same hashes. A board created before deployment cannot pass merely because it
+is less than eight hours old. Unbundled local runs record unavailable provenance.
 
-## Incident notes
+## Explicit board rebuild
 
-If deployment fails:
-1. Capture failed task logs and exact failing command.
-2. Record the branch, commit SHA, and pipeline run number.
-3. Add a dated audit in `docs/audits/` with root cause and corrective actions.
+`scripts/ado/refresh_release_board.sh` is a distinct deployment action before the
+read-only verifier. It uses the same resource/app and expected-manifest variables
+listed below, waits for matching worker health, then makes a Function-key-protected
+POST to `/api/pipeline/trigger?board_only=true&force=true`. The route chooses the
+current NFL season; `DEPLOYMENT_SEASON` can specify a season explicitly.
+
+The route rebuilds from the stored observation set with `capture_limit=0`, respects
+the shared model-pipeline lease, and confirms that `predictions/latest.json` was
+published before returning `publication=published`. HTTP 409 causes a bounded wait;
+publication failure blocks the release. There is no fallback to a full model run or
+paid capture. The default wait for the expected worker/lease is 600 seconds, set by
+`REFRESH_MAX_WAIT_SECONDS`. If quotes in storage are stale, rebuilding does not make
+their provider timestamps fresh; subsequent verification still fails.
+
+## Serving verification
+
+Run `scripts/ado/verify_postdeploy.sh` with:
+
+- `AZURE_RESOURCE_GROUP` and `AZURE_FUNCTION_NAME` for the dedicated NFL app;
+- `EXPECTED_SOURCE_REVISION` for the artifact's full Git SHA;
+- `EXPECTED_RELEASE_MANIFEST` pointing to `gbsv-nfl-function.manifest.json` from that artifact.
+
+The verifier requires:
+
+- authenticated `/api/health`: liveness, unchanged 15-cell contract, verified expected release;
+- authenticated `/api/scope`: exactly the defined 15 segment/market pairs;
+- authenticated `/api/predictions` and anonymous `/api/nfl`: `AVAILABLE`, a fresh
+  generation timestamp, expected release provenance, model/run provenance, and at
+  least one future game with finite statistical predictions and a directly quoted
+  market whose provider timestamp is fresh;
+- `staking_policy=PASS` throughout. Unsupported markets remain explicit unavailable
+  cells. The verifier does not require a bet or require all 15 markets to be quoted.
+
+The default board and quote freshness ceilings are eight hours, matching the existing
+hosted observation SLA. Set `VERIFY_MAX_BOARD_AGE_SECONDS` or
+`VERIFY_MAX_QUOTE_AGE_SECONDS` to enforce a stricter deployment SLA. Timestamps are
+checked against verification time; a previously stored freshness label cannot make
+old odds current. `VERIFY_MAX_WAIT_SECONDS` defaults to 600 to allow startup and
+already queued refresh work to complete. Polling never invokes a paid capture.
+
+Model-promotion readiness and release readiness are different checks. The research
+CLI `gbsv-nfl reports readiness --latest-artifact --fail-on-blockers` still evaluates
+its model/evidence gates when requested. It is not a prerequisite for serving
+explicit PASS-only research output. Release verification always enforces the data
+and code checks above.
+
+## Reproduce packaging locally
+
+After the same validation commands pass, use the clean source revision being deployed:
+
+```bash
+release_revision="$(git rev-parse HEAD)"
+uv run python scripts/ado/package_release.py build \
+  --source-root . --output artifacts/gbsv-nfl-function.zip --revision "$release_revision"
+uv run python scripts/ado/package_release.py verify \
+  --package artifacts/gbsv-nfl-function.zip --expected-revision "$release_revision"
+```
+
+Deploy the validated artifact through the active pipeline. For an authorized operator
+fallback, export `FUNCTION_PACKAGE`, `DEPLOYMENT_COMMIT_SHA`, `AZD_ENV_NAME`,
+`AZURE_LOCATION`, `AZURE_RESOURCE_GROUP`, and `AZURE_FUNCTION_NAME`, then run
+`bash scripts/ado/deploy_production.sh`. The script requires and verifies the package
+before deployment. `deploy_nonprod.sh` is a compatibility wrapper that explicitly
+identifies the target as production.
+
+## Manual maintenance pipeline
+
+`.pipelines/nfl-gbsv-deploy.yml` is an unregistered manual maintenance workflow for the
+same live stack. It uses the shared CI template and release package. Infrastructure
+provisioning defaults off and requires an intentional `skipProvision=false` run.
+No infrastructure change is needed for this code deployment workflow.
+
+The manual workflow writes `.deployment/latest-deployment.json` and
+`.deployment/last-known-good.json` in `gbsv-nfl-data`. Those markers are maintained
+by that workflow; the active pipeline uses its build artifacts and successful
+verification as release evidence and does not claim to maintain these blob markers.
+
+## Rollback
+
+Use the existing rollback decision gate when deployment or verification fails.
+Redeploy the retained, verified package of a known-good build, then verify against
+that package's manifest and revision. A source ZIP must use the same remote-build
+path; it is not a ready-to-run package with bundled Python dependencies.
+
+For code predating release manifests, prepare a new rollback revision that retains
+the release-metadata health contract and current packaging controls, validate it,
+and build its package. An old ZIP without that contract cannot pass the new
+verification gate. Do not relabel it or bypass manifest or freshness checks.
+If infrastructure must be repaired, record and authorize that distinct change before
+running provisioning; code rollback does not require it.
+
+## Failure evidence
+
+Record the failed task and exact command, source SHA, build ID, release manifest,
+verification reason, and relevant report artifacts. Do not include Function keys,
+provider keys, access tokens, or unsanitized response/exception bodies in the record.

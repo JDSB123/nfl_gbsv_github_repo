@@ -215,6 +215,7 @@ def run_scheduled_ingestion(
                     force_reason is not None
                     or _in_props_t24_window(schedule.records, now)
                     or _in_props_t6_window(schedule.records, now)
+                    or _in_close_window(schedule.records, now)
                 )
             ),
             props_sink=_rec_yds_props_sink(),
@@ -396,7 +397,7 @@ def estimate_monthly_quota_usage(config: ScheduledIngestionConfig) -> dict[str, 
 
 
 def _in_close_window(records: Sequence[NflverseScheduleRecord], now: datetime) -> bool:
-    """True when any game kicks off within 3h (bet365 closing prop snapshot)."""
+    """True within 3h of kickoff for both Odds API and bet365 closing prop captures."""
     return any(
         0 < (r.game.scheduled_start_utc - now).total_seconds() / 3600 <= 3.0 for r in records
     )

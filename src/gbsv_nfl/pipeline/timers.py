@@ -1,6 +1,9 @@
 """Timer-triggered pipeline orchestration with distributed locks and idempotency."""
 
+import hashlib
 import logging
+import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,7 @@ from gbsv_nfl.concurrency.locks import (
     lock_blob_name,
 )
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
+from gbsv_nfl.logging_redact import safe_error_text
 from gbsv_nfl.pipeline.board import run_prediction_board
 from gbsv_nfl.pipeline.forecast_weather import write_snapshot
 from gbsv_nfl.pipeline.kickoff_windows import (
@@ -34,8 +38,9 @@ from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.blob_sync import (
     hydrate_live_observation_store,
+    open_publish_container,
     persist_data_dir,
-    publish_artifacts,
+    publishable_blob_names,
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -43,64 +48,108 @@ from gbsv_nfl.storage.train_checkpoint import MAX_TRAIN_ATTEMPTS, TrainDeferred
 
 logger = logging.getLogger(__name__)
 
+MAX_PUBLICATION_ATTEMPTS = 6
+_PIPELINE_PUBLICATION_FILES = (
+    "features.json",
+    "model_quality.json",
+    "predictions.json",
+    "pipeline_run.json",
+)
+
+
+def _pipeline_artifact_payloads(
+    data_dir: Path,
+    summary: dict[str, Any],
+    expected: dict[str, str] | None = None,
+) -> dict[str, bytes]:
+    """Read the exact completed bundle, rejecting missing or replaced artifacts."""
+    raw_path = summary.get("pipeline_dir")
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("pipeline_dir missing from computation result")
+    root = data_dir.resolve()
+    pipeline_dir = Path(raw_path).resolve()
+    relative_dir = pipeline_dir.relative_to(root).as_posix()
+    if not re.fullmatch(r"pipeline/\d{4}-\d{2}-\d{2}", relative_dir):
+        raise ValueError("pipeline_dir is outside the pipeline artifact layout")
+    required = {f"{relative_dir}/{name}" for name in _PIPELINE_PUBLICATION_FILES}
+    weather = f"{relative_dir}/weather_forecast.json"
+    names = required | ({weather} if (root / weather).is_file() else set())
+    if expected is not None:
+        if not required <= expected.keys() or set(expected) - required - {weather}:
+            raise ValueError("publication receipt has an incomplete artifact bundle")
+        names = set(expected)
+    payloads: dict[str, bytes] = {}
+    for relative in sorted(names):
+        path = root / relative
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("pipeline artifact resolves outside the data directory")
+        body = path.read_bytes()
+        if not body:
+            raise ValueError(f"empty pipeline artifact: {relative}")
+        if expected is not None and hashlib.sha256(body).hexdigest() != expected[relative]:
+            raise ValueError(f"pipeline artifact changed since computation: {relative}")
+        payloads[relative] = body
+    return payloads
+
+
+def _matching_publication_bundle(settings: Settings, record: IdempotencyRecord) -> bool:
+    hashes = (record.publication or {}).get("artifact_sha256")
+    if not isinstance(hashes, dict) or not hashes:
+        return False
+    try:
+        _pipeline_artifact_payloads(settings.gbsv_nfl_data_dir, record.result_summary, hashes)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
 
 def _upload_pipeline_artifacts_after_execution(
     settings: Settings,
     result: dict[str, Any],
     window_type: str,
     window_key: str,
+    *,
+    container: Any = None,
+    expected_artifacts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Upload pipeline artifacts to blob storage after successful execution.
-
-    Args:
-        settings: Application settings
-        result: Result dictionary from run_model_pipeline_with_idempotency
-        window_type: Type of window (daily/kickoff)
-        window_key: Window identifier
-
-    Returns:
-        Upload status dict with 'status' ('success'/'failed'/'skipped'),
-        optional 'uploaded_count' or 'error'
-    """
+    """Publish an exact computation bundle; partial uploads never mean completion."""
+    client = container if container is not None else open_publish_container()
+    if client is None:
+        return {"status": "not_required", "reason": "no publication target configured"}
     try:
-        # Get pipeline directory from result
-        result_summary = result.get("result", {})
-        pipeline_dir_str = result_summary.get("pipeline_dir")
-
-        if not pipeline_dir_str:
-            logger.error(
-                "UPLOAD_FAILED: pipeline_dir missing from result, window=%s, type=%s",
-                window_key,
-                window_type,
-            )
-            return {"status": "skipped", "reason": "pipeline_dir missing from result"}
-
-        pipeline_dir = Path(pipeline_dir_str)
-
-        if not pipeline_dir.exists():
-            logger.error(
-                "UPLOAD_FAILED: pipeline_dir does not exist: %s, window=%s, type=%s",
-                pipeline_dir,
-                window_key,
-                window_type,
-            )
-            return {
-                "status": "skipped",
-                "reason": f"pipeline_dir does not exist: {pipeline_dir}",
-            }
-
-        # Forecast weather snapshot for the board's stats model (best effort).
-        try:
-            write_snapshot(settings.gbsv_nfl_data_dir, pipeline_dir, datetime.now(UTC))
-        except Exception as error:
-            logger.warning("weather forecast snapshot failed: %s", error)
-
-        # Upload artifacts using publish_artifacts (uploads latest pipeline folder only)
-        uploaded_count = publish_artifacts(
-            settings.gbsv_nfl_data_dir,
-            only_latest_pipeline=True,
+        payloads = _pipeline_artifact_payloads(
+            settings.gbsv_nfl_data_dir, result.get("result", {}), expected_artifacts
         )
-
+    except (OSError, ValueError, TypeError) as error:
+        logger.error("UPLOAD_FAILED: local artifact bundle unavailable: %s", error)
+        return {
+            "status": "failed",
+            "failure_kind": "artifact_bundle_unavailable",
+            "retryable": False,
+            "error": safe_error_text(error, limit=300),
+        }
+    try:
+        # Preserve publication of current shared board/odds artifacts, but never
+        # substitute another date's pipeline bundle for this computation.
+        shared = [
+            name
+            for name in publishable_blob_names(
+                settings.gbsv_nfl_data_dir, only_latest_pipeline=False
+            )
+            if not name.startswith("pipeline/")
+        ]
+        # The pipeline manifest is the completion marker and is uploaded last.
+        names = shared + sorted(
+            payloads, key=lambda name: (name.endswith("/pipeline_run.json"), name)
+        )
+        for name in names:
+            body = (
+                payloads[name]
+                if name in payloads
+                else (settings.gbsv_nfl_data_dir / name).read_bytes()
+            )
+            client.upload_blob(name, body)
+        uploaded_count = len(names)
         logger.info(
             "PIPELINE_ARTIFACTS_UPLOADED: window=%s, type=%s, uploaded_count=%d",
             window_key,
@@ -109,9 +158,8 @@ def _upload_pipeline_artifacts_after_execution(
         )
 
         return {"status": "success", "uploaded_count": uploaded_count}
-
     except Exception as error:
-        # Log loudly but don't raise - upload failure shouldn't kill the pipeline
+        # Retain the successful computation so a transient upload can retry it.
         logger.error(
             "UPLOAD_FAILED: Failed to upload pipeline artifacts: window=%s, type=%s, error=%s",
             window_key,
@@ -127,7 +175,49 @@ def _upload_pipeline_artifacts_after_execution(
                 }
             },
         )
-        return {"status": "failed", "error": str(error)[:200]}
+        return {
+            "status": "failed",
+            "failure_kind": "upload_failed",
+            "retryable": True,
+            "error": safe_error_text(error, limit=200),
+        }
+
+
+def _publish_computation(
+    settings: Settings,
+    container: Any,
+    tracker: IdempotencyTracker,
+    record: IdempotencyRecord,
+    window_key: str,
+    *,
+    reused: bool,
+) -> dict[str, Any]:
+    publication = dict(record.publication or {})
+    attempt = int(publication.get("attempts", 0)) + 1
+    upload = _upload_pipeline_artifacts_after_execution(
+        settings,
+        {"result": record.result_summary},
+        "daily" if window_key.startswith("daily:") else "kickoff",
+        window_key,
+        container=container,
+        expected_artifacts=publication.get("artifact_sha256"),
+    )
+    for old_failure in ("error", "failure_kind", "retryable"):
+        publication.pop(old_failure, None)
+    publication.update(upload)
+    publication.update(attempts=attempt, updated_utc=datetime.now(UTC).isoformat())
+    tracker.record_completion(replace(record, publication=publication))
+    succeeded = publication["status"] == "success"
+    return {
+        "status": ("republished" if reused else "executed") if succeeded else "publication_failed",
+        "computation_status": "reused" if reused else "completed",
+        "publication_status": publication["status"],
+        "run_id": record.run_id,
+        "window_key": window_key,
+        "idempotency_date_utc": record.key.window_start_utc.isoformat(),
+        "result": record.result_summary,
+        "upload_status": publication,
+    }
 
 
 def run_odds_capture_with_idempotency(
@@ -244,7 +334,7 @@ def run_odds_capture_with_idempotency(
             completed_utc=datetime.now(UTC),
             success=False,
             result_summary={},
-            error=f"{type(error).__name__}: {str(error)[:500]}",
+            error=f"{type(error).__name__}: {safe_error_text(error, limit=500)}",
         )
         tracker.record_completion(record)
 
@@ -258,8 +348,9 @@ def run_model_pipeline_with_idempotency(
     container: Any,  # ContainerClient
     window_key: str,
     force: bool,
+    idempotency_date: datetime | None = None,
 ) -> dict[str, Any]:
-    """Execute model pipeline with idempotency tracking.
+    """Compute once, then publish with separately persisted retry state.
 
     Args:
         settings: Application settings
@@ -268,6 +359,7 @@ def run_model_pipeline_with_idempotency(
         container: Azure Container client for idempotency storage
         window_key: Unique window identifier (kickoff or daily)
         force: Bypass idempotency check (explicit override, logged)
+        idempotency_date: Original window date when a queued retry crosses midnight.
 
     Returns:
         Result dictionary with status and pipeline summary
@@ -275,7 +367,7 @@ def run_model_pipeline_with_idempotency(
     # Idempotency check: avoid duplicate pipeline runs for same window
     idempotency_key = model_pipeline_key(
         season=season,
-        run_date=now,
+        run_date=idempotency_date or now,
         window_key=window_key,
         train_min_season=2018,  # Default constant
         weather_limit=3,
@@ -284,20 +376,55 @@ def run_model_pipeline_with_idempotency(
     tracker = IdempotencyTracker(container, data_dir=settings.gbsv_nfl_data_dir)
     existing = tracker.check_existing(idempotency_key, force=force)
 
+    previous_publication_attempts = 0
     if existing is not None:
-        logger.info(
-            "Idempotent model pipeline: reusing run_id=%s, completed_at=%s, window=%s",
-            existing.run_id,
-            existing.completed_utc.isoformat(),
-            window_key,
-        )
-        return {
-            "status": "idempotent",
-            "reused_run_id": existing.run_id,
-            "original_completion_utc": existing.completed_utc.isoformat(),
-            "window_key": window_key,
-            "result": existing.result_summary,
-        }
+        publication = existing.publication or {}
+        previous_publication_attempts = int(publication.get("attempts", 0))
+        published = publication.get("status") == "success"
+        if not published and container is not None:
+            if previous_publication_attempts >= MAX_PUBLICATION_ATTEMPTS:
+                return {
+                    "status": "publication_failed",
+                    "computation_status": "reused",
+                    "publication_status": "failed",
+                    "run_id": existing.run_id,
+                    "window_key": window_key,
+                    "idempotency_date_utc": existing.key.window_start_utc.isoformat(),
+                    "result": existing.result_summary,
+                    "upload_status": {**publication, "retryable": False, "status": "failed"},
+                }
+            if _matching_publication_bundle(settings, existing):
+                return _publish_computation(
+                    settings, container, tracker, existing, window_key, reused=True
+                )
+            # A cold worker, overwritten date directory, or legacy receipt has
+            # no proof of the original bundle. Recompute instead of claiming an
+            # idempotent completion or uploading unrelated latest artifacts.
+            logger.warning(
+                "Publication bundle missing or changed; recomputing window=%s run_id=%s",
+                window_key,
+                existing.run_id,
+            )
+        else:
+            logger.info(
+                "Idempotent model pipeline: reusing run_id=%s, completed_at=%s, window=%s",
+                existing.run_id,
+                existing.completed_utc.isoformat(),
+                window_key,
+            )
+            return {
+                "status": "idempotent",
+                "computation_status": "reused",
+                "publication_status": "success" if published else "not_required",
+                "reused_run_id": existing.run_id,
+                "original_completion_utc": existing.completed_utc.isoformat(),
+                "window_key": window_key,
+                "idempotency_date_utc": existing.key.window_start_utc.isoformat(),
+                "result": existing.result_summary,
+                "upload_status": publication
+                if published
+                else {"status": "not_required", "reason": "no publication target configured"},
+            }
 
     # Execute fresh pipeline run
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
@@ -329,7 +456,35 @@ def run_model_pipeline_with_idempotency(
             "model_quality": result["model_quality"],
         }
 
-        # Record successful idempotent completion
+        publication = {
+            "status": "not_required" if container is None else "pending",
+            "attempts": previous_publication_attempts,
+        }
+        if container is None:
+            publication["reason"] = "no publication target configured"
+        else:
+            try:
+                _pipeline_artifact_payloads(settings.gbsv_nfl_data_dir, result_summary)
+                try:
+                    write_snapshot(
+                        settings.gbsv_nfl_data_dir,
+                        Path(result_summary["pipeline_dir"]),
+                        datetime.now(UTC),
+                    )
+                except Exception as error:
+                    logger.warning("weather forecast snapshot failed: %s", error)
+                publication["artifact_sha256"] = {
+                    name: hashlib.sha256(body).hexdigest()
+                    for name, body in _pipeline_artifact_payloads(
+                        settings.gbsv_nfl_data_dir, result_summary
+                    ).items()
+                }
+            except (OSError, ValueError, TypeError) as error:
+                publication["artifact_sha256"] = {}
+                publication["error"] = safe_error_text(error, limit=300)
+
+        # This records computation success only. Hosted completion additionally
+        # requires a successful publication receipt written below.
         record = IdempotencyRecord(
             key=idempotency_key,
             run_id=run_id,
@@ -337,6 +492,7 @@ def run_model_pipeline_with_idempotency(
             completed_utc=datetime.now(UTC),
             success=True,
             result_summary=result_summary,
+            publication=publication,
         )
         tracker.record_completion(record)
 
@@ -348,11 +504,19 @@ def run_model_pipeline_with_idempotency(
             result["model_quality"],
         )
 
+        if container is not None:
+            return _publish_computation(
+                settings, container, tracker, record, window_key, reused=False
+            )
         return {
             "status": "executed",
+            "computation_status": "completed",
+            "publication_status": "not_required",
             "run_id": run_id,
             "window_key": window_key,
+            "idempotency_date_utc": record.key.window_start_utc.isoformat(),
             "result": result_summary,
+            "upload_status": publication,
         }
 
     except TrainDeferred as deferred:
@@ -387,7 +551,7 @@ def run_model_pipeline_with_idempotency(
             completed_utc=datetime.now(UTC),
             success=False,
             result_summary={},
-            error=f"{type(error).__name__}: {str(error)[:500]}",
+            error=f"{type(error).__name__}: {safe_error_text(error, limit=500)}",
         )
         tracker.record_completion(record)
 
@@ -501,6 +665,40 @@ def _schedule_train_resume(
         return None
 
 
+def _schedule_publication_retry(
+    container: Any, season: int, now: datetime, result: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Keep a failed scheduled upload retryable after its original window closes."""
+    from gbsv_nfl.pipeline.run_requests import enqueue_request, has_queued_request
+
+    upload = result.get("upload_status") or {}
+    if (
+        container is None
+        or result.get("status") != "publication_failed"
+        or not upload.get("retryable")
+        or int(upload.get("attempts", 0)) >= MAX_PUBLICATION_ATTEMPTS
+    ):
+        return None
+    window_key = str(result["window_key"])
+    mode = "train" if window_key.startswith("daily:") else "predict"
+    try:
+        if has_queued_request(container, mode=mode, season=season, window_key=window_key):
+            return None
+        return enqueue_request(
+            container,
+            mode=mode,
+            season=season,
+            force=False,
+            now=now,
+            window_key=window_key,
+            idempotency_date=datetime.fromisoformat(str(result["idempotency_date_utc"])),
+            publication_retry=True,
+        )
+    except Exception as error:
+        logger.warning("Could not queue publication retry: %s", error)
+        return None
+
+
 def _superseded_by_newer_artifact(container: Any, season: int, requested_utc: str) -> bool:
     """True when the model cache already holds a current-code train newer than the request."""
     from gbsv_nfl.pipeline.model_artifacts import latest_blob_manifest
@@ -548,7 +746,10 @@ def _run_queued_manual_request(
         logger.info("PIPELINE_REQUEST_SUPERSEDED: id=%s (newer train published)", request_id)
         return None
     prefix = "daily:manual" if mode == "train" else f"manual-{mode}"
-    window_key = f"{prefix}:{season}:{now.strftime('%Y-%m-%d-%H')}"
+    window_key = str(request.get("window_key") or f"{prefix}:{season}:{request_id}")
+    idempotency_date = datetime.fromisoformat(
+        str(request.get("idempotency_date_utc") or request["requested_utc"])
+    )
     logger.info(
         "PIPELINE_WINDOW_DETECTED: type=manual_request, id=%s, mode=%s, window=%s",
         request_id,
@@ -562,13 +763,32 @@ def _run_queued_manual_request(
             now=now,
             container=container,
             window_key=window_key,
-            force=bool(request.get("force", False)),
+            force=bool(request.get("force", False))
+            and not bool(request.get("publication_retry") or request.get("_publication_attempt")),
+            idempotency_date=idempotency_date,
         )
-        upload_status: dict[str, Any] = {}
-        if result.get("status") == "executed":
-            upload_status = _upload_pipeline_artifacts_after_execution(
-                settings, result, "manual", window_key
+        upload_status = result.get("upload_status") or {}
+        if result.get("status") == "publication_failed":
+            attempt = int(upload_status.get("attempts", 0))
+            retry = bool(upload_status.get("retryable")) and attempt < MAX_PUBLICATION_ATTEMPTS
+            write_status(
+                container,
+                request_id,
+                "queued" if retry else "failed",
+                window_key=window_key,
+                run_status="publication_failed",
+                computation_status=result.get("computation_status"),
+                run_id=result.get("run_id"),
+                publication_attempts=attempt,
+                upload_status=upload_status,
             )
+            return {
+                "window_type": "manual_request",
+                "window_key": window_key,
+                "request_id": request_id,
+                "result": result,
+                "upload_status": upload_status,
+            }
         if result.get("status") == "deferred":
             attempt = int(result.get("attempt") or 1)
             # Back in the queue: the next quiet tick resumes from the checkpoint.
@@ -620,14 +840,14 @@ def _run_queued_manual_request(
     except Exception as error:
         logger.exception("PIPELINE_WINDOW_FAILED: type=manual_request, id=%s", request_id)
         try:
-            write_status(container, request_id, "failed", error=str(error)[:500])
+            write_status(container, request_id, "failed", error=safe_error_text(error, limit=500))
         except Exception:
             logger.warning("Could not record manual request failure", exc_info=True)
         return {
             "window_type": "manual_request",
             "window_key": window_key,
             "request_id": request_id,
-            "error": str(error)[:500],
+            "error": safe_error_text(error, limit=500),
         }
 
 
@@ -704,7 +924,7 @@ def check_and_run_model_pipeline_windows(
                     "window_type": "pregame_board",
                     "window_key": f"pregame-board:{season}:{now.strftime('%Y-%m-%d-%H')}",
                     "game_ids": game_ids,
-                    "error": str(error)[:500],
+                    "error": safe_error_text(error, limit=500),
                 }
             )
 
@@ -733,7 +953,7 @@ def check_and_run_model_pipeline_windows(
                     {
                         "window_type": "stale_board",
                         "window_key": window_key,
-                        "error": str(error)[:500],
+                        "error": safe_error_text(error, limit=500),
                     }
                 )
 
@@ -769,13 +989,9 @@ def check_and_run_model_pipeline_windows(
                 }
             )
 
-            # Upload pipeline artifacts to blob if window executed successfully
-            if result.get("status") == "executed":
-                upload_status = _upload_pipeline_artifacts_after_execution(
-                    settings, result, "daily", daily_window.window_key
-                )
-                executed_windows[-1]["upload_status"] = upload_status
+            executed_windows[-1]["upload_status"] = result.get("upload_status", {})
             _schedule_train_resume(container, season, now, result)
+            _schedule_publication_retry(container, season, now, result)
         except Exception as error:
             logger.exception(
                 "PIPELINE_WINDOW_FAILED: type=daily, window=%s, error=%s",
@@ -786,7 +1002,7 @@ def check_and_run_model_pipeline_windows(
                 {
                     "window_type": "daily",
                     "window_key": daily_window.window_key,
-                    "error": str(error)[:500],
+                    "error": safe_error_text(error, limit=500),
                 }
             )
     else:
@@ -849,13 +1065,9 @@ def check_and_run_model_pipeline_windows(
                     }
                 )
 
-                # Upload pipeline artifacts to blob if window executed successfully
-                if result.get("status") == "executed":
-                    upload_status = _upload_pipeline_artifacts_after_execution(
-                        settings, result, "kickoff", window.window_key
-                    )
-                    executed_windows[-1]["upload_status"] = upload_status
+                executed_windows[-1]["upload_status"] = result.get("upload_status", {})
                 _schedule_train_resume(container, season, now, result)
+                _schedule_publication_retry(container, season, now, result)
                 if result.get("status") == "deferred":
                     break  # budget spent: leave the rest of the tick to the next one
             except Exception as error:
@@ -869,7 +1081,7 @@ def check_and_run_model_pipeline_windows(
                         "window_type": "kickoff",
                         "window_key": window.window_key,
                         "game_ids": window.game_ids,
-                        "error": str(error)[:500],
+                        "error": safe_error_text(error, limit=500),
                     }
                 )
     else:

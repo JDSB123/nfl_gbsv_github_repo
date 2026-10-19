@@ -1330,7 +1330,20 @@ def test_card_projects_from_board_stats_score_not_market_family(
                     "predicted_home_score": 26.0,
                     "predicted_away_score": 20.0,
                     "segments": {
-                        "1H": {"predicted_home_score": 13.0, "predicted_away_score": 10.0}
+                        "1H": {
+                            "predicted_home_score": 13.0,
+                            "predicted_away_score": 10.0,
+                            "market_home_spread": -1.5,
+                            "market_total": 24.5,
+                            "market_home_spread_price": 100,
+                            "market_away_spread_price": 100,
+                            "market_over_price": 100,
+                            "market_under_price": 100,
+                            "market_spread_bookmaker": "draftkings",
+                            "market_total_bookmaker": "draftkings",
+                            "market_spread_quote_asof_utc": QUOTE_TS.isoformat(),
+                            "market_total_quote_asof_utc": QUOTE_TS.isoformat(),
+                        }
                     },
                 },
             }
@@ -1375,6 +1388,13 @@ def test_board_projected_row_is_priced_at_board_displayed_line(
                 sigma=6.0,
                 line_used=-2.5,
                 projection_source="board_stats_ensemble",
+                board_quote={
+                    "bookmaker": "mgm",
+                    "line": -2.5,
+                    "primary_price": 100,
+                    "secondary_price": 100,
+                    "quote_asof_utc": QUOTE_TS.isoformat(),
+                },
             ),
             _regression_prediction("over_1h", mu=21.0, sigma=7.0),
         ],
@@ -1405,7 +1425,9 @@ def test_board_projected_row_is_priced_at_board_displayed_line(
 
     spread = _cell(result.payload, "1H", "spread")
     assert spread["line_used"] == -2.5
-    assert spread["line_source"] == "board_displayed_line"
+    assert spread["line_source"] == "board_displayed_quote"
+    assert spread["market_books"] == ["mgm"]
+    assert spread["selected_price"] == 100
     total = _cell(result.payload, "1H", "total")  # not board-projected -> modal line
     assert total["line_used"] == 24.5
     assert total["line_source"] == "market_modal_two_sided_line"

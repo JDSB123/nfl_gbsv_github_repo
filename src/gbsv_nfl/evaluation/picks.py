@@ -6,8 +6,9 @@ Design rules (no silent failures, assumptions, or fallbacks):
   empty the card says so explicitly; it never widens the window on its own.
 * Market baseline probabilities come only from two-sided sportsbook quotes found in the
   observation store. Classification predictions are priced at the model's ``line_used``;
-  regression predictions (``mu``/``sigma``) are priced at the line quoted two-sided by the
-  most books, and that line is reported. There is no 50/50 prior and no single-side
+  production stats predictions use the board's exact book, line, prices and timestamp.
+  Research regression predictions may use a separately labeled modal-line consensus.
+  There is no 50/50 prior and no single-side
   implied probability. Cells without a usable two-sided quote are emitted as
   ``DATA_QUALITY_BLOCK`` with the precise reason.
 * Malformed artifacts raise; they are not filtered away.
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -30,7 +31,7 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
-from gbsv_nfl.evaluation.stats_card_source import overlay_stats_predictions
+from gbsv_nfl.evaluation.stats_card_source import STATS_SOURCE, overlay_stats_predictions
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
@@ -55,6 +56,7 @@ MODEL_DIAGNOSTICS_SCHEMA_VERSION = "nfl-model-diagnostics-v1"
 SCORE_PROJECTION_UNAVAILABLE_REASON = (
     "No validated coherent score projection is available from the active target models."
 )
+BOARD_QUOTE_METHOD = "displayed_book_two_sided_no_vig"
 _JOINT_SCORE_FIELDS = ("mu_home", "mu_away", "sigma_home", "sigma_away", "rho")
 
 _SEGMENTS = {"1Q": Segment.FIRST_QUARTER, "1H": Segment.FIRST_HALF, "FG": Segment.FULL_GAME}
@@ -114,8 +116,6 @@ class PickCardResult:
     payload: dict[str, Any]
     artifact_path: Path | None = None
 
-
-BOARD_PROJECTION_SOURCE = "board_stats_ensemble"  # stats_card_source.STATS_SOURCE
 
 def build_today_pick_card(
     data_dir: Path,
@@ -760,6 +760,7 @@ def _public_model_diagnostic(
         }
     quality = quality_detail if isinstance(quality_detail, dict) else {}
     metrics = quality.get("metrics")
+    is_stats_projection = prediction.get("projection_source") == STATS_SOURCE
     all_feature_columns = _string_values(prediction.get("model_feature_columns"))
     feature_columns = _public_model_feature_columns(all_feature_columns)
     unsafe_columns = unverified_pre_event_feature_columns(all_feature_columns)
@@ -774,7 +775,9 @@ def _public_model_diagnostic(
         "quality_blockers": _string_values(
             prediction.get("model_quality_blockers") or quality.get("quality_blockers")
         ),
-        "quality_metrics": _json_safe(metrics) if isinstance(metrics, dict) else {},
+        "quality_metrics": (
+            _json_safe(metrics) if isinstance(metrics, dict) and not is_stats_projection else {}
+        ),
         "feature_family": prediction.get("model_feature_family"),
         "input_policy_version": input_policy_version,
         "input_policy_current": has_current_model_input_policy(input_policy_version),
@@ -784,6 +787,27 @@ def _public_model_diagnostic(
         "withheld_feature_column_count": len(all_feature_columns) - len(feature_columns),
         "unverified_pre_event_feature_columns": list(unsafe_columns),
     }
+    if is_stats_projection:
+        metadata.update(
+            {
+                "projection_source": prediction.get("projection_source"),
+                "projection_validation_status": prediction.get("projection_validation_status"),
+                "artifact_model_quality": prediction.get("artifact_model_quality"),
+                "artifact_quality_metrics": _json_safe(metrics)
+                if isinstance(metrics, dict)
+                else {},
+                "artifact_variant": metadata["variant"],
+                "artifact_feature_count": metadata["feature_count"],
+                "artifact_feature_columns": metadata["feature_columns"],
+                "variant": prediction.get("board_model_id"),
+                "feature_count": None,
+                "feature_columns": [],
+                "feature_metadata_note": (
+                    "Statistics component inputs are reported on the prediction board; "
+                    "retained artifact features do not describe this projection."
+                ),
+            }
+        )
     if policy_block is not None:
         # The artifact remains auditable, but obsolete or unsafe model scores are not
         # published as current evidence to an operator or dashboard.
@@ -1103,6 +1127,64 @@ def write_today_pick_card(
     return PickCardResult(payload=result.payload, artifact_path=artifact)
 
 
+def _quote_for_prediction(
+    observations: tuple[OddsObservation, ...],
+    *,
+    prediction: dict[str, Any],
+    game: Any,
+    config: CellConfig,
+    now: datetime,
+    max_quote_age_hours: int,
+    research_line: float | None,
+) -> TwoSidedConsensus | MarketQuoteUnavailable:
+    """Production cards price the board's actual offer; research consensus is explicit."""
+    board = prediction.get("board_quote")
+    is_stats = prediction.get("projection_source") == STATS_SOURCE
+    line = research_line
+    if is_stats:
+        if not isinstance(board, dict) or not isinstance(board.get("bookmaker"), str):
+            return MarketQuoteUnavailable("board quote lacks per-market bookmaker provenance")
+        primary, secondary = (
+            _as_float(board.get("primary_price")),
+            _as_float(board.get("secondary_price")),
+        )
+        if primary is None or secondary is None:
+            return MarketQuoteUnavailable("board quote lacks a complete two-sided offer")
+        try:
+            board_time = datetime.fromisoformat(board["quote_asof_utc"])
+        except (KeyError, TypeError, ValueError):
+            return MarketQuoteUnavailable("board quote lacks a valid timestamp")
+        if board_time.utcoffset() is None:
+            return MarketQuoteUnavailable("board quote timestamp is not timezone-aware")
+        line = _as_float(board.get("line"))
+        if config.market != "moneyline" and line is None:
+            return MarketQuoteUnavailable("board quote has no line for this market")
+        observations = tuple(obs for obs in observations if obs.bookmaker == board["bookmaker"])
+    quote = consensus_for_cell(
+        observations,
+        game_id=game.game_id,
+        segment=_SEGMENTS[config.segment],
+        market=_MARKETS[config.market],
+        home_team_id=game.home_team_id,
+        away_team_id=game.away_team_id,
+        as_of_utc=now,
+        kickoff_utc=game.scheduled_start_utc,
+        max_quote_age_hours=max_quote_age_hours,
+        line=None if config.market == "moneyline" else line,
+    )
+    if not is_stats or isinstance(quote, MarketQuoteUnavailable):
+        return quote
+    if (
+        quote.quote_asof_utc != board_time
+        or quote.primary_price_american != primary
+        or quote.secondary_price_american != secondary
+    ):
+        return MarketQuoteUnavailable(
+            "board quote differs from the latest complete bookmaker snapshot; rebuild board"
+        )
+    return replace(quote, method=BOARD_QUOTE_METHOD)
+
+
 def _build_pick_row(
     record: NflverseScheduleRecord,
     feature: dict[str, Any] | None,
@@ -1195,17 +1277,14 @@ def _build_pick_row(
             "model_quality": model_quality or None,
         }
 
-    quote = consensus_for_cell(
+    quote = _quote_for_prediction(
         observations,
-        game_id=game.game_id,
-        segment=_SEGMENTS[config.segment],
-        market=_MARKETS[config.market],
-        home_team_id=game.home_team_id,
-        away_team_id=game.away_team_id,
-        as_of_utc=now,
-        kickoff_utc=game.scheduled_start_utc,
+        prediction=prediction,
+        game=game,
+        config=config,
+        now=now,
         max_quote_age_hours=max_quote_age_hours,
-        line=None if config.market == "moneyline" else line_used,
+        research_line=line_used,
     )
     if isinstance(quote, MarketQuoteUnavailable):
         reason = f"market baseline unavailable: {quote.reason}"
@@ -1246,7 +1325,7 @@ def _build_regression_pick_row(
     unlock_staking: bool,
     model_quality: str,
 ) -> dict[str, Any]:
-    """Price a ``mu``/``sigma`` outcome model at the market's modal two-sided line."""
+    """Price stats at the board's exact offer, or research at the modal two-sided line."""
     game = record.game
     if config.market not in {
         "spread",
@@ -1274,24 +1353,15 @@ def _build_regression_pick_row(
             "model_quality": model_quality or None,
         }
 
-    # Board-projected rows carry the board summary's displayed quote; price the card at
-    # that exact line so board and card show one line per run (WAS@SF 52.0 vs 51.5).
-    board_line = (
-        _as_float(prediction.get("line_used"))
-        if prediction.get("projection_source") == BOARD_PROJECTION_SOURCE
-        else None
-    )
-    quote = consensus_for_cell(
+    # A board projection must match its displayed line, book, prices and timestamp.
+    quote = _quote_for_prediction(
         observations,
-        game_id=game.game_id,
-        segment=_SEGMENTS[config.segment],
-        market=_MARKETS[config.market],
-        home_team_id=game.home_team_id,
-        away_team_id=game.away_team_id,
-        as_of_utc=now,
-        kickoff_utc=game.scheduled_start_utc,
+        prediction=prediction,
+        game=game,
+        config=config,
+        now=now,
         max_quote_age_hours=max_quote_age_hours,
-        line=board_line,
+        research_line=None,
     )
     if isinstance(quote, MarketQuoteUnavailable):
         reason = f"market baseline unavailable: {quote.reason}"
@@ -1338,7 +1408,9 @@ def _build_regression_pick_row(
     row["model_p_push"] = round(outcome.p_push, 6)
     row["model_probability_method"] = outcome.method
     row["line_source"] = (
-        "board_displayed_line" if board_line is not None else "market_modal_two_sided_line"
+        "board_displayed_quote"
+        if quote.method == BOARD_QUOTE_METHOD
+        else "market_modal_two_sided_line"
     )
     return row
 
@@ -1426,7 +1498,11 @@ def _score_row(
     reason = "edge below tracking threshold"
     if model_quality.endswith("_stub") or model_quality == "":
         decision = "DATA_QUALITY_BLOCK"
-        reason = "model quality is not promotable"
+        reason = (
+            "statistics projection requires its own validation after the QB identity correction"
+            if prediction.get("projection_validation_status") == "REQUIRES_REVALIDATION"
+            else "model quality is not promotable"
+        )
     elif is_regression and not clv_validated and edge >= MIN_TRACKING_EDGE:
         decision = "DATA_QUALITY_BLOCK"
         reason = "regression model lacks market-relative validation; research lean disabled"
@@ -1475,7 +1551,13 @@ def _score_row(
         ),
         "edge": round(edge, 6),
         "selected_price": selected_price,
-        "selected_price_source": "median_consensus_book_price_at_line_used",
+        "selected_price_source": (
+            "displayed_book_offer"
+            if quote.method == BOARD_QUOTE_METHOD
+            else "median_consensus_book_price_at_line_used"
+        ),
+        "selected_price_is_executable": quote.method == BOARD_QUOTE_METHOD,
+        "selected_bookmaker": quote.books[0] if quote.method == BOARD_QUOTE_METHOD else None,
         # Consensus price on the primary side (home / over), whichever side is picked.
         "primary_price": quote.primary_price_american,
         "home_moneyline": _json_safe(feature.get("home_moneyline")),
