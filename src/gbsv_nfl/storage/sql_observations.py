@@ -19,6 +19,29 @@ logger = logging.getLogger(__name__)
 LOGIN_TIMEOUT_SECONDS = 30
 CONNECT_ATTEMPTS = 3
 CONNECT_BACKOFF_SECONDS = 5
+SCHEMA_INIT_ATTEMPTS = 4
+SCHEMA_INIT_BACKOFF_SECONDS = 5
+# Azure SQL serverless resume / transient availability. Never retry quota exhaustion
+# ("monthly free amount allowance") or auth failures (18456): they will not clear.
+TRANSIENT_SQL_MARKERS = (
+    "40613",
+    "40197",
+    "40501",
+    "49918",
+    "49919",
+    "49920",
+    "is not currently available",
+    "Communication link failure",
+    "Login timeout expired",
+)
+PERMANENT_SQL_MARKERS = ("free amount allowance", "18456")
+
+
+def is_transient_resume_error(error: BaseException) -> bool:
+    text = str(error)
+    if any(m in text for m in PERMANENT_SQL_MARKERS):
+        return False
+    return any(m in text for m in TRANSIENT_SQL_MARKERS)
 
 
 class SqlObservationStore:
@@ -242,7 +265,31 @@ class SqlObservationStore:
             self._connection = None
 
     def initialize_schema(self) -> None:
-        """Create tables and indexes if they don't exist (idempotent)."""
+        """Create tables/indexes (idempotent), retrying across a serverless resume."""
+        import time
+
+        for attempt in range(1, SCHEMA_INIT_ATTEMPTS + 1):
+            try:
+                self._initialize_schema_once()
+                return
+            except Exception as error:
+                if attempt == SCHEMA_INIT_ATTEMPTS or not is_transient_resume_error(error):
+                    raise
+                delay = SCHEMA_INIT_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                logger.warning(
+                    "SQL schema init attempt %d/%d hit a transient/resume error; "
+                    "reconnecting in %ds",
+                    attempt,
+                    SCHEMA_INIT_ATTEMPTS,
+                    delay,
+                )
+                try:
+                    self.close()
+                except Exception:  # broken link; drop it and reconnect
+                    self._connection = None
+                time.sleep(delay)
+
+    def _initialize_schema_once(self) -> None:
         conn = self._get_connection()
         cursor = conn.cursor()
         
