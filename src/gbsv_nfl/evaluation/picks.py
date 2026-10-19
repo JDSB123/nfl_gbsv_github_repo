@@ -115,6 +115,8 @@ class PickCardResult:
     artifact_path: Path | None = None
 
 
+BOARD_PROJECTION_SOURCE = "board_stats_ensemble"  # stats_card_source.STATS_SOURCE
+
 def build_today_pick_card(
     data_dir: Path,
     *,
@@ -1272,6 +1274,13 @@ def _build_regression_pick_row(
             "model_quality": model_quality or None,
         }
 
+    # Board-projected rows carry the board summary's displayed quote; price the card at
+    # that exact line so board and card show one line per run (WAS@SF 52.0 vs 51.5).
+    board_line = (
+        _as_float(prediction.get("line_used"))
+        if prediction.get("projection_source") == BOARD_PROJECTION_SOURCE
+        else None
+    )
     quote = consensus_for_cell(
         observations,
         game_id=game.game_id,
@@ -1282,7 +1291,7 @@ def _build_regression_pick_row(
         as_of_utc=now,
         kickoff_utc=game.scheduled_start_utc,
         max_quote_age_hours=max_quote_age_hours,
-        line=None,
+        line=board_line,
     )
     if isinstance(quote, MarketQuoteUnavailable):
         reason = f"market baseline unavailable: {quote.reason}"
@@ -1328,7 +1337,9 @@ def _build_regression_pick_row(
     row["model_sigma"] = round(sigma, 4)
     row["model_p_push"] = round(outcome.p_push, 6)
     row["model_probability_method"] = outcome.method
-    row["line_source"] = "market_modal_two_sided_line"
+    row["line_source"] = (
+        "board_displayed_line" if board_line is not None else "market_modal_two_sided_line"
+    )
     return row
 
 

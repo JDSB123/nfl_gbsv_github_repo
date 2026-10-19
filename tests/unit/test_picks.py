@@ -1358,3 +1358,54 @@ def test_card_projects_from_board_stats_score_not_market_family(
     # Existing promotion gate still applies.
     assert spread["decision"] == "DATA_QUALITY_BLOCK"
     assert result.payload["model_version"] == "stats_ensemble_v5_joint"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_board_projected_row_is_priced_at_board_displayed_line(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    # Board summary shows -2.5 (its displayed book); the modal line is -1.5. The card must
+    # use the board's quote so board and card match (WAS@SF 52.0 vs 51.5 regression).
+    _write_artifacts(
+        tmp_path,
+        [
+            _regression_prediction(
+                "home_cover_1h",
+                mu=4.0,
+                sigma=6.0,
+                line_used=-2.5,
+                projection_source="board_stats_ensemble",
+            ),
+            _regression_prediction("over_1h", mu=21.0, sigma=7.0),
+        ],
+    )
+    ObservationStore(tmp_path).persist(
+        [
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.SPREAD, p_home=0.5, line=-1.5),
+            *_two_sided(
+                segment=Segment.FIRST_HALF,
+                market=Market.SPREAD,
+                p_home=0.5,
+                line=-1.5,
+                bookmaker="fanduel",
+            ),
+            *_two_sided(
+                segment=Segment.FIRST_HALF,
+                market=Market.SPREAD,
+                p_home=0.5,
+                line=-2.5,
+                bookmaker="mgm",
+            ),
+            *_two_sided(segment=Segment.FIRST_HALF, market=Market.TOTAL, p_home=0.5, line=24.5),
+        ]
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    spread = _cell(result.payload, "1H", "spread")
+    assert spread["line_used"] == -2.5
+    assert spread["line_source"] == "board_displayed_line"
+    total = _cell(result.payload, "1H", "total")  # not board-projected -> modal line
+    assert total["line_used"] == 24.5
+    assert total["line_source"] == "market_modal_two_sided_line"
