@@ -291,56 +291,18 @@ def health(req: func.HttpRequest) -> func.HttpResponse:
 
 @app.route(route="api/pipeline/status", methods=["GET"])
 def pipeline_status(req: func.HttpRequest) -> func.HttpResponse:
-    """Return last successful pipeline run status per mode (daily/kickoff)."""
+    """Return last pipeline run per mode (daily/kickoff) from local and blob manifests."""
     del req
+    from gbsv_nfl.pipeline.run_status import collect_pipeline_status
+    from gbsv_nfl.storage.blob_sync import open_container
+
     settings = Settings()
-
-    pipeline_base = settings.gbsv_nfl_data_dir / "pipeline"
-
-    if not pipeline_base.exists():
-        return _json_response(
-            {
-                "status": "no_pipeline_runs",
-                "last_daily_run": None,
-                "last_kickoff_run": None,
-                "last_any_run": None,
-            }
-        )
-
-    # Find most recent pipeline_run.json files
-    pipeline_runs: list[dict[str, Any]] = []
-
-    for date_dir in sorted(pipeline_base.iterdir(), reverse=True):
-        if not date_dir.is_dir():
-            continue
-
-        run_file = date_dir / "pipeline_run.json"
-        if run_file.exists():
-            try:
-                with open(run_file, encoding="utf-8") as f:
-                    run_data = json.load(f)
-                    run_data["date_dir"] = date_dir.name
-                    pipeline_runs.append(run_data)
-            except Exception as error:
-                logger.warning("Failed to read pipeline run %s: %s", run_file, error)
-
-    # Separate by window type
-    daily_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("daily")]
-    kickoff_runs = [r for r in pipeline_runs if r.get("window_type", "").startswith("kickoff")]
-
-    last_daily = daily_runs[0] if daily_runs else None
-    last_kickoff = kickoff_runs[0] if kickoff_runs else None
-    last_any = pipeline_runs[0] if pipeline_runs else None
-
-    return _json_response(
-        {
-            "status": "ok",
-            "last_daily_run": last_daily,
-            "last_kickoff_run": last_kickoff,
-            "last_any_run": last_any,
-            "total_run_dates": len(pipeline_runs),
-        }
-    )
+    try:
+        container = open_container()
+    except Exception as error:  # status must still answer from local runs
+        logger.warning("pipeline status: blob unavailable: %s", error)
+        container = None
+    return _json_response(collect_pipeline_status(settings.gbsv_nfl_data_dir, container))
 
 
 @app.route(route="api/scope", methods=["GET"])
