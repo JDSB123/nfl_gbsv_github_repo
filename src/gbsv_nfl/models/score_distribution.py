@@ -316,13 +316,14 @@ def walk_forward_joint_score_predict(
                     "model_kind": "classification",
                     "p_raw": float(p_model),
                     "p_calibrated": float(p_blend),
+                    "probability_method": (
+                        "market_blended" if market_prob is not None else "model_from_score"
+                    ),
                     "side": "home" if p_blend > 0.5 else "away",
                     "actual": int(ml_actual) if pd.notna(ml_actual) else None,
                     "train_positive_rate": train_home_win_rate,
                     "train_row_count": len(train_df),
-                    "market_home_prob_novig": (
-                        market_prob
-                    ),
+                    "market_home_prob_novig": (market_prob),
                     "market_anchor_column": moneyline_anchor,
                     "market_anchor_source": (
                         str(row.get(moneyline_market_anchor_source_column(targets["moneyline"])))

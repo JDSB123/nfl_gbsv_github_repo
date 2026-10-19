@@ -605,7 +605,7 @@ def predict(
             {
                 "model_id": MODEL_ID if joint_info is None else JOINT_PUBLIC_ID,
                 "game_id": g.game_id,
-                "market_inputs_used": False,
+                "market_inputs_used": market_inputs_used((joint_info or {}).get("features") or {}),
                 "components": {
                     "elo": {
                         "model_id": "elo_v2",
@@ -663,6 +663,25 @@ def predict(
 
 def _platt(edge: float, c: dict[str, float]) -> float:
     return 1 / (1 + math.exp(-(c["a"] * edge / c["sd"] + c["b"])))
+
+
+MARKET_INPUT_MARKERS = (
+    "market",
+    "spread_line",
+    "total_line",
+    "moneyline",
+    "vegas",
+    "implied",
+    "novig",
+    "no_vig",
+    "close_line",
+    "open_line",
+)
+
+
+def market_inputs_used(features: dict[str, Any]) -> bool:
+    """True when any model input is a sportsbook-derived feature (computed, not asserted)."""
+    return any(any(m in str(k).lower() for m in MARKET_INPUT_MARKERS) for k in features)
 
 
 def attach_market_comparison(

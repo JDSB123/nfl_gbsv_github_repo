@@ -66,7 +66,7 @@ def test_board_summary_comparison_and_card_share_one_quote() -> None:
 
 def test_card_segment_lines_follow_board_segments() -> None:
     preview = {
-        "model_id": "m",
+        "model_id": "stats_ensemble_v5_joint",
         "predicted_home_score": 28.0,
         "predicted_away_score": 21.0,
         "market_total": 52.0,

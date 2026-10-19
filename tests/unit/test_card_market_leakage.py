@@ -1,0 +1,74 @@
+"""The card never serves market-anchor identity, market-blended ML, or unsourced 1Q rows."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from gbsv_nfl.evaluation.stats_card_source import (
+    STATS_QUALITY,
+    has_stats_source,
+    overlay_stats_predictions,
+    stats_projection,
+)
+from gbsv_nfl.models.stats_ensemble import market_inputs_used
+
+PREVIEW: dict[str, Any] = {
+    "model_id": "stats_ensemble_v5_joint",
+    "predicted_home_score": 28.0,
+    "predicted_away_score": 21.0,
+    "home_win_prob": 0.99,  # deliberately inconsistent: must not leak into the card ML
+    "market_inputs_used": False,
+    "segments": {
+        "1H": {
+            "model_id": "stats_segment_mc_v1",
+            "predicted_home_score": 14.0,
+            "predicted_away_score": 10.5,
+        },
+        "1Q": {"model_id": None, "predicted_home_score": None, "predicted_away_score": None},
+    },
+}
+BOARD = {"games": [{"game": {"game_id": "g1"}, "preview": PREVIEW}]}
+
+
+def test_market_anchor_rows_are_relabelled_as_stats() -> None:
+    artifact: dict[str, Any] = {
+        "g1": {
+            "home_cover": {
+                "model_kind": "regression",
+                "line_used": -7.5,
+                "model_quality": "candidate_v2_ridgecv_market_anchor",
+            },
+            "home_win": {"model_kind": "classification", "model_quality": "walk_forward_x"},
+        }
+    }
+    card = overlay_stats_predictions(artifact, BOARD, ["g1"])["g1"]
+    assert card["home_cover"]["model_quality"] == STATS_QUALITY
+    assert card["home_cover"]["artifact_model_quality"] == "candidate_v2_ridgecv_market_anchor"
+    assert card["home_cover"]["market_inputs_used"] is False
+    assert card["home_win"]["model_quality"] == "walk_forward_x"
+
+
+def test_1q_spread_unavailable_without_stats_source() -> None:
+    assert not has_stats_source(PREVIEW, "1Q")
+    assert has_stats_source(PREVIEW, "1H")
+    artifact: dict[str, Any] = {
+        "g1": {"home_cover_1q": {"model_kind": "regression", "line_used": -3.0}}
+    }
+    assert "home_cover_1q" not in overlay_stats_predictions(artifact, BOARD, ["g1"])["g1"]
+
+
+def test_ml_is_derived_from_predicted_score() -> None:
+    ml = stats_projection(PREVIEW, "FG", "moneyline")
+    assert ml is not None
+    assert ml["p_calibrated"] < 0.9  # not the 0.99 board field
+    sp = stats_projection(PREVIEW, "FG", "spread")
+    assert sp is not None
+    expected = 0.5 * (1 + math.erf(sp["mu"] / (sp["sigma"] * math.sqrt(2))))
+    assert math.isclose(ml["p_calibrated"], expected, abs_tol=1e-5)
+
+
+def test_market_inputs_used_is_computed_from_inputs() -> None:
+    assert market_inputs_used({"epa_d": 0.1, "elo": 3.0}) is False
+    assert market_inputs_used({"epa_d": 0.1, "market_spread": -3.0}) is True
+    assert market_inputs_used({"total_line_close": 44.5}) is True
