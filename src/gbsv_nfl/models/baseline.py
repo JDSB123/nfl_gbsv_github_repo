@@ -53,6 +53,7 @@ from gbsv_nfl.providers.nflverse_stats import NflverseTeamWeekStats
 from gbsv_nfl.storage.obs_cache import GameObservationCache
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.storage.train_checkpoint import TrainBudget, TrainCheckpoint, TrainDeferred
 from gbsv_nfl.storage.weather import WeatherStore
 
 # Bound per-week reads; season-long lines can be captured months before kickoff.
@@ -360,7 +361,17 @@ def build_dataset(
     as_of_utc: datetime | None = None,
     fetchers: DatasetFetchers | None = None,
     use_historical_store: bool = False,
+    checkpoint: TrainCheckpoint | None = None,
+    budget: TrainBudget | None = None,
 ) -> pd.DataFrame:
+    """Build the walk-forward training frame.
+
+    ``checkpoint`` keeps finished ``max_season`` rows in blob storage and reuses
+    them on the next attempt; ``budget`` raises ``TrainDeferred`` (after flushing the
+    checkpoint) once the invocation's time is spent, always between two games. With
+    a checkpoint each pending game is read with its own query, so progress is saved
+    game by game instead of after a whole week's quotes.
+    """
     if as_of_utc is not None and as_of_utc.utcoffset() is None:
         raise ValueError("dataset as_of_utc must be timezone-aware")
     dataset_as_of = (as_of_utc or datetime.now(UTC)).astimezone(UTC)
@@ -392,8 +403,19 @@ def build_dataset(
 
     obs_cache = GameObservationCache.from_environment()
 
+    def _check_budget(stage: str) -> None:
+        if budget is not None and checkpoint is not None and budget.expired():
+            checkpoint.flush()
+            raise TrainDeferred(
+                stage,
+                checkpoint.attempt,
+                f"rows_checkpointed={checkpoint.row_count} elapsed_s={budget.elapsed_s():.0f}",
+            )
+
     def _iter_week_records(
         records: Sequence[Any],
+        *,
+        per_game_reads: bool = False,
     ) -> Iterator[tuple[int, Any, Sequence[OddsObservation]]]:
         """Yield ``(position, record, observations)`` holding one game's quotes at a time.
 
@@ -443,7 +465,20 @@ def build_dataset(
         kickoffs = [by_game[gid][0][1].game.scheduled_start_utc for gid in pending]
         start = min(kickoffs) - timedelta(days=OBSERVATION_LOOKBACK_DAYS)
         end = min(max(kickoffs), dataset_as_of)
-        if end >= start:
+        if end >= start and per_game_reads:
+            # Same window and per-game row order as the week query, one game at a
+            # time, so a deferred attempt keeps every game finished so far.
+            for gid in sorted(pending):
+                _check_budget("dataset")
+                game_rows = list(
+                    observation_store.iter_between_utc(
+                        start, end, game_ids={gid}, order_by_game=True
+                    )
+                )
+                if game_rows:
+                    yield from _emit(gid, game_rows)
+                del game_rows
+        elif end >= start:
             current_gid: str | None = None
             current: list[OddsObservation] = []
             for obs in observation_store.iter_between_utc(
@@ -524,11 +559,24 @@ def build_dataset(
             records_by_week: dict[Any, list[Any]] = defaultdict(list)
             for record in ingestion.records:
                 records_by_week[record.game.week].append(record)
+            use_checkpoint = checkpoint is not None and season == max_season
             for week_records in records_by_week.values():
                 week_rows: list[tuple[int, dict[str, Any]]] = []
-                for position, record, observations_for_game in _iter_week_records(
-                    week_records
+                todo_records = list(week_records)
+                todo_positions = list(range(len(week_records)))
+                if use_checkpoint and checkpoint is not None:
+                    todo_records, todo_positions = [], []
+                    for original_position, record in enumerate(week_records):
+                        saved_row = checkpoint.get_row(record.game.game_id)
+                        if saved_row is not None:
+                            week_rows.append((original_position, saved_row))
+                        else:
+                            todo_records.append(record)
+                            todo_positions.append(original_position)
+                for todo_position, record, observations_for_game in _iter_week_records(
+                    todo_records, per_game_reads=use_checkpoint
                 ):
+                    position = todo_positions[todo_position]
                     game_observations = tuple(observations_for_game)
                     # For features, we just use empty observations for now unless they exist
                     # In this phase, we rely on the builder working perfectly with empty lists
@@ -780,9 +828,22 @@ def build_dataset(
                             )
                         )
                     week_rows.append((position, row_dict))
+                    if use_checkpoint and checkpoint is not None:
+                        checkpoint.put_row(record.game.game_id, row_dict)
                     del game_observations, observations_for_game
                 # Keep schedule order so the frame (and its training hash) is unchanged.
                 rows.extend(row for _, row in sorted(week_rows, key=lambda item: item[0]))
+            if use_checkpoint and checkpoint is not None:
+                checkpoint.flush()
+                logger.info(
+                    "Dataset season %d built: rows=%d checkpointed=%d elapsed_s=%.0f",
+                    season,
+                    sum(len(v) for v in records_by_week.values()),
+                    checkpoint.row_count,
+                    budget.elapsed_s() if budget is not None else -1.0,
+                )
+        except TrainDeferred:
+            raise
         except Exception as e:
             _record_gap(season, "nflverse_schedule", e)
 

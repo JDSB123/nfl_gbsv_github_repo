@@ -27,6 +27,7 @@ from gbsv_nfl.pipeline.kickoff_windows import (
     get_daily_pipeline_window,
     is_daily_pipeline_window,
 )
+from gbsv_nfl.pipeline.model_artifacts import model_code_fingerprint
 from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
@@ -38,6 +39,7 @@ from gbsv_nfl.storage.blob_sync import (
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.storage.train_checkpoint import MAX_TRAIN_ATTEMPTS, TrainDeferred
 
 logger = logging.getLogger(__name__)
 
@@ -353,6 +355,25 @@ def run_model_pipeline_with_idempotency(
             "result": result_summary,
         }
 
+    except TrainDeferred as deferred:
+        # Budget spent before Flex's drain kill: progress is in the blob checkpoint and
+        # no idempotency record is written, so the next attempt resumes this window.
+        logger.warning(
+            "PIPELINE_TRAIN_DEFERRED: run_id=%s, window=%s, stage=%s, attempt=%d, %s",
+            run_id,
+            window_key,
+            deferred.stage,
+            deferred.attempt,
+            deferred.detail,
+        )
+        return {
+            "status": "deferred",
+            "run_id": run_id,
+            "window_key": window_key,
+            "attempt": deferred.attempt,
+            "result": {"deferred_stage": deferred.stage, "detail": deferred.detail},
+        }
+
     except Exception as error:
         logger.exception(
             "Model pipeline failed: run_id=%s, window=%s, error=%s", run_id, window_key, error
@@ -453,6 +474,50 @@ def _refresh_prediction_board_lean(
 MANUAL_REQUEST_DAILY_GUARD_MINUTES = 120
 
 
+def _schedule_train_resume(
+    container: Any, season: int, now: datetime, result: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Queue one resume request after a deferred window train (bounded attempts)."""
+    from gbsv_nfl.pipeline.run_requests import enqueue_request, has_queued_request
+
+    if container is None or result.get("status") != "deferred":
+        return None
+    attempt = int(result.get("attempt") or 1)
+    if attempt >= MAX_TRAIN_ATTEMPTS:
+        logger.error(
+            "PIPELINE_TRAIN_ABANDONED: attempt=%d reached max %d; not requeued",
+            attempt,
+            MAX_TRAIN_ATTEMPTS,
+        )
+        return None
+    try:
+        if has_queued_request(container, mode="train", season=season):
+            return None
+        return enqueue_request(
+            container, mode="train", season=season, force=False, now=now, resume=True
+        )
+    except Exception as error:
+        logger.warning("Could not queue train resume: %s", error)
+        return None
+
+
+def _superseded_by_newer_artifact(container: Any, season: int, requested_utc: str) -> bool:
+    """True when the model cache already holds a current-code train newer than the request."""
+    from gbsv_nfl.pipeline.model_artifacts import latest_blob_manifest
+
+    manifest = latest_blob_manifest(container, season)
+    if manifest is None:
+        return False
+    try:
+        trained = datetime.fromisoformat(str(manifest["trained_at_utc"]))
+        requested = datetime.fromisoformat(requested_utc)
+    except (KeyError, ValueError):
+        return False
+    return trained >= requested and manifest.get("model_code_fingerprint") == (
+        model_code_fingerprint()
+    )
+
+
 def _run_queued_manual_request(
     settings: Settings, now: datetime, container: Any
 ) -> dict[str, Any] | None:
@@ -476,6 +541,12 @@ def _run_queued_manual_request(
     request_id = str(request["request_id"])
     mode = str(request["mode"])
     season = int(request["season"])
+    if request.get("resume") and _superseded_by_newer_artifact(
+        container, season, str(request.get("requested_utc", ""))
+    ):
+        write_status(container, request_id, "completed", run_status="superseded")
+        logger.info("PIPELINE_REQUEST_SUPERSEDED: id=%s (newer train published)", request_id)
+        return None
     prefix = "daily:manual" if mode == "train" else f"manual-{mode}"
     window_key = f"{prefix}:{season}:{now.strftime('%Y-%m-%d-%H')}"
     logger.info(
@@ -498,6 +569,32 @@ def _run_queued_manual_request(
             upload_status = _upload_pipeline_artifacts_after_execution(
                 settings, result, "manual", window_key
             )
+        if result.get("status") == "deferred":
+            attempt = int(result.get("attempt") or 1)
+            # Back in the queue: the next quiet tick resumes from the checkpoint.
+            state = "queued" if attempt < MAX_TRAIN_ATTEMPTS else "failed"
+            write_status(
+                container,
+                request_id,
+                state,
+                window_key=window_key,
+                run_status="deferred",
+                run_id=result.get("run_id"),
+                attempt=attempt,
+                result=result.get("result"),
+            )
+            logger.info(
+                "PIPELINE_WINDOW_DEFERRED: type=manual_request, id=%s, attempt=%d, requeued=%s",
+                request_id,
+                attempt,
+                state == "queued",
+            )
+            return {
+                "window_type": "manual_request",
+                "window_key": window_key,
+                "request_id": request_id,
+                "result": result,
+            }
         write_status(
             container,
             request_id,
@@ -678,6 +775,7 @@ def check_and_run_model_pipeline_windows(
                     settings, result, "daily", daily_window.window_key
                 )
                 executed_windows[-1]["upload_status"] = upload_status
+            _schedule_train_resume(container, season, now, result)
         except Exception as error:
             logger.exception(
                 "PIPELINE_WINDOW_FAILED: type=daily, window=%s, error=%s",
@@ -757,6 +855,9 @@ def check_and_run_model_pipeline_windows(
                         settings, result, "kickoff", window.window_key
                     )
                     executed_windows[-1]["upload_status"] = upload_status
+                _schedule_train_resume(container, season, now, result)
+                if result.get("status") == "deferred":
+                    break  # budget spent: leave the rest of the tick to the next one
             except Exception as error:
                 logger.exception(
                     "PIPELINE_WINDOW_FAILED: type=kickoff, window=%s, error=%s",

@@ -41,8 +41,10 @@ from gbsv_nfl.models.quality import (
     strict_regression_promotion,
 )
 from gbsv_nfl.pipeline.model_artifacts import (
+    _open_blob_container,
     compute_training_data_hash,
     load_latest_prediction_artifact,
+    model_code_fingerprint,
     save_prediction_artifact,
 )
 from gbsv_nfl.providers.nflverse import NflverseSchedules
@@ -50,11 +52,32 @@ from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weath
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.storage.train_checkpoint import TrainBudget, TrainCheckpoint, TrainDeferred
 from gbsv_nfl.storage.weather import WeatherStore
 
 logger = logging.getLogger(__name__)
 
+
+def _open_train_checkpoint(
+    season: int, train_min_season: int, use_historical_store: bool, now_utc: datetime
+) -> TrainCheckpoint | None:
+    """Blob checkpoint for this season's train, or None when blob storage is absent."""
+    container = _open_blob_container()
+    if container is None:
+        return None
+    key = (
+        f"{model_code_fingerprint()}|{MODEL_INPUT_POLICY_VERSION}|"
+        f"min={train_min_season}|season={season}|hist={use_historical_store}"
+    )
+    try:
+        return TrainCheckpoint(container, season, key, now_utc)
+    except Exception:
+        logger.warning("train checkpoint unavailable; training without resume", exc_info=True)
+        return None
+
 ODDS_FRESHNESS_HOURS = 4
+# Post-game ledger enrichment can take many minutes; run it only with this much budget left.
+POST_GAME_MIN_REMAINING_SECONDS = 600.0
 
 
 def check_odds_freshness(
@@ -107,6 +130,9 @@ def run_model_pipeline(
     effective_train_min_season = (
         DEFAULT_TRAIN_MIN_SEASON if train_min_season is None else train_min_season
     )
+    # Flex drains a long timer execution and kills it ~60 min later; train work is
+    # bounded per invocation and resumed from the blob checkpoint (TrainDeferred).
+    budget = TrainBudget.from_environment() if train_models else None
     
     # Read weather limit from settings (None = unlimited)
     weather_limit = settings.weather_venue_limit
@@ -263,16 +289,32 @@ def run_model_pipeline(
     source_gaps: list[dict[str, str]] = []
     training_data_hash = ""
     
+    checkpoint: TrainCheckpoint | None = None
     if train_models:
         # TRAINING MODE: Build dataset, train all models, save artifact
         logger.info("Training mode: building dataset and training %d targets", len(target_columns))
         stage_started = time.monotonic()
-        
+        checkpoint = (
+            _open_train_checkpoint(
+                season, effective_train_min_season, use_historical_store, now_utc
+            )
+            if budget is not None and budget.enabled
+            else None
+        )
+        if checkpoint is not None and checkpoint.attempt > 1 and checkpoint.resumed:
+            logger.info(
+                "Resuming train from checkpoint: attempt=%d rows=%d",
+                checkpoint.attempt,
+                checkpoint.row_count,
+            )
+
         df = build_dataset(
             settings.gbsv_nfl_data_dir,
             season,
             min_season=effective_train_min_season,
             use_historical_store=use_historical_store,
+            checkpoint=checkpoint,
+            budget=budget,
         )
         
         if df.empty:
@@ -291,13 +333,42 @@ def run_model_pipeline(
         for target_column in target_columns:
             fold_skips: list[FoldSkip] = []
             target_started = time.monotonic()
-            target_preds = predict_target_with_variant(df, target_column, fold_skips=fold_skips)
-            logger.info(
-                "Trained target %s: rows=%d elapsed_s=%.1f",
-                target_column,
-                len(target_preds),
-                time.monotonic() - target_started,
+            saved = (
+                checkpoint.get_target(target_column, training_data_hash)
+                if checkpoint is not None
+                else None
             )
+            if saved is not None:
+                target_preds, saved_skips = saved
+                fold_skips = [FoldSkip(**skip) for skip in saved_skips]
+                logger.info(
+                    "Target %s restored from train checkpoint: rows=%d",
+                    target_column,
+                    len(target_preds),
+                )
+            else:
+                if checkpoint is not None and budget is not None and budget.expired():
+                    raise TrainDeferred(
+                        f"target:{target_column}",
+                        checkpoint.attempt,
+                        f"elapsed_s={budget.elapsed_s():.0f}",
+                    )
+                target_preds = predict_target_with_variant(
+                    df, target_column, fold_skips=fold_skips
+                )
+                if checkpoint is not None:
+                    checkpoint.put_target(
+                        target_column,
+                        training_data_hash,
+                        target_preds,
+                        [asdict(skip) for skip in fold_skips],
+                    )
+                logger.info(
+                    "Trained target %s: rows=%d elapsed_s=%.1f",
+                    target_column,
+                    len(target_preds),
+                    time.monotonic() - target_started,
+                )
             
             if target_column in REGRESSION_TARGETS:
                 model_quality, quality_blockers = strict_regression_promotion(target_preds)
@@ -330,7 +401,12 @@ def run_model_pipeline(
             
             preds.extend(target_preds)
         
-        logger.info("Training complete: %d predictions", len(preds))
+        logger.info(
+            "Training complete: %d predictions (attempt=%d, budget_elapsed_s=%.0f)",
+            len(preds),
+            checkpoint.attempt if checkpoint is not None else 1,
+            budget.elapsed_s() if budget is not None else -1.0,
+        )
         
     else:
         # PREDICT-ONLY MODE: Load artifact from last training run
@@ -435,6 +511,8 @@ def run_model_pipeline(
             features_path=features_path if feature_frame is not None else None,
         )
         logger.info("Prediction artifact saved (local + blob model cache)")
+        if checkpoint is not None:
+            checkpoint.mark_completed(now_utc.strftime("%Y%m%dT%H%M%SZ"))
 
     fg_quality = quality_by_target.get("home_win", {})
     model_quality_summary = str(fg_quality.get("model_quality", "unknown"))
@@ -488,7 +566,19 @@ def run_model_pipeline(
     
     # Post-game enrichment (daily runs only)
     post_game_enrichment: dict[str, Any] = {}
-    if train_models:
+    if (
+        train_models
+        and budget is not None
+        and budget.remaining_s() < POST_GAME_MIN_REMAINING_SECONDS
+    ):
+        # The model cache is already published; leave the drain window for the board
+        # and artifact upload. Enrichment looks back 7 days, so the next run catches up.
+        logger.warning(
+            "POST_GAME_ENRICHMENT_SKIPPED: train budget nearly spent (elapsed_s=%.0f)",
+            budget.elapsed_s(),
+        )
+        post_game_enrichment = {"skipped": "train budget nearly spent"}
+    elif train_models:
         from gbsv_nfl.pipeline.post_game import enrich_completed_games
         try:
             post_game_enrichment = enrich_completed_games(

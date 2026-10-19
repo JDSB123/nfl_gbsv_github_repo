@@ -10,7 +10,8 @@ Layout (container gbsv-nfl-data):
     pipeline-requests/v1/status/<request_id>.json    queued/running/completed/failed/expired
 
 A request with any status other than ``queued`` is never re-run, so a run killed
-mid-flight cannot loop.
+mid-flight cannot loop. A train that spends its budget (``TrainDeferred``) puts its
+request back to ``queued`` itself, up to ``MAX_TRAIN_ATTEMPTS`` times.
 """
 
 from __future__ import annotations
@@ -57,18 +58,27 @@ def write_status(container: Any, request_id: str, state: str, **extra: Any) -> d
 
 
 def enqueue_request(
-    container: Any, *, mode: str, season: int, force: bool, now: datetime
+    container: Any,
+    *,
+    mode: str,
+    season: int,
+    force: bool,
+    now: datetime,
+    resume: bool = False,
 ) -> dict[str, Any]:
     if mode not in VALID_MODES:
         raise ValueError(f"mode must be one of {sorted(VALID_MODES)}")
     request_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
-    request = {
+    request: dict[str, Any] = {
         "request_id": request_id,
         "mode": mode,
         "season": season,
         "force": force,
         "requested_utc": now.astimezone(UTC).isoformat(),
     }
+    if resume:
+        # Queued by the timer after a deferred train; skipped if a newer train lands.
+        request["resume"] = True
     container.upload_blob(f"{PENDING}{request_id}.json", json.dumps(request).encode())
     write_status(container, request_id, "queued")
     logger.info("PIPELINE_REQUEST_QUEUED: id=%s mode=%s season=%d", request_id, mode, season)
@@ -79,6 +89,19 @@ def get_request_status(container: Any, request_id: str) -> dict[str, Any] | None
     if not request_id or "/" in request_id:
         return None
     return _read(container, f"{STATUS}{request_id}.json")
+
+
+def has_queued_request(container: Any, *, mode: str, season: int) -> bool:
+    """True when a request for ``mode``/``season`` is still waiting in the queue."""
+    for name in _list(container, PENDING):
+        request_id = name.removeprefix(PENDING).removesuffix(".json")
+        status = get_request_status(container, request_id)
+        if status is not None and status.get("state") != "queued":
+            continue
+        request = _read(container, name)
+        if request and request.get("mode") == mode and int(request.get("season", 0)) == season:
+            return True
+    return False
 
 
 def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:

@@ -311,6 +311,22 @@ def _hydrate_from_blob(
         return None
 
 
+def latest_blob_manifest(container: Any, season: int) -> dict[str, Any] | None:
+    """The blob model cache manifest (metadata only), or None when unreadable."""
+    blob = container if container is not None else _open_blob_container()
+    if blob is None:
+        return None
+    try:
+        raw = blob.download_blob(f"{_blob_dir(season)}/manifest-latest.json")
+        if raw is None:
+            return None
+        data: dict[str, Any] = json.loads(raw)
+        return data
+    except Exception:
+        logger.warning("model cache: manifest read failed", exc_info=True)
+        return None
+
+
 def load_latest_prediction_artifact(
     data_dir: Path,
     season: int,
