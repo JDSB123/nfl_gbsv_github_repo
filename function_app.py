@@ -1219,6 +1219,70 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
         sql_store.close()
 
 
+@app.route(route="api/admin/odds-export", methods=["POST"])
+def admin_odds_export(req: func.HttpRequest) -> func.HttpResponse:
+    """Function-key-protected, READ-ONLY dump of SQL odds observations to blob.
+
+    Query parameters: season (default 2026). Exports spread/total quotes for every
+    book and timestamp to ``exports/odds_observations/<season>_spread_total_<UTC>.csv.gz``
+    in the data container. SELECT-only; never writes SQL.
+    """
+    import tempfile
+
+    from gbsv_nfl.storage.odds_export import export_blob_name, export_season
+    from gbsv_nfl.storage.sql_observations import SqlObservationStore
+
+    settings = Settings()
+    if not settings.sql_server_name or not settings.sql_database_name:
+        return _json_response({"error": "sql_not_configured"}, 400)
+    try:
+        season = int(req.params.get("season", "2026"))
+    except ValueError:
+        return _json_response({"error": "invalid_season"}, 400)
+    if not 2020 <= season <= 2100:
+        return _json_response({"error": "invalid_season"}, 400)
+    client_id = (
+        os.environ.get("AZURE_CLIENT_ID", "").strip()
+        or os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+    )
+    sql_store = SqlObservationStore(
+        server=settings.sql_server_name,
+        database=settings.sql_database_name,
+        client_id=client_id or None,
+    )
+    blob_name = export_blob_name(season, datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    try:
+        with tempfile.TemporaryFile() as fh:
+            rows = export_season(sql_store._get_connection(), fh, season=season)
+            size = fh.tell()
+            fh.seek(0)
+            _upload_export_blob(settings, blob_name, fh)
+        return _json_response({"blob": blob_name, "rows": rows, "bytes": size})
+    except Exception as error:
+        logger.error("admin_odds_export failed: %s", error, exc_info=True)
+        return _json_response({"error": type(error).__name__}, 500)
+    finally:
+        sql_store.close()
+
+
+def _upload_export_blob(settings: Settings, blob_name: str, data: Any) -> None:
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+
+    account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+    client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+    credential = (
+        DefaultAzureCredential(managed_identity_client_id=client_id)
+        if client_id
+        else DefaultAzureCredential()
+    )
+    service = BlobServiceClient(
+        account_url=f"https://{account}.blob.core.windows.net", credential=credential
+    )
+    container = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
+    service.get_blob_client(container, blob_name).upload_blob(data, overwrite=True)
+
+
 _PICKS_SNAPSHOT_BLOB = "predictions/picks_snapshot.json"
 _PICKS_SNAPSHOT_MAX_AGE_SECONDS = 45 * 60
 _PICKS_SNAPSHOT_LOCAL_TTL_SECONDS = 60.0
