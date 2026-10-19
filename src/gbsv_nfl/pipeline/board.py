@@ -227,6 +227,7 @@ def run_prediction_board(
             "prediction": stats_predictions.get(game.game_id),
         }
         # Flat preview row: always present, even when staking is gated.
+        _align_market_comparison(entry["prediction"], entry["cells"])
         entry["preview"] = build_game_preview(entry["game"], entry["cells"], entry["prediction"])
         try:  # additive 1H/1Q/FG-extra blocks; must never break the board
             segments = build_preview_segments(
@@ -583,6 +584,46 @@ def _stats_ensemble_predictions(
     except Exception as error:  # board must still render market comparison
         logging.getLogger(__name__).warning("stats ensemble failed: %s", error)
         return {}
+
+
+def _align_market_comparison(pred: dict[str, Any] | None, cells: list[dict[str, Any]]) -> None:
+    """Re-price market_comparison at the board's displayed FG quotes (one quote per run)."""
+    if not pred or not isinstance(pred.get("market_comparison"), dict):
+        return
+    fg = {c.get("market"): c for c in cells if c.get("segment") == "FG"}
+    cmp = pred["market_comparison"]
+    ens = pred.get("ensemble") or {}
+    spread = (fg.get("spread") or {}).get("line")
+    total = (fg.get("total") or {}).get("line")
+    if spread is not None and spread != cmp.get("home_spread"):
+        cmp["schedule_home_spread"] = cmp.get("home_spread")
+        cmp["home_spread"] = spread
+        if ens.get("home_margin") is not None:
+            cmp["spread_edge_pts"] = round(ens["home_margin"] + spread, 2)
+            cmp["spread_lean"] = "HOME" if cmp["spread_edge_pts"] > 0 else "AWAY"
+        _recal(cmp, "home_cover_prob", cmp.get("spread_edge_pts"), "CAL_COVER")
+        for k in ("home_cover_prob", "push_prob"):
+            cmp.pop(k, None)  # simulated at the old line; stale
+    if total is not None and total != cmp.get("total"):
+        cmp["schedule_total"] = cmp.get("total")
+        cmp["total"] = total
+        if ens.get("total") is not None:
+            cmp["total_edge_pts"] = round(ens["total"] - total, 2)
+            cmp["total_lean"] = "OVER" if cmp["total_edge_pts"] > 0 else "UNDER"
+        _recal(cmp, "over_prob", cmp.get("total_edge_pts"), "CAL_OVER")
+        for k in ("over_prob", "under_prob"):
+            cmp.pop(k, None)
+    cmp["quote_source"] = "board_fg_cells"
+
+
+def _recal(cmp: dict[str, Any], key: str, edge: float | None, coef: str) -> None:
+    cal = cmp.get("calibrated")
+    if not isinstance(cal, dict) or edge is None:
+        return
+    from gbsv_nfl.models import stats_joint_coefs
+    from gbsv_nfl.models.stats_ensemble import _platt
+
+    cal[key] = round(_platt(edge, getattr(stats_joint_coefs, coef)), 4)
 
 
 def grade_prediction_board(

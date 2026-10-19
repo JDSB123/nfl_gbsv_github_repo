@@ -68,6 +68,20 @@ def segment_row(preview: dict[str, Any], segment: str) -> dict[str, Any]:
     return seg if isinstance(seg, dict) else {}
 
 
+_LINE_KEYS = {
+    "spread": "market_home_spread",
+    "total": "market_total",
+    "home_team_total": "home_team_total_line",
+    "away_team_total": "away_team_total_line",
+}
+
+
+def board_line(preview: dict[str, Any], segment: str, market: str) -> float | None:
+    """The exact quote the board summary shows for this cell (None for moneyline/unquoted)."""
+    key = _LINE_KEYS.get(market)
+    return None if key is None else _f(segment_row(preview, segment).get(key))
+
+
 def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict[str, Any] | None:
     """mu/sigma (regression) or p (moneyline) for one cell from the board's predicted score."""
     row = segment_row(preview, segment)
@@ -120,7 +134,9 @@ def overlay_stats_predictions(
                 **base,
                 **proj,
                 "p_raw": proj.get("p_calibrated"),
-                "line_used": None if market == "moneyline" else base.get("line_used"),
+                # Same quote as the board summary for this run; never the artifact's line.
+                "line_used": board_line(preview, segment, market),
+                "artifact_line_used": base.get("line_used"),
                 "model_feature_family": STATS_FAMILY,
                 "projection_source": STATS_SOURCE,
                 "board_model_id": preview.get("model_id"),
