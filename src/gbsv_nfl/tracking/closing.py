@@ -42,7 +42,8 @@ def attach_closing_lines(
 
     updated_count = 0
     for record in records:
-        if record.closing_bookmaker is not None:
+        # A board-publish close is provisional; the observation close replaces it.
+        if record.closing_bookmaker is not None and record.closing_source != "board_last_publish":
             continue
 
         segment = Segment(record.segment)

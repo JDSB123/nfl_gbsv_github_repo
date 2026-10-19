@@ -68,6 +68,8 @@ class BetRecord:
     clv_probability: float | None = None
     won: bool | None = None
     roi: float | None = None
+    # "board_last_publish" (latest pre-kickoff board quote) or "observations" (post-game pass)
+    closing_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -108,6 +110,7 @@ class BetRecord:
             "graded_at_utc": self.graded_at_utc.isoformat() if self.graded_at_utc else None,
             "clv_points": self.clv_points,
             "clv_probability": self.clv_probability,
+            "closing_source": self.closing_source,
             "won": self.won,
             "roi": self.roi,
         }
@@ -160,6 +163,7 @@ class BetRecord:
             clv_probability=data.get("clv_probability"),
             won=data.get("won"),
             roi=data.get("roi"),
+            closing_source=data.get("closing_source"),
         )
 
 
@@ -170,8 +174,13 @@ def generate_bet_id(
     published_at_utc: datetime,
     bookmaker: str,
 ) -> str:
-    """Generate deterministic bet ID from publish parameters."""
-    payload = f"{game_id}:{segment}:{market}:{published_at_utc.isoformat()}:{bookmaker}"
+    """One bet per game and market: the ID ignores publish time and book (dedupe).
+
+    ``published_at_utc``/``bookmaker`` are kept for call compatibility only. The old ID
+    hashed both, so every 15-minute board run inserted a new row per cell (81k rows).
+    """
+    del published_at_utc, bookmaker
+    payload = f"{game_id}:{segment}:{market}"
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
@@ -318,6 +327,8 @@ class BetRecordStore:
                     ),
                 )
                 inserted_count += cursor.rowcount
+                if cursor.rowcount == 0:  # later publish of the same game/market
+                    _refresh_board_close(connection, record)
             connection.commit()
         finally:
             connection.close()
@@ -367,6 +378,8 @@ class BetRecordStore:
                         ),
                     )
                     inserted_count += cursor.rowcount
+                if cursor.rowcount == 0:  # later publish of the same game/market
+                    _refresh_board_close(connection, record)
                 connection.commit()
             finally:
                 connection.close()
@@ -479,6 +492,7 @@ class BetRecordStore:
                 clv_probability=clv_probability,
                 won=record.won,
                 roi=record.roi,
+                closing_source="observations",
             )
             connection.execute(
                 "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
@@ -666,6 +680,7 @@ class BetRecordStore:
                 clv_probability=record.clv_probability,
                 won=won,
                 roi=roi,
+                closing_source=record.closing_source,
             )
             connection.execute(
                 "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
@@ -856,8 +871,102 @@ class BetRecordStore:
         )
 
 
+def clv(
+    record: BetRecord, closing_line: float | None, closing_prob: float | None
+) -> tuple[float | None, float | None]:
+    points = None if record.line is None or closing_line is None else closing_line - record.line
+    prob = (
+        None
+        if record.implied_probability_book is None or closing_prob is None
+        else closing_prob - record.implied_probability_book
+    )
+    return points, prob
+
+
+def _refresh_board_close(connection: sqlite3.Connection, published: BetRecord) -> None:
+    """Carry the latest pre-kickoff board quote onto the game/market row as its close.
+
+    The post-game observation pass may later replace it with a sharper close
+    (closing_source="observations"); that one is never overwritten here.
+    """
+    if published.line is None and published.american_price is None:
+        return
+    if published.published_at_utc >= published.kickoff_utc:
+        return
+    row = connection.execute(
+        "SELECT record_json FROM bet_records WHERE bet_id = ?", (published.bet_id,)
+    ).fetchone()
+    if not row:
+        return
+    current = BetRecord.from_dict(json.loads(row[0]))
+    if current.closing_source == "observations" or current.result is not None:
+        return
+    if published.published_at_utc <= current.published_at_utc:
+        return  # replay of the original publish, not a later quote
+    if (
+        current.closing_timestamp_utc is not None
+        and current.closing_timestamp_utc > published.published_at_utc
+    ):
+        return
+    points, prob = clv(current, published.line, published.implied_probability_book)
+    data = current.to_dict()
+    data.update(
+        closing_bookmaker=published.bookmaker,
+        closing_line=published.line,
+        closing_american_price=published.american_price,
+        closing_implied_probability=published.implied_probability_book,
+        closing_timestamp_utc=published.published_at_utc.isoformat(),
+        closing_source="board_last_publish",
+        clv_points=points,
+        clv_probability=prob,
+    )
+    connection.execute(
+        "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
+        (json.dumps(data), published.bet_id),
+    )
+
+
+def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
+    """Collapse legacy per-run rows to one per (game, segment, market): earliest publish."""
+    best: dict[tuple[str, str, str], BetRecord] = {}
+    for r in records:
+        key = (r.game_id, r.segment, r.market)
+        cur = best.get(key)
+        if cur is None:
+            best[key] = r
+            continue
+        # keep the earliest publish, but inherit any closing/result a later row carries
+        first, other = (r, cur) if r.published_at_utc < cur.published_at_utc else (cur, r)
+        if first.closing_line is None and other.closing_line is not None:
+            data = first.to_dict()
+            points, prob = clv(first, other.closing_line, other.closing_implied_probability)
+            data.update(
+                {
+                    k: other.to_dict()[k]
+                    for k in (
+                        "closing_bookmaker",
+                        "closing_line",
+                        "closing_american_price",
+                        "closing_implied_probability",
+                        "closing_timestamp_utc",
+                        "closing_source",
+                    )
+                },
+                clv_points=points,
+                clv_probability=prob,
+            )
+            first = BetRecord.from_dict(data)
+        if first.result is None and other.result is not None:
+            data = first.to_dict()
+            data.update({k: other.to_dict()[k] for k in ("result", "won", "roi", "graded_at_utc")})
+            first = BetRecord.from_dict(data)
+        best[key] = first
+    return tuple(best.values())
+
+
 def compute_clv_summary(records: tuple[BetRecord, ...]) -> ClvSummary:
-    """Compute aggregate CLV and ROI statistics from bet records."""
+    """Compute aggregate CLV and ROI statistics from bet records (one per game/market)."""
+    records = dedupe_game_market(records)
     total_bets = len(records)
     if total_bets == 0:
         return ClvSummary(

@@ -66,7 +66,7 @@ def publish_board_to_ledger(
 
             segment = cell.get("segment")
             market = cell.get("market")
-            
+
             if not isinstance(segment, str) or not isinstance(market, str):
                 continue
 
