@@ -49,6 +49,9 @@ steps:
         --cov-report=term \
         --cov-report=xml:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml" \
         --cov-report=json:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
+      uv run python scripts/ado/verify_test_results.py \
+        "${{ parameters.artifactStagingDirectory }}/test-results/junit.xml" \
+        --output "${{ parameters.artifactStagingDirectory }}/test-results/execution-gate.json"
       test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml"
       test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
     displayName: Run tests and collect application coverage

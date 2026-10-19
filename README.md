@@ -27,10 +27,11 @@ Exactly:
   prices spread/total/moneyline/team totals per segment by seeded Monte Carlo.
 - **Fire ratings:** every preview market carries a `fire_rating` derived from model edge
   (`board_preview.fire_rating`, `board_preview_segments.segment_fire_rating`).
-- **Player-prop layers (live):** `gbsv_nfl.props.rec_yds_over`,
-  `gbsv_nfl.props.solo_tackles_under` and `gbsv_nfl.props.tackles_assists_under`, each a
-  separate layer from the score model, using the bundled data files in `src/gbsv_nfl/props/`
-  (including the ESPN solo-tackles seed `espn_solo_tackles_2021_2025.csv.gz`).
+- **Player statistics:** play-by-play efficiency, QB performance, depth charts, snap
+  shares and injuries feed game/segment predictions. The default board does not produce
+  individual player-prop forecasts. Existing `gbsv_nfl.props` research modules and their
+  historical data remain available for explicit manual research; prop-market capture is
+  disabled by default.
 - **Serving:** `function_app.py` (Azure Functions). The board is published to blob
   `predictions/latest.json` and served by the anonymous `GET /api/nfl` route; timers and
   `POST /api/pipeline/trigger` refresh it. The trigger queues full runs

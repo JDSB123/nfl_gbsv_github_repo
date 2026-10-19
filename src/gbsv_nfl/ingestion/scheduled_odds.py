@@ -199,6 +199,12 @@ def run_scheduled_ingestion(
     )
 
     if use_enhanced:
+        capture_player_props = settings.odds_capture_enable_player_props and (
+            force_reason is not None
+            or _in_props_t24_window(schedule.records, now)
+            or _in_props_t6_window(schedule.records, now)
+            or _in_close_window(schedule.records, now)
+        )
         captured = capture_next_odds_snapshots_enhanced(
             adapter,
             schedule.records,
@@ -209,18 +215,12 @@ def run_scheduled_ingestion(
             enable_alternates=settings.odds_capture_enable_alternates,
             enable_sharp_batch=settings.odds_capture_enable_sharp_batch,
             enable_exchange_batch=settings.odds_capture_enable_exchange_batch,
-            enable_player_props=(
-                settings.odds_capture_enable_player_props
-                and (
-                    force_reason is not None
-                    or _in_props_t24_window(schedule.records, now)
-                    or _in_props_t6_window(schedule.records, now)
-                    or _in_close_window(schedule.records, now)
-                )
-            ),
-            props_sink=_rec_yds_props_sink(),
+            enable_player_props=capture_player_props,
+            props_sink=_rec_yds_props_sink() if capture_player_props else None,
             tackle_extra_bookmakers=(
-                TACKLE_EXTRA_BOOKMAKERS if settings.odds_capture_tackle_extra_books else ()
+                TACKLE_EXTRA_BOOKMAKERS
+                if capture_player_props and settings.odds_capture_tackle_extra_books
+                else ()
             ),
         )
     else:

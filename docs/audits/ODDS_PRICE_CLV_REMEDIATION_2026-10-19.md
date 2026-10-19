@@ -72,7 +72,9 @@ applicable; unverified legacy fields do not enter the corrected aggregates.
 
 ## Player props and historical migration
 
-Receiving yards, solo tackles, and tackles plus assists now publish an actual
+These retained research modules are no longer part of the default game board;
+see `GAME_PLAYER_STAT_SCOPE_2026-10-19.md`. When invoked explicitly, receiving
+yards, solo tackles, and tackles plus assists publish an actual
 two-sided bookmaker offer. Descriptive medians aggregate implied probabilities,
 avoiding the discontinuity between negative and positive American odds. Both
 entry sides are retained. CLV matches the frozen book, player, side, and line to
@@ -82,10 +84,10 @@ events, and provider timestamps outside the closing window are unavailable.
 
 Fresh captures persist both Over and Under, normalized American prices, capture
 time, per-book provider timestamps, provider event ID and a source-payload hash.
-Normal scheduled capture now enables Odds API props inside the three-hour closing
-window as well as the existing entry windows and forced checkpoints. The global
-props feature flag still applies; ordinary cadence outside those windows does
-not request props.
+If research prop capture is explicitly enabled, scheduled capture requests Odds
+API props inside the three-hour closing window as well as the existing entry
+windows and forced checkpoints. All prop-capture settings now default to false;
+ordinary cadence outside those windows does not request props even with opt-in.
 
 Pricing version 3 archives the old ledger at
 `props/<layer>/audit/ledger_<season>_pricing_v<previous>.json`, retains superseded

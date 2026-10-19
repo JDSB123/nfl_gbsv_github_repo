@@ -41,15 +41,14 @@ class Settings(BaseSettings):
     odds_capture_enable_alternates: bool = True
     odds_capture_enable_sharp_batch: bool = True
     odds_capture_enable_exchange_batch: bool = True
-    # Storage only (raw payloads -> blob), never score-model inputs. Captured in the
-    # T-24h window (22-26h before any kickoff) and at forced
-    # pregame checkpoints, us region only, to bound quota (~250 credits/event).
-    odds_capture_enable_player_props: bool = True
+    # Optional research storage only; game/segment predictions do not need prop odds.
+    # Explicit opt-in captures at the T-24h/T-6h/close windows and forced checkpoints.
+    odds_capture_enable_player_props: bool = False
     # Extra named-book fetch (us2: ESPN BET/Fliff/Hard Rock/Bally/betPARX) for the tackle
     # Under prop layers only; ~2 credits per event per props capture.
-    odds_capture_tackle_extra_books: bool = True
+    odds_capture_tackle_extra_books: bool = False
     # BetsAPI bet365 prematch props snapshot (raw storage only), same checkpoints.
-    betsapi_props_capture_enabled: bool = True
+    betsapi_props_capture_enabled: bool = False
     betsapi_token: SecretStr | None = None
     betsapi_props_max_events: int = 20
 

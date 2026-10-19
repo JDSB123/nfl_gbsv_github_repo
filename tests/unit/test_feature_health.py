@@ -1,5 +1,6 @@
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -342,7 +343,9 @@ def _record(game: CanonicalGame) -> NflverseScheduleRecord:
     )
 
 
-def _board(tmp_path: Path) -> dict[str, Any]:
+def _board(
+    tmp_path: Path, *, history: tuple[NflverseScheduleRecord, ...] = ()
+) -> dict[str, Any]:
     # Exercise the real board and health guard with explicitly empty optional inputs.
     # Provider parsing and model fitting have separate tests; this fixture must not
     # download multi-season history or depend on the machine's storage configuration.
@@ -352,21 +355,30 @@ def _board(tmp_path: Path) -> dict[str, Any]:
         patch(
             "gbsv_nfl.pipeline.board.NflversePbpEfficiency.fetch_all",
             return_value=((), (), ()),
-        ),
+        ) as mock_pbp,
         patch("gbsv_nfl.pipeline.board.NflverseQbContext") as mock_qb,
-        patch("gbsv_nfl.pipeline.board.NflverseInjuries.fetch", return_value=()),
-        patch("gbsv_nfl.pipeline.board.NflverseSnapCounts.fetch", return_value=()),
+        patch("gbsv_nfl.pipeline.board.NflverseInjuries.fetch", return_value=()) as mock_injuries,
+        patch("gbsv_nfl.pipeline.board.NflverseSnapCounts.fetch", return_value=()) as mock_snaps,
         patch("gbsv_nfl.storage.blob_sync.open_container", return_value=None),
         patch("gbsv_nfl.pipeline.board.load_snapshot", return_value=[]),
-        patch("gbsv_nfl.props.rec_yds_over.publish_and_grade", return_value={}),
-        patch("gbsv_nfl.props.solo_tackles_under.publish_and_grade", return_value={}),
-        patch("gbsv_nfl.props.tackles_assists_under.publish_and_grade", return_value={}),
+        patch(
+            "gbsv_nfl.props.rec_yds_over.publish_and_grade",
+            side_effect=AssertionError("game board called a receiving prop forecaster"),
+        ) as mock_rec_props,
+        patch(
+            "gbsv_nfl.props.solo_tackles_under.publish_and_grade",
+            side_effect=AssertionError("game board called a solo-tackle prop forecaster"),
+        ) as mock_solo_props,
+        patch(
+            "gbsv_nfl.props.tackles_assists_under.publish_and_grade",
+            side_effect=AssertionError("game board called a tackle-assist prop forecaster"),
+        ) as mock_ta_props,
         patch(
             "httpx.Client.send", side_effect=AssertionError("health fixture made an HTTP call")
         ) as mock_http,
     ):
         mock_schedules.return_value.fetch.side_effect = lambda season: SimpleNamespace(
-            records=(_record(_game()),) if season == 2026 else ()
+            records=(_record(_game()),) if season == 2026 else history if season == 2025 else ()
         )
         context = mock_qb.return_value
         context.qbr.return_value = ()
@@ -381,6 +393,12 @@ def _board(tmp_path: Path) -> dict[str, Any]:
         # Board's optional-provider guards swallow failures, so assert after the run
         # as well as failing at the transport boundary if a new fetch path is added.
         mock_http.assert_not_called()
+        for prop_publisher in (mock_rec_props, mock_solo_props, mock_ta_props):
+            prop_publisher.assert_not_called()
+        for stats_provider in (mock_pbp, mock_injuries, mock_snaps):
+            stats_provider.assert_called()
+        for method in ("qbr", "ngs", "depth", "depth_qbs", "espn_qb_out"):
+            getattr(context, method).assert_called()
     data: dict[str, Any] = json.loads(
         (tmp_path / "predictions" / "latest.json").read_text(encoding="utf-8")
     )
@@ -400,6 +418,39 @@ def test_board_writes_feature_health_into_latest_json(tmp_path: Path) -> None:
     assert health["counts"]["weather_excluded_outside_forecast_window"] == 1
     assert health["rates"]["weather_missing_outdoor_rate"] is None
     assert public_board_view(board)["feature_health"] == health
+
+
+def test_default_board_uses_player_stats_and_preserves_manual_prop_history(
+    tmp_path: Path,
+) -> None:
+    history = tmp_path / "props" / "solo_tackles_under" / "ledger_2025.json"
+    history.parent.mkdir(parents=True)
+    history_bytes = b'{"test_only": "retained manual research history"}\n'
+    history.write_bytes(history_bytes)
+
+    prior_game = _game().model_copy(
+        update={
+            "game_id": "test-only-prior-game",
+            "season": 2025,
+            "scheduled_start_utc": datetime(2025, 9, 10, 20, 20, tzinfo=UTC),
+            "status": GameStatus.FINAL,
+        }
+    )
+    prior_record = replace(_record(prior_game), home_score=24, away_score=21)
+    board = _board(tmp_path, history=(prior_record,))
+
+    assert "player_props" not in board
+    assert board["game_count"] == 1
+    game = board["games"][0]
+    assert len(game["cells"]) == 15
+    assert len({(cell["segment"], cell["market"]) for cell in game["cells"]}) == 15
+    assert game["prediction"] is not None
+    assert game["prediction"]["market_inputs_used"] is False
+    assert board["primary_output"] == FAMILY
+    assert board["capture"] is None
+    assert board["staking_policy"] == "PASS"
+    assert history.read_bytes() == history_bytes
+    assert list((tmp_path / "props").rglob("*.json")) == [history]
 
 
 def test_board_still_publishes_when_guard_crashes(tmp_path: Path) -> None:

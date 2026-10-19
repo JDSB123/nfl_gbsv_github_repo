@@ -190,8 +190,6 @@ def board_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     """Artifact tests exercise the board writer with explicit absent optional inputs."""
     monkeypatch.setattr("gbsv_nfl.pipeline.board._stats_ensemble_predictions", lambda *a, **k: {})
     monkeypatch.setattr("gbsv_nfl.pipeline.board._forecast_picks", lambda *a, **k: {})
-    for module in ("rec_yds_over", "solo_tackles_under", "tackles_assists_under"):
-        monkeypatch.setattr(f"gbsv_nfl.props.{module}.publish_and_grade", lambda *a, **k: {})
 
 
 def test_board_job_writes_hashed_artifact(tmp_path: Path, board_sources: None) -> None:
