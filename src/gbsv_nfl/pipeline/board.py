@@ -300,6 +300,7 @@ def run_prediction_board(
         {record.game.game_id: _roof(record) for record in selected},
         board_family=STATS_MODEL_ID,
         run_id=run_id,
+        generated_at_utc=now,
     )
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest

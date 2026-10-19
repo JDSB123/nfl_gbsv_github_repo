@@ -9,7 +9,11 @@ never changes a prediction, and never blocks the board.
 Checks (rates are over games on the board):
 
 * ``weather``: outdoor games (roof not dome/closed, matching the model's ``indoor`` rule)
-  whose ``weather_input.source`` is null. A null source means the model saw wind=0/cold=0.
+  whose kickoff falls inside the Visual Crossing forecast window (strictly after the
+  board's generation time and within ``forecast_weather.MAX_LEAD``, currently 7 days)
+  and whose ``weather_input.source`` is null. A null source means the model saw
+  wind=0/cold=0. Outdoor games outside that window are excluded from the rate and
+  reported separately in ``counts.weather_excluded_outside_forecast_window``.
 * ``injuries``: games whose joint feature ``inj_d`` is exactly 0. A slate where nearly
   every game has inj_d == 0 means the injury/snap availability feed did not load. Games
   whose week has no injury report yet (``availability_input.injury_report`` is False,
@@ -33,7 +37,10 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from typing import Any
+
+from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +79,28 @@ def _is_outdoor(roof: str | None) -> bool:
     return (roof or "").strip().lower() not in INDOOR_ROOFS
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    """Parse a timezone-aware UTC timestamp; naive or invalid values are rejected."""
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return None
+        return value.astimezone(UTC)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(UTC)
+    return None
+
+
+def _in_forecast_window(kickoff: datetime, generated_at: datetime) -> bool:
+    """Same lead window as ``pick_forecast``: generated_at < kickoff <= generated_at + MAX_LEAD."""
+    return generated_at < kickoff <= generated_at + MAX_LEAD
+
+
 def _card_family() -> str | None:
     try:
         from gbsv_nfl.evaluation.stats_card_source import STATS_FAMILY
@@ -87,16 +116,21 @@ def compute_feature_health(
     board_family: str,
     card_family: str | None = None,
     thresholds: Mapping[str, float] | None = None,
+    generated_at_utc: datetime | str | None = None,
 ) -> dict[str, Any]:
     """Coverage summary for the board's stats-model inputs. Pure; never raises on bad rows.
 
     ``games`` are board payload entries (``{"game": {...}, "prediction": {...}}``);
     ``roofs`` maps game_id -> nflverse roof value.
+    ``generated_at_utc`` is the board's generation time; outdoor weather coverage is
+    measured only for games whose ``game.kickoff_utc`` falls inside the 7-day forecast
+    window relative to that time.
     """
     limits = {**THRESHOLDS, **(thresholds or {})}
     card = _card_family() if card_family is None else card_family
+    generated_at = _parse_utc(generated_at_utc)
     n = 0
-    outdoor = weather_missing = 0
+    outdoor = outdoor_in_window = weather_missing = weather_excluded = 0
     inj_seen = inj_zero = inj_no_report = 0
     qb_unresolved = elo_null = epa_null = joint_missing = 0
     weather_sources: dict[str, int] = {}
@@ -128,13 +162,23 @@ def compute_feature_health(
 
         if _is_outdoor(roofs.get(gid)):
             outdoor += 1
-            source = _dict(pred.get("weather_input")).get("source")
-            weather_sources[str(source) if source else "none"] = (
-                weather_sources.get(str(source) if source else "none", 0) + 1
+            kickoff = _parse_utc(game.get("kickoff_utc"))
+            in_window = (
+                generated_at is not None
+                and kickoff is not None
+                and _in_forecast_window(kickoff, generated_at)
             )
-            if not source:
-                weather_missing += 1
-                offenders["weather_missing_outdoor"].append(gid)
+            if not in_window:
+                weather_excluded += 1
+            else:
+                outdoor_in_window += 1
+                source = _dict(pred.get("weather_input")).get("source")
+                weather_sources[str(source) if source else "none"] = (
+                    weather_sources.get(str(source) if source else "none", 0) + 1
+                )
+                if not source:
+                    weather_missing += 1
+                    offenders["weather_missing_outdoor"].append(gid)
 
         inj = _num(feats.get("inj_d"))
         if _dict(pred.get("availability_input")).get("injury_report") is False:
@@ -165,7 +209,7 @@ def compute_feature_health(
             offenders["epa_null"].append(gid)
 
     rates = {
-        "weather_missing_outdoor_rate": _rate(weather_missing, outdoor),
+        "weather_missing_outdoor_rate": _rate(weather_missing, outdoor_in_window),
         "inj_d_zero_rate": _rate(inj_zero, inj_seen),
         "qb_unresolved_rate": _rate(qb_unresolved, n),
         "elo_null_rate": _rate(elo_null, n),
@@ -196,9 +240,11 @@ def compute_feature_health(
         "blocking": False,
         "game_count": n,
         "outdoor_game_count": outdoor,
+        "outdoor_in_forecast_window_count": outdoor_in_window,
         "rates": rates,
         "counts": {
             "weather_missing_outdoor": weather_missing,
+            "weather_excluded_outside_forecast_window": weather_excluded,
             "inj_d_zero": inj_zero,
             "inj_d_nonzero": inj_seen - inj_zero,
             "inj_d_no_report": inj_no_report,
@@ -253,10 +299,16 @@ def safe_feature_health(
     *,
     board_family: str,
     run_id: str = "",
+    generated_at_utc: datetime | str | None = None,
 ) -> dict[str, Any]:
     """Compute and log feature health; on any internal failure return an ERROR block."""
     try:
-        health = compute_feature_health(games, roofs, board_family=board_family)
+        health = compute_feature_health(
+            games,
+            roofs,
+            board_family=board_family,
+            generated_at_utc=generated_at_utc,
+        )
     except Exception as error:  # the guard must never break the board
         logger.error("%s: run_id=%s check=guard_error error=%s", ALERT_LOG_TAG, run_id, error)
         return {

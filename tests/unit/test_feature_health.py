@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,10 +14,14 @@ from gbsv_nfl.evaluation.stats_card_source import STATS_FAMILY
 from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID
 from gbsv_nfl.pipeline import feature_health as fh
 from gbsv_nfl.pipeline.board import public_board_view, run_prediction_board
+from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord
 from gbsv_nfl.settings import Settings
 
 FAMILY = JOINT_PUBLIC_ID
+BOARD_GENERATED_AT = datetime(2026, 10, 12, 12, 0, tzinfo=UTC)
+IN_WINDOW_KICKOFF = BOARD_GENERATED_AT + timedelta(days=3)
+OUTSIDE_WINDOW_KICKOFF = BOARD_GENERATED_AT + MAX_LEAD + timedelta(days=1)
 
 
 def _entry(
@@ -29,9 +33,14 @@ def _entry(
     elo: float | None = -1.2,
     epa: float | None = -0.04,
     model_id: str = FAMILY,
+    kickoff_utc: datetime | str | None = IN_WINDOW_KICKOFF,
 ) -> dict[str, Any]:
+    if isinstance(kickoff_utc, datetime):
+        kickoff_value: str | None = kickoff_utc.isoformat()
+    else:
+        kickoff_value = kickoff_utc
     return {
-        "game": {"game_id": gid},
+        "game": {"game_id": gid, "kickoff_utc": kickoff_value},
         "prediction": {
             "model_id": model_id,
             "game_id": gid,
@@ -49,8 +58,15 @@ def _entry(
     }
 
 
-def _health(games: list[dict[str, Any]], roofs: dict[str, str | None]) -> dict[str, Any]:
-    return fh.compute_feature_health(games, roofs, board_family=FAMILY)
+def _health(
+    games: list[dict[str, Any]],
+    roofs: dict[str, str | None],
+    *,
+    generated_at_utc: datetime | str | None = BOARD_GENERATED_AT,
+) -> dict[str, Any]:
+    return fh.compute_feature_health(
+        games, roofs, board_family=FAMILY, generated_at_utc=generated_at_utc
+    )
 
 
 def test_card_family_matches_board_family() -> None:
@@ -65,6 +81,8 @@ def test_healthy_slate_is_ok() -> None:
     assert health["alerts"] == []
     # dome game without weather is not an outdoor miss
     assert health["outdoor_game_count"] == 1
+    assert health["outdoor_in_forecast_window_count"] == 1
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 0
     assert health["rates"]["weather_missing_outdoor_rate"] == 0.0
     assert health["inj_d_nonzero_rate"] == 1.0
     assert health["model_family"]["match"] is True
@@ -86,6 +104,78 @@ def test_weather_exactly_half_missing_does_not_alert() -> None:
     health = _health(games, {"g1": "outdoors", "g2": "outdoors"})
     assert health["rates"]["weather_missing_outdoor_rate"] == 0.5
     assert health["status"] == "OK"
+
+
+def test_weather_missing_ignores_outdoor_games_outside_forecast_window() -> None:
+    # Three outdoor games missing weather: two outside the 7-day window, one inside.
+    # Without the window filter this would alert (2/3 > 0.5); with it, only the
+    # in-window miss counts (1/1) and excluded games are reported separately.
+    games = [
+        _entry("far1", weather=None, kickoff_utc=OUTSIDE_WINDOW_KICKOFF),
+        _entry("far2", weather=None, kickoff_utc=OUTSIDE_WINDOW_KICKOFF + timedelta(days=2)),
+        _entry("near", weather=None, kickoff_utc=IN_WINDOW_KICKOFF),
+        _entry("dome", weather=None, kickoff_utc=IN_WINDOW_KICKOFF),
+    ]
+    health = _health(
+        games, {"far1": "outdoors", "far2": "open", "near": "outdoors", "dome": "dome"}
+    )
+    assert health["outdoor_game_count"] == 3
+    assert health["outdoor_in_forecast_window_count"] == 1
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 2
+    assert health["counts"]["weather_missing_outdoor"] == 1
+    assert health["rates"]["weather_missing_outdoor_rate"] == 1.0
+    assert health["offending_game_ids"]["weather_missing_outdoor"] == ["near"]
+    assert health["weather_sources"] == {"none": 1}
+    assert [a["check"] for a in health["alerts"]] == ["weather_missing_outdoor_rate"]
+
+
+def test_weather_outside_window_does_not_inflate_missing_rate() -> None:
+    # In-window outdoor games all have weather; outside-window outdoor games do not.
+    # Rate must stay 0 and status OK; excluded count still reported.
+    games = [
+        _entry("ok1"),
+        _entry("ok2"),
+        _entry("far", weather=None, kickoff_utc=OUTSIDE_WINDOW_KICKOFF),
+    ]
+    health = _health(games, {"ok1": "outdoors", "ok2": "outdoors", "far": "outdoors"})
+    assert health["rates"]["weather_missing_outdoor_rate"] == 0.0
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 1
+    assert health["outdoor_in_forecast_window_count"] == 2
+    assert health["status"] == "OK"
+    assert "weather_missing_outdoor" not in health["offending_game_ids"]
+
+
+def test_weather_excludes_when_kickoff_or_generated_at_missing() -> None:
+    games = [
+        _entry("no_kick", weather=None, kickoff_utc=None),
+        _entry("has_kick", weather=None),
+    ]
+    health = _health(games, {"no_kick": "outdoors", "has_kick": "outdoors"})
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 1
+    assert health["outdoor_in_forecast_window_count"] == 1
+    assert health["counts"]["weather_missing_outdoor"] == 1
+
+    no_gen = _health([_entry("g1", weather=None)], {"g1": "outdoors"}, generated_at_utc=None)
+    assert no_gen["outdoor_game_count"] == 1
+    assert no_gen["outdoor_in_forecast_window_count"] == 0
+    assert no_gen["counts"]["weather_excluded_outside_forecast_window"] == 1
+    assert no_gen["rates"]["weather_missing_outdoor_rate"] is None
+
+
+def test_weather_window_matches_pick_forecast_bounds() -> None:
+    # Exactly at MAX_LEAD is still in window; past kickoff or beyond MAX_LEAD is not.
+    at_edge = BOARD_GENERATED_AT + MAX_LEAD
+    past = BOARD_GENERATED_AT - timedelta(hours=1)
+    beyond = BOARD_GENERATED_AT + MAX_LEAD + timedelta(seconds=1)
+    games = [
+        _entry("edge", weather=None, kickoff_utc=at_edge),
+        _entry("past", weather=None, kickoff_utc=past),
+        _entry("beyond", weather=None, kickoff_utc=beyond),
+    ]
+    health = _health(games, dict.fromkeys(("edge", "past", "beyond"), "outdoors"))
+    assert health["outdoor_in_forecast_window_count"] == 1
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 2
+    assert health["offending_game_ids"]["weather_missing_outdoor"] == ["edge"]
 
 
 def test_inj_d_zero_on_most_games_alerts() -> None:
@@ -120,7 +210,15 @@ def test_qb_elo_epa_and_joint_gaps_alert() -> None:
 
 
 def test_missing_prediction_counts_as_missing_everything() -> None:
-    health = _health([{"game": {"game_id": "g1"}, "prediction": None}], {"g1": "outdoors"})
+    health = _health(
+        [
+            {
+                "game": {"game_id": "g1", "kickoff_utc": IN_WINDOW_KICKOFF.isoformat()},
+                "prediction": None,
+            }
+        ],
+        {"g1": "outdoors"},
+    )
     assert health["rates"]["weather_missing_outdoor_rate"] == 1.0
     assert health["rates"]["inj_d_zero_rate"] == 1.0
     assert health["rates"]["elo_null_rate"] == 1.0
@@ -130,7 +228,11 @@ def test_missing_prediction_counts_as_missing_everything() -> None:
 
 def test_card_family_mismatch_alerts() -> None:
     health = fh.compute_feature_health(
-        [_entry("g1")], {"g1": "dome"}, board_family=FAMILY, card_family="market_baseline"
+        [_entry("g1")],
+        {"g1": "dome"},
+        board_family=FAMILY,
+        card_family="market_baseline",
+        generated_at_utc=BOARD_GENERATED_AT,
     )
     assert health["model_family"]["match"] is False
     assert health["alerts"][-1]["check"] == "model_family_mismatch"
@@ -140,12 +242,19 @@ def test_no_games() -> None:
     health = _health([], {})
     assert health["status"] == "NO_GAMES"
     assert health["rates"]["weather_missing_outdoor_rate"] is None
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 0
 
 
 def test_alert_logs_are_loud_and_tagged(caplog: pytest.LogCaptureFixture) -> None:
     games = [_entry("g1", weather=None, inj_d=0.0)]
     with caplog.at_level(logging.INFO, logger=fh.__name__):
-        health = fh.safe_feature_health(games, {"g1": "outdoors"}, board_family=FAMILY, run_id="r1")
+        health = fh.safe_feature_health(
+            games,
+            {"g1": "outdoors"},
+            board_family=FAMILY,
+            run_id="r1",
+            generated_at_utc=BOARD_GENERATED_AT,
+        )
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == len(health["alerts"]) == 2
     assert all(fh.ALERT_LOG_TAG in r.getMessage() for r in errors)
@@ -154,7 +263,12 @@ def test_alert_logs_are_loud_and_tagged(caplog: pytest.LogCaptureFixture) -> Non
 
 def test_ok_logs_info(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger=fh.__name__):
-        fh.safe_feature_health([_entry("g1")], {"g1": "dome"}, board_family=FAMILY)
+        fh.safe_feature_health(
+            [_entry("g1")],
+            {"g1": "dome"},
+            board_family=FAMILY,
+            generated_at_utc=BOARD_GENERATED_AT,
+        )
     assert any(fh.OK_LOG_TAG in r.getMessage() for r in caplog.records)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
@@ -251,6 +365,10 @@ def test_board_writes_feature_health_into_latest_json(tmp_path: Path) -> None:
     assert health["blocking"] is False
     assert health["game_count"] == board["game_count"] == 1
     assert health["outdoor_game_count"] == 1
+    # Board now is 2026-08-31; kickoff is 2026-09-10 (~10 days) -> outside 7-day window.
+    assert health["outdoor_in_forecast_window_count"] == 0
+    assert health["counts"]["weather_excluded_outside_forecast_window"] == 1
+    assert health["rates"]["weather_missing_outdoor_rate"] is None
     assert public_board_view(board)["feature_health"] == health
 
 
