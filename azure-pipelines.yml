@@ -97,6 +97,8 @@ stages:
     jobs:
       - job: verify_production
         displayName: Verify release identity, scope, predictions, and quote freshness
+        # Allow the bounded 90-minute writer wait plus setup and endpoint verification.
+        timeoutInMinutes: 120
         pool:
           vmImage: ubuntu-latest
         steps:

@@ -25,13 +25,18 @@ if [[ -n "${DEPLOYMENT_SEASON:-}" ]]; then
   fi
   refresh_url+="&season=$DEPLOYMENT_SEASON"
 fi
-max_wait="${REFRESH_MAX_WAIT_SECONDS:-600}"
+# Scheduled model work can hold the renewable writer lease for about 70 minutes.
+# Wait for its normal release; never bypass the lease to satisfy deployment.
+# Keep the verify_production job budget above this bounded 90-minute wait.
+max_wait="${REFRESH_MAX_WAIT_SECONDS:-5400}"
 if [[ ! "$max_wait" =~ ^[1-9][0-9]*$ ]]; then
   echo "REFRESH_MAX_WAIT_SECONDS must be a positive integer." >&2
   exit 1
 fi
 
-deadline=$((SECONDS + max_wait))
+started=$SECONDS
+deadline=$((started + max_wait))
+echo "Release board wait budget: ${max_wait}s; active writer leases will not be bypassed."
 while true; do
   health_status="$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
     -H "x-functions-key: $function_key" -o "$tmp_dir/health.json" -w '%{http_code}' \
@@ -78,7 +83,7 @@ PY
       echo "Board rebuild failed with HTTP $refresh_status; no capture fallback is permitted." >&2
       exit 1
     fi
-    echo "Board rebuild lease is held; waiting without bypassing the lock." >&2
+    echo "Board rebuild lease is held; waiting without bypassing the lock ($((SECONDS - started))s elapsed of ${max_wait}s)." >&2
   else
     echo "Waiting for the expected worker release before rebuilding the board." >&2
   fi
