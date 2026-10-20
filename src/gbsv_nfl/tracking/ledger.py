@@ -27,6 +27,7 @@ from gbsv_nfl.domain.markets import Market, Segment
 
 logger = logging.getLogger(__name__)
 CLV_METHOD = "same_book_two_sided_v2"
+LEGACY_SIDE_SOURCE = "legacy_quote_match"
 GRADING_METHOD = "selected_side_v2"
 
 
@@ -81,6 +82,9 @@ class BetRecord:
     quote_observation_id: str | None = None
     quote_raw_payload_ref: str | None = None
     closing_source: str | None = None
+    # "recorded" (published with the cell) or "legacy_quote_match" (reconstructed from the
+    # book's own pre-publication quote that matches the stored line and price).
+    selection_side_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -124,6 +128,7 @@ class BetRecord:
             "won": self.won,
             "roi": self.roi,
             "selection_side": self.selection_side,
+            "selection_side_source": self.selection_side_source,
             "opening_no_vig_probability": self.opening_no_vig_probability,
             "closing_no_vig_probability": self.closing_no_vig_probability,
             "closing_source": self.closing_source,
@@ -203,6 +208,7 @@ class BetRecord:
             won=data.get("won"),
             roi=data.get("roi"),
             selection_side=data.get("selection_side"),
+            selection_side_source=data.get("selection_side_source"),
             opening_no_vig_probability=data.get("opening_no_vig_probability"),
             closing_no_vig_probability=data.get("closing_no_vig_probability"),
             closing_source=data.get("closing_source"),
@@ -446,6 +452,44 @@ class BetRecordStore:
 
         finally:
             lock.release()
+
+    def recover_selection_side(self, bet_id: str, side: str) -> bool:
+        """Persist a reconstructed side on a legacy record that never recorded one.
+
+        Only fills a missing side; a recorded side is never overwritten. Runs against the
+        batch session copy when one is open (post-game enrichment), otherwise opens one.
+        """
+        with self.batch():
+            db_path = self._db_path()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(db_path)
+            try:
+                self._initialize(connection)
+                row = connection.execute(
+                    "SELECT record_json FROM bet_records WHERE bet_id = ?", (bet_id,)
+                ).fetchone()
+                if not row:
+                    return False
+                record = BetRecord.from_dict(json.loads(row[0]))
+                expected = (
+                    {"home", "away"}
+                    if record.market in {"spread", "moneyline"}
+                    else {"over", "under"}
+                )
+                if record.selection_side is not None or side not in expected:
+                    return False
+                updated = replace(
+                    record, selection_side=side, selection_side_source=LEGACY_SIDE_SOURCE
+                )
+                connection.execute(
+                    "UPDATE bet_records SET record_json = ? WHERE bet_id = ?",
+                    (json.dumps(updated.to_dict()), bet_id),
+                )
+                connection.commit()
+                self._session_dirty = True
+                return True
+            finally:
+                connection.close()
 
     def update_closing(
         self,

@@ -1877,3 +1877,70 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         raise  # Re-raise to trigger App Insights alert
     finally:
         lock.release()
+
+
+# ============================================================================
+# TIMER: Post-game ledger enrichment (closing lines + grading)
+# ============================================================================
+
+
+@app.timer_trigger(
+    schedule="0 45 9 * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def post_game_enrichment_timer(timer: func.TimerRequest) -> None:
+    """Daily closing-line attachment and grading, independent of the training budget.
+
+    The daily model pipeline skips enrichment when training consumes its budget
+    (POST_GAME_ENRICHMENT_SKIPPED), which left completed games without closing lines.
+    The ledger's own distributed lock serialises this with any in-pipeline run.
+    """
+    del timer
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.pipeline.post_game import enrich_completed_games
+
+    settings = Settings()
+    try:
+        result = enrich_completed_games(
+            settings.gbsv_nfl_data_dir, season=get_current_nfl_season(), lookback_days=10
+        )
+        logger.info("POST_GAME_ENRICHMENT_TIMER: %s", result)
+    except Exception as error:
+        logger.warning("POST_GAME_ENRICHMENT_TIMER failed: %s", safe_error_text(error))
+
+
+# ============================================================================
+# TIMER: ~T-24h wind/weather forecast capture (durable, one per game)
+# ============================================================================
+
+
+@app.timer_trigger(
+    schedule="0 25 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def pregame_weather_timer(timer: func.TimerRequest) -> None:
+    """Store each game's Visual Crossing forecast once, about 24 h before kickoff."""
+    del timer
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.pipeline.pregame_weather import capture_pregame_weather, make_fetcher
+    from gbsv_nfl.providers.nflverse import NflverseSchedules
+    from gbsv_nfl.storage.raw import RawObjectStore
+
+    settings = Settings()
+    key = settings.virtual_crossing_api_key
+    if key is None or not key.get_secret_value():
+        logger.info("PREGAME_WEATHER skipped: VIRTUAL_CROSSING_API_KEY not configured")
+        return
+    container = open_container()
+    if container is None:
+        logger.warning("PREGAME_WEATHER skipped: blob persistence not configured")
+        return
+    try:
+        raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+        schedule = NflverseSchedules(raw_store).fetch(get_current_nfl_season())
+        summary = capture_pregame_weather(
+            schedule.records,
+            container=container,
+            fetcher=make_fetcher(key.get_secret_value(), raw_store),
+        )
+        logger.info("PREGAME_WEATHER: %s", summary)
+    except Exception as error:
+        logger.warning("PREGAME_WEATHER failed: %s", safe_error_text(error))
