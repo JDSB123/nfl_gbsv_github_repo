@@ -98,6 +98,30 @@ def check_odds_freshness(
     return True
 
 
+
+# Visual Crossing only forecasts ~15 days out (beyond that it returns climate
+# normals), and the daily quota is ~1000 records. Fetching every remaining game of
+# the season (~200 x 6 hourly records per run) exhausted the quota on 2026-10-19,
+# so 18/32 near-term games got no forecast. Only near-term games are fetched, the
+# soonest kickoff first, so the quota is spent where the forecast matters.
+WEATHER_FORECAST_HORIZON = timedelta(days=8)
+
+
+def weather_fetch_candidates(
+    records: Any, now_utc: datetime, horizon: timedelta = WEATHER_FORECAST_HORIZON
+) -> list[Any]:
+    """Scheduled future games kicking off within ``horizon``, soonest first."""
+    return sorted(
+        (
+            record
+            for record in records
+            if record.game.status == GameStatus.SCHEDULED
+            and now_utc < record.game.scheduled_start_utc <= now_utc + horizon
+        ),
+        key=lambda record: record.game.scheduled_start_utc,
+    )
+
+
 def run_model_pipeline(
     settings: Settings,
     season: int,
@@ -202,11 +226,8 @@ def run_model_pipeline(
             raw_store,
         )
         weather_count = 0
-        for record in schedule.records:
-            if record.game.status != GameStatus.SCHEDULED:
-                continue
-            if record.game.scheduled_start_utc <= now_utc:
-                continue
+        horizon_records = weather_fetch_candidates(schedule.records, now_utc)
+        for record in horizon_records:
             if weather_limit is not None and weather_count >= weather_limit:
                 ingestion_skips.append({
                     "stage": "virtual_crossing",
