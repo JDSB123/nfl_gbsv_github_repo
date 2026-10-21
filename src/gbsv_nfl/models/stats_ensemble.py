@@ -727,7 +727,15 @@ def predict(
                     "home_margin": round(spread, 2),
                     "home_spread": round(-spread, 1),
                     "total": round(total, 1),
-                    "home_win_prob": round((hw + 0.5 * tie) / sims, 4),
+                    "home_win_prob": (
+                        round((hw + 0.5 * tie) / sims, 4)
+                        if joint_info is None
+                        else round(calibrated_home_win_prob(spread), 4)
+                    ),
+                    "home_win_prob_sim": round((hw + 0.5 * tie) / sims, 4),
+                    "home_win_prob_method": (
+                        "sim_margin_sd" if joint_info is None else WIN_CAL_METHOD
+                    ),
                     "sims": sims,
                 },
                 "adjustments": {"rest_pts": round(rest, 2), "weather_total_pts": round(wx, 2)},
@@ -736,6 +744,18 @@ def predict(
             }
         )
     return out
+
+
+# Platt win-probability calibration on the joint home margin, fit on 2018-2022 games
+# only (see docs/audits/STATS_IMPROVEMENT_2026-10-21.md). The N(margin, 11.75) sim was
+# overconfident out of sample (2026 wk1-6: 52-57% predicted -> ~40-44% actual).
+# Brier 2023-25 0.2216 -> 0.2207; 2026 wk1-6 0.2277 -> 0.2263.
+WIN_CAL_A, WIN_CAL_B = 0.128357, -0.035295
+WIN_CAL_METHOD = "platt_margin_2018_2022"
+
+
+def calibrated_home_win_prob(home_margin: float) -> float:
+    return 1 / (1 + math.exp(-(WIN_CAL_A * home_margin + WIN_CAL_B)))
 
 
 def _platt(edge: float, c: dict[str, float]) -> float:

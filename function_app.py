@@ -1909,6 +1909,62 @@ def post_game_enrichment_timer(timer: func.TimerRequest) -> None:
 
 
 # ============================================================================
+# TIMER: live stats-only accuracy tracker (daily, read-only on predictions)
+# ============================================================================
+
+
+@app.timer_trigger(
+    schedule="0 50 11 * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def stats_accuracy_timer(timer: func.TimerRequest) -> None:
+    """Score the last pre-kickoff stats prediction of every final game this season."""
+    del timer
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.providers.nflverse import NflverseSchedules
+    from gbsv_nfl.storage.raw import RawObjectStore
+    from gbsv_nfl.tracking.stats_accuracy import update_tracker
+
+    container = open_container()
+    if container is None:
+        logger.warning("STATS_ACCURACY skipped: blob persistence not configured")
+        return
+    try:
+        settings = Settings()
+        season = get_current_nfl_season()
+        schedule = NflverseSchedules(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(season)
+        finals = [
+            {
+                "game_id": r.game.game_id,
+                "week": r.game.week,
+                "kickoff_utc": r.game.scheduled_start_utc,
+                "home_score": r.home_score,
+                "away_score": r.away_score,
+            }
+            for r in schedule.records
+            if r.home_score is not None and r.away_score is not None
+        ]
+        client: Any = container.container_client
+
+        def list_names(prefix: str) -> list[str]:
+            return [
+                n
+                for n in client.list_blob_names(name_starts_with=prefix)
+                if n.endswith("board.json")
+            ]
+
+        result = update_tracker(
+            season=season,
+            finals=finals,
+            list_names=list_names,
+            download=container.download_blob,
+            upload=container.upload_blob,
+        )
+        logger.info("STATS_ACCURACY: %s", result)
+    except Exception as error:
+        logger.warning("STATS_ACCURACY failed: %s", safe_error_text(error))
+
+
+# ============================================================================
 # TIMER: ~T-24h wind/weather forecast capture (durable, one per game)
 # ============================================================================
 
