@@ -417,7 +417,7 @@ def _prediction_board_response() -> func.HttpResponse:
     return _json_response({"production_fetch": "/fetch/nfl", **view})
 
 
-@app.route(route="fetch/nfl", methods=["GET", "POST"])
+@app.route(route="fetch/nfl", methods=["POST"])
 def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     """DEPRECATED: Legacy manual trigger. Use /api/pipeline/trigger instead.
 
@@ -425,6 +425,14 @@ def fetch_nfl(req: func.HttpRequest) -> func.HttpResponse:
     to predictions/latest.json, NOT the pipeline/<date>/ path the timer uses.
     Kept for backwards compatibility but should be migrated.
     """
+    if (req.method or "").upper() != "POST":
+        # A GET must never start a paid capture / board rewrite (POST-only since 2026-10-21).
+        return func.HttpResponse(
+            body=json.dumps({"error": "method not allowed; /fetch/nfl is POST-only"}),
+            status_code=405,
+            mimetype="application/json",
+            headers={"Allow": "POST"},
+        )
     logger.warning("DEPRECATED_ROUTE_CALLED: route=/fetch/nfl, use /api/pipeline/trigger instead")
     return _fetch_nfl_response(req)
 

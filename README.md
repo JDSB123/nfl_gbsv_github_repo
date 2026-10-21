@@ -145,7 +145,7 @@ key directly into a local shell variable with Azure CLI and send it in the
 - Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/health`
 - Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
 - Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
-- Paid fetch + picks payload: `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
+- Paid fetch + picks payload (POST only; GET returns 405): `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
 - Dashboard-safe read: `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&lookahead_hours=120`
 - Read-only research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
 

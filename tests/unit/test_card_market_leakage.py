@@ -17,7 +17,7 @@ PREVIEW: dict[str, Any] = {
     "model_id": "stats_ensemble_v5_joint",
     "predicted_home_score": 28.0,
     "predicted_away_score": 21.0,
-    "home_win_prob": 0.99,  # deliberately inconsistent: must not leak into the card ML
+    "home_win_prob": 0.99,  # deliberately inconsistent: only stats-only board probs are used
     "market_inputs_used": False,
     "segments": {
         "1H": {
@@ -71,11 +71,18 @@ def test_finite_scores_from_a_non_stats_model_cannot_supply_card_projection() ->
     assert overlay_stats_predictions(artifact, board, ["g1"]) == {"g1": {}}
 
 
-def test_ml_is_derived_from_predicted_score() -> None:
+def test_fg_ml_is_the_board_calibrated_prob_when_stats_only() -> None:
     ml = stats_projection(PREVIEW, "FG", "moneyline")
     assert ml is not None
-    assert ml["p_calibrated"] < 0.9  # not the 0.99 board field
-    sp = stats_projection(PREVIEW, "FG", "spread")
+    assert ml["p_calibrated"] == 0.99  # identical to the board (one FG number per game)
+
+
+def test_ml_falls_back_to_predicted_score_when_board_used_market_inputs() -> None:
+    preview = {**PREVIEW, "market_inputs_used": True}
+    ml = stats_projection(preview, "FG", "moneyline")
+    assert ml is not None
+    assert ml["p_calibrated"] < 0.9  # market-informed board prob must not leak
+    sp = stats_projection(preview, "FG", "spread")
     assert sp is not None
     expected = 0.5 * (1 + math.erf(sp["mu"] / (sp["sigma"] * math.sqrt(2))))
     assert math.isclose(ml["p_calibrated"], expected, abs_tol=1e-5)

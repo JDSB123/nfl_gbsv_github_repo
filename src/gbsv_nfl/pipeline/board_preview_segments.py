@@ -592,7 +592,34 @@ def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) 
     fml = fg.get("moneyline") or {}
     for k in ("market_away_ml", "away_win_prob", "market_away_ml_prob", "away_ml_edge_prob"):
         preview.setdefault(k, fml.get(k))
+    align_fg_win_probs(preview)
     preview["segments"] = {
         "1H": flat_segment_preview(segments.get("1h") or {}),
         "1Q": flat_segment_preview(segments.get("1q") or {}),
     }
+
+
+def align_fg_win_probs(preview: dict[str, Any]) -> None:
+    """One FG win probability: the calibrated ``home_win_prob`` (stats ensemble).
+
+    Away win prob is its complement and both moneyline edges derive from it, so the
+    board and pick card can never show different FG win numbers.
+    """
+    hwp = preview.get("home_win_prob")
+    if isinstance(hwp, bool) or not isinstance(hwp, (int, float)):
+        return
+    hwp = float(hwp)
+    preview["away_win_prob"] = _r(1 - hwp)
+    m_home = preview.get("market_home_ml_prob")
+    m_home = (
+        None if isinstance(m_home, bool) or not isinstance(m_home, (int, float)) else float(m_home)
+    )
+    m_away = preview.get("market_away_ml_prob")
+    m_away = (
+        None if isinstance(m_away, bool) or not isinstance(m_away, (int, float)) else float(m_away)
+    )
+    if m_away is None and m_home is not None:
+        m_away = 1 - m_home
+        preview["market_away_ml_prob"] = _r(m_away)
+    preview["home_ml_edge_prob"] = _r(None if m_home is None else hwp - m_home)
+    preview["away_ml_edge_prob"] = _r(None if m_away is None else (1 - hwp) - m_away)

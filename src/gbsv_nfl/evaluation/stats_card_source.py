@@ -32,6 +32,7 @@ STATS_VALIDATION_REASON = (
 # Compatibility name for the card's stats provenance; it never grants promotion.
 STATS_QUALITY = STATS_UNVALIDATED_QUALITY
 ML_FROM_SCORE = "normal_cdf_of_predicted_margin"
+ML_FROM_BOARD = "board_calibrated_home_win_prob"
 
 # target -> (segment, market)
 _TARGETS: dict[str, tuple[str, str]] = {
@@ -139,6 +140,21 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
     margin_sd = FG_SIGMA_MARGIN if segment == "FG" else sig["margin"]
     total_sd = FG_SIGMA_TOTAL if segment == "FG" else sig["total"]
     if market == "moneyline":
+        # FG uses the board's stats-only calibrated prob; never a market-informed one.
+        board_p = (
+            _f(preview.get("home_win_prob"))
+            if segment == "FG" and preview.get("market_inputs_used") is not True
+            else None
+        )
+        if board_p is not None:
+            # FG: exactly the board's calibrated win probability (one number per game).
+            return {
+                "model_kind": "classification",
+                "p_calibrated": min(max(board_p, 1e-4), 1 - 1e-4),
+                "mu": None,
+                "sigma": None,
+                "probability_method": ML_FROM_BOARD,
+            }
         # Derived from the predicted score only (never a market-blended probability).
         p = 0.5 * (1.0 + math.erf((h - a) / (margin_sd * math.sqrt(2.0))))
         p = min(max(round(p, 6), 1e-4), 1 - 1e-4)

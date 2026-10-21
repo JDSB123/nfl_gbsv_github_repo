@@ -191,7 +191,9 @@ def test_fetch_nfl_requires_odds_key(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
 
-    response = fetch_nfl(_request("fetch/nfl"))
+    response = fetch_nfl(
+        func.HttpRequest(method="POST", url="https://localhost/fetch/nfl", body=b"")
+    )
     body = json.loads(response.get_body())
 
     assert response.status_code == 503
@@ -514,8 +516,7 @@ def test_predict_is_fail_closed_when_readiness_gates_fail() -> None:
 @patch("function_app.evaluate_readiness")
 @patch("function_app.hydrate_data_dir")
 def test_predict_ready_path_returns_market_states(
-    mock_hydrate: MagicMock,
-    mock_readiness: MagicMock, tmp_path: Path
+    mock_hydrate: MagicMock, mock_readiness: MagicMock, tmp_path: Path
 ) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import runpy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -361,9 +360,9 @@ def test_card_uses_stats_projection_and_has_no_market_model_fallback() -> None:
         ]
     }
     result = overlay_stats_predictions(artifact, board, ["test"])["test"]["home_win"]
-    expected = 0.5 * (1 + math.erf(4.0 / (11.75 * math.sqrt(2.0))))
-    assert result["p_calibrated"] == pytest.approx(expected, abs=1e-6)
-    assert result["probability_method"] == "normal_cdf_of_predicted_margin"
+    # FG card prob is exactly the board's stats-only calibrated prob (no market fallback)
+    assert result["p_calibrated"] == 0.61
+    assert result["probability_method"] == "board_calibrated_home_win_prob"
     assert result["projection_source"] == "board_stats_ensemble"
     board["games"][0]["preview"]["predicted_home_score"] = None  # type: ignore[index]
     assert overlay_stats_predictions(artifact, board, ["test"]) == {"test": {}}

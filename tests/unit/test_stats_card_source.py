@@ -54,9 +54,9 @@ def test_moneyline_derives_from_predicted_score_and_has_no_line() -> None:
     ml = stats_projection(PREVIEW, "FG", "moneyline")
     assert ml is not None
     assert ml["model_kind"] == "classification" and ml["mu"] is None and ml["sigma"] is None
-    assert ml["probability_method"] == "normal_cdf_of_predicted_margin"
-    # home leads 27.3-23.6 -> > 0.5, and independent of any posted/blended probability
-    assert 0.5 < ml["p_calibrated"] < 0.75
+    # FG: identical to the board's stats-only calibrated win probability
+    assert ml["probability_method"] == "board_calibrated_home_win_prob"
+    assert ml["p_calibrated"] == PREVIEW["home_win_prob"]
     h1 = stats_projection(PREVIEW, "1H", "moneyline")
     assert h1 and 0.5 < h1["p_calibrated"] < 1.0  # home leads 1H -> > 0.5
 
