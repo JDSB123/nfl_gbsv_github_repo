@@ -4,7 +4,7 @@ parameters:
     default: "3.14"
   - name: uvVersion
     type: string
-    default: "0.11.24"
+    default: "0.13.4"
   - name: artifactStagingDirectory
     type: string
     default: "$(Build.ArtifactStagingDirectory)"
@@ -24,8 +24,8 @@ steps:
       versionSpec: ${{ parameters.pythonVersion }}
       architecture: x64
 
-  - bash: python -m pip install --disable-pip-version-check "uv==${{ parameters.uvVersion }}"
-    displayName: Install pinned uv
+  - bash: bash scripts/ado/bootstrap_python_tools.sh "${{ parameters.uvVersion }}"
+    displayName: Bootstrap verified pip and patched uv
 
   - bash: uv sync --locked --all-groups
     displayName: Restore locked dependencies
