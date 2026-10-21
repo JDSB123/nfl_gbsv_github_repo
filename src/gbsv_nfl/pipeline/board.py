@@ -551,6 +551,7 @@ def _stats_ensemble_predictions(
         except Exception:
             availability = {}
             report_weeks = None
+            snaps, injuries = [], []
         timings["availability"] = time.monotonic() - t0
         t0 = time.monotonic()
         out: dict[str, dict[str, Any]] = {}
@@ -566,6 +567,7 @@ def _stats_ensemble_predictions(
             selected,
             strict=False,
         ):
+            _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries)
             home_spread = -rec.spread_line if rec.spread_line is not None else None
             pred = attach_market_comparison(pred, home_spread, rec.total_line)
             pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
@@ -586,6 +588,48 @@ def _stats_ensemble_predictions(
     except Exception as error:  # board must still render market comparison
         logging.getLogger(__name__).warning("stats ensemble failed: %s", error)
         return {}
+
+
+def _apply_qb_injury_residual(
+    pred: dict[str, Any], targets: list[GameRow], qb_eff: list[Any], snaps: Any, injuries: Any
+) -> None:
+    """QB CPOE/EPA + snap-weighted absence margin residual (joint path only). Never raises."""
+    from gbsv_nfl.models import stats_residual
+    from gbsv_nfl.models.stats_ensemble import calibrated_home_win_prob
+
+    try:
+        joint = (pred.get("components") or {}).get("joint")
+        tgt = next((t for t in targets if t.game_id == pred.get("game_id")), None)
+        if not joint or tgt is None or stats_residual.COEFS is None:
+            return
+        names = list(joint.get("qb_names") or [tgt.home_qb, tgt.away_qb])
+        keys = sorted({(q.season, q.week) for q in qb_eff} | {(tgt.season, tgt.week or 0)})
+        wi = {k: i for i, k in enumerate(keys)}
+        now = wi[(tgt.season, tgt.week or 0)]
+        form = stats_residual.qb_form(qb_eff, wi, now)
+        tcp = stats_residual.team_cpoe(qb_eff, wi, now)
+        ids = (
+            tgt.home_qb_id if names[0] == tgt.home_qb else None,
+            tgt.away_qb_id if names[1] == tgt.away_qb else None,
+        )
+        wk = tgt.week or 0
+        feats = stats_residual.features(
+            form(names[0], ids[0]),
+            form(names[1], ids[1]),
+            tcp(tgt.home),
+            tcp(tgt.away),
+            stats_residual.group_absences(
+                snaps, injuries, team=tgt.home, season=tgt.season, week=wk
+            ),
+            stats_residual.group_absences(
+                snaps, injuries, team=tgt.away, season=tgt.season, week=wk
+            ),
+            stats_residual.COEFS["fill"],
+        )
+        adj = stats_residual.margin_adjustment(feats)
+        stats_residual.apply_to_prediction(pred, adj, feats, calibrated_home_win_prob)
+    except Exception as error:  # residual is optional; the frozen joint margin stands
+        logging.getLogger(__name__).warning("qb/injury residual skipped: %s", error)
 
 
 def _align_market_comparison(pred: dict[str, Any] | None, cells: list[dict[str, Any]]) -> None:

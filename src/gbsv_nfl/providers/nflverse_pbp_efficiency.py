@@ -46,6 +46,8 @@ class QbGameEfficiency:
     qb_epa_sum: float
     dropbacks: int
     passer_id: str | None = None  # GSIS ID; names may collide even within one team/week
+    cpoe_sum: float = 0.0  # sum of nflverse cpoe over dropbacks that carry one
+    cpoe_n: int = 0
 
 
 def _team(value: str | None) -> str:
@@ -201,9 +203,13 @@ def aggregate_pbp_all(
                 player_id_key(passer_id) or f"name:{full_name_key(passer)}",
             )
             qb_names.setdefault(key, (passer, passer_id or None))
-            q = qbs.setdefault(key, [0.0, 0])
+            q = qbs.setdefault(key, [0.0, 0, 0.0, 0])
             q[0] += float(row["qb_epa"])
             q[1] += 1
+            cpoe = _num(row.get("cpoe"))
+            if cpoe is not None:
+                q[2] += cpoe
+                q[3] += 1
     team_rows = tuple(
         TeamGameEfficiency(s, w, o, d, a[0] / a[2], a[1] / a[2], int(a[2]))
         for (s, w, o, d), a in teams.items()
@@ -211,7 +217,15 @@ def aggregate_pbp_all(
     )
     qb_rows = tuple(
         QbGameEfficiency(
-            s, w, t, qb_names[(s, w, t, key)][0], q[0], int(q[1]), qb_names[(s, w, t, key)][1]
+            s,
+            w,
+            t,
+            qb_names[(s, w, t, key)][0],
+            q[0],
+            int(q[1]),
+            qb_names[(s, w, t, key)][1],
+            q[2],
+            int(q[3]),
         )
         for (s, w, t, key), q in qbs.items()
     )
@@ -275,9 +289,9 @@ class NflversePbpEfficiency:
             del response
             return [[list(astuple(r)) for r in rows] for rows in (t, q, u)]
 
-        # v1 discarded canonical passer IDs; those aggregates cannot be safely reused.
+        # v1 discarded canonical passer IDs; v2 had no per-QB cpoe. Neither can be reused.
         data = cached_aggregate(
-            "pbp_units_v2_player_ids", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
+            "pbp_units_v3_cpoe", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
         )
         return (
             tuple(TeamGameEfficiency(*r) for r in data[0]),

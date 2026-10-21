@@ -92,3 +92,25 @@ forecasts are expected to be ~2 days old.
   on 2026 wk7+.
 - Depth charts are only cached for 2015-18 + 2026, so depth order was not used; player value is
   snap share (+ PBP production was not separately weighted).
+
+## Update: QB CPOE/EPA + snap-weighted injury residual shipped to the live path
+Production code: `gbsv_nfl.models.stats_residual` (features + coefficients), wired in
+`pipeline/board.py::_apply_qb_injury_residual` before market comparison. PBP aggregates now
+carry per-QB `cpoe_sum`/`cpoe_n` (cache key `pbp_units_v3_cpoe`). Inputs use exactly the
+windows production loads: pbp S-2..S, snap counts S-1..S, nflverse injuries S. Only the home
+margin moves (points shift +-adj/2, total unchanged); the win prob is re-derived with the same
+Platt calibration. Board/pick-card schema unchanged; one new `components.qb_injury_residual` key.
+
+Live-code walk-forward backtest (`live_residual_{agg,bt,fit,parity}.py`, alpha=1000 tuned on
+2019-22, annual refit; production coefs = fit on 2017-2025):
+
+| Window | Model | win% | margin MAE | total MAE | Brier |
+|---|---|---|---|---|---|
+| 2023-25 (855) | frozen + Platt | 63.7 | 10.213 | 10.364 | .2207 |
+| 2023-25 (855) | + live residual | 64.7 | 10.182 | 10.364 | .2202 |
+| 2026 wk1-6 (93) | frozen + Platt | 57.0 | 9.684 | 11.504 | .2263 |
+| 2026 wk1-6 (93) | + live residual | 63.4 | 9.531 | 11.504 | .2226 |
+
+Paired margin MAE change: 2023-25 -0.032 (SE 0.039); 2026 -0.153 (SE 0.099). The research
+prototype was 2026 9.523 (QB only) / 9.596 (QB+INJ+LINE). Parity: the board helper reproduces
+the backtest adjustment on all 93 2026 games (max |diff| 0.0005 pts, rounding).

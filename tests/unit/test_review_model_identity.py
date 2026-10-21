@@ -197,7 +197,7 @@ def test_identity_change_invalidates_provider_aggregates(
     store = RawObjectStore(tmp_path)
     nflverse_pbp_efficiency.NflversePbpEfficiency(store).fetch_all(2026)
     nflverse_qb_context.NflverseQbContext(store).qbr(2024)
-    assert names == ["pbp_units_v2_player_ids", "qbr_week_v2_full_names"]
+    assert names == ["pbp_units_v3_cpoe", "qbr_week_v2_full_names"]
 
 
 @pytest.mark.parametrize(
