@@ -59,6 +59,10 @@ SCORE_PROJECTION_UNAVAILABLE_REASON = (
 BOARD_QUOTE_METHOD = "displayed_book_two_sided_no_vig"
 _JOINT_SCORE_FIELDS = ("mu_home", "mu_away", "sigma_home", "sigma_away", "rho")
 
+# Honest calibration found no 1H/1Q skill: never present those edges as picks until a
+# segment model passes a pre-registered gate (then remove it from this set).
+NO_SKILL_SEGMENTS: frozenset[str] = frozenset({"1Q", "1H"})
+NO_SKILL_SEGMENT_REASON = "1H/1Q model has no validated skill (honest calibration); no edge"
 _SEGMENTS = {"1Q": Segment.FIRST_QUARTER, "1H": Segment.FIRST_HALF, "FG": Segment.FULL_GAME}
 _MARKETS = {
     "spread": Market.SPREAD,
@@ -1513,6 +1517,10 @@ def _score_row(
             if clv_validated
             else "positive model-vs-market edge; staking policy remains PASS"
         )
+
+    if decision == "LEAN" and config.segment in NO_SKILL_SEGMENTS:
+        decision = "PASS"
+        reason = NO_SKILL_SEGMENT_REASON
 
     line_used_value = _as_float(prediction.get("line_used"))
     pick_text = _format_pick_text(

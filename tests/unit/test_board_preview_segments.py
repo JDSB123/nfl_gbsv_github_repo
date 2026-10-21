@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.pipeline.board_preview_segments import build_preview_segments
@@ -7,6 +9,14 @@ from gbsv_nfl.pipeline.board_preview_segments import build_preview_segments
 NOW = datetime(2026, 10, 14, 20, 0, tzinfo=UTC)
 KICK = NOW + timedelta(days=4)
 GAME = {"game_id": "g1", "home_team_id": "GB", "away_team_id": "CHI"}
+
+
+@pytest.fixture
+def open_segment_gates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise 1H/1Q edge mechanics as if a segment model had passed its gate."""
+    import gbsv_nfl.pipeline.board_preview_segments as bps
+
+    monkeypatch.setattr(bps, "GATED_SEGMENTS", frozenset())
 
 
 def _obs(
@@ -34,6 +44,7 @@ def _obs(
     )
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 def test_segments_filled_two_way_no_vig_and_pass() -> None:
     obs = [
         _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Green Bay Packers", -1.5, -110, 1),
@@ -84,6 +95,7 @@ def test_no_prediction_still_fills_market() -> None:
     assert t["market_total"] == 20.5 and t["over_prob"] is None and t["fire_rating"] == 1
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 def test_dashboard_shape() -> None:
     from gbsv_nfl.pipeline.board_preview_segments import attach_dashboard_preview
 
@@ -126,6 +138,7 @@ def test_dashboard_shape() -> None:
     assert "away_team_total_fire_rating" in h1
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 def test_segment_fire_thresholds_and_calibration() -> None:
     from gbsv_nfl.pipeline.board_preview_segments import calibrate, segment_fire_rating
 
@@ -166,3 +179,33 @@ def test_segment_ml_follows_segment_margin_and_team_totals_sum() -> None:
     }
     h = _block("fg", "home_team_total", [], tt, 27.0, 21.0)
     assert h["predicted_team_score"] == 27.0
+
+
+def test_first_half_and_quarter_edges_withheld_without_gate() -> None:
+    from gbsv_nfl.pipeline import board_preview_segments as bps
+
+    for seg in ("1h", "1q"):
+        for name in ("spread", "total", "moneyline", "home_team_total"):
+            assert bps.segment_edge_gated(seg, name)
+            assert bps.segment_fire_rating(seg, name, 0.5) == 1
+    assert not bps.segment_edge_gated("fg", "moneyline")
+    block = bps._block(
+        "1h",
+        "spread",
+        [],
+        {
+            "line": -1.5,
+            "price_a": -110,
+            "price_b": -110,
+            "prob_a": 0.5,
+            "bookmaker": "b",
+            "books": ["b"],
+            "method": "m",
+        },
+        14.0,
+        10.0,
+    )
+    assert block["best_edge_side"] is None and block["fire_rating"] == 1
+    assert block["home_cover_edge_prob"] is None and block["spread_edge_pts"] is None
+    assert block["edge_status"] == "NO_VALIDATED_SKILL"
+    assert block["home_cover_prob"] is not None  # projection still shown

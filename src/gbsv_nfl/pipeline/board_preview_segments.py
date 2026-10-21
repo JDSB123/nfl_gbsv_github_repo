@@ -82,6 +82,12 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
 # pre-kickoff, edges vs the quoted juice); no older prices exist for these markets.
 # Markets whose recalibrated slope is < LOW_SKILL_SLOPE are capped at LOW_SKILL_MAX_FIRE.
 LOW_SKILL_SLOPE = 0.16
+# Honest out-of-sample calibration (2026-10) found no skill in any 1H/1Q market, so their
+# edges and fire ratings are withheld (shown as no-edge) unless a (segment, market) is
+# added here after passing a pre-registered gate. FG is unaffected.
+GATED_SEGMENTS = frozenset({"1h", "1q"})
+SEGMENT_EDGE_GATE_PASSED: frozenset[tuple[str, str]] = frozenset()
+NO_SKILL_REASON = "1H/1Q model has no validated skill (honest calibration); edge not shown"
 LOW_SKILL_MAX_FIRE = 3
 SEGMENT_FIRE_THRESHOLDS: dict[tuple[str, str], tuple[float, float, float, float] | None] = {
     ("1h", "moneyline"): (0.1905, 0.1648, 0.0954, 0.0822),
@@ -230,7 +236,26 @@ def calibrate(seg: str, name: str, p: float) -> float:
     return 1 / (1 + math.exp(-(a * math.log(p / (1 - p)) + b)))
 
 
+def segment_edge_gated(seg: str, name: str) -> bool:
+    """True when this segment market's edges must not be presented."""
+    return seg in GATED_SEGMENTS and (seg, _cal_key(name)) not in SEGMENT_EDGE_GATE_PASSED
+
+
+_EDGE_FIELDS = (
+    "spread_edge_pts",
+    "total_edge_pts",
+    "home_cover_edge_prob",
+    "away_cover_edge_prob",
+    "home_ml_edge_prob",
+    "away_ml_edge_prob",
+    "over_edge_prob",
+    "under_edge_prob",
+)
+
+
 def segment_fire_rating(seg: str, name: str, edge: float | None) -> int:
+    if segment_edge_gated(seg, name):
+        return 1
     cuts = SEGMENT_FIRE_THRESHOLDS.get((seg, _cal_key(name)))
     if edge is None or cuts is None:
         return 1
@@ -352,6 +377,17 @@ def _block(
             total_edge_pts=edge_pts,
             over_edge_prob=_r(e_a),
             under_edge_prob=_r(e_b),
+        )
+    if segment_edge_gated(seg, name):
+        for key in _EDGE_FIELDS:
+            if key in out:
+                out[key] = None
+        out.update(
+            best_edge_side=None,
+            best_edge_prob=None,
+            fire_rating=1,
+            edge_status="NO_VALIDATED_SKILL",
+            edge_unavailable_reason=NO_SKILL_REASON,
         )
     return out
 
@@ -520,6 +556,9 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
         moneyline_best_edge_side=ml.get("best_edge_side"),
     )
     row.update(team_total_fields(blocks))
+    gated = [b.get("edge_unavailable_reason") for b in (sp, tot, ml) if b.get("edge_status")]
+    if gated:
+        row.update(edge_status="NO_VALIDATED_SKILL", edge_unavailable_reason=gated[0])
     row["staking_policy"] = STAKING_POLICY
     return row
 

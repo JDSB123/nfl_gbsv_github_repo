@@ -44,6 +44,11 @@ betrivers, bovada, unibet_us, barstool (every US book with 2023-25 tackle quotes
 
 ### player_solo_tackles (Under)
 
+> **Correction (2026-10-20):** the Odds API has no `player_solo_tackles` quotes for 2023
+> (see `docs/evaluation/prop_expansion_2026-10-18/inventory_quotes.csv`: solo rows start in 2024).
+> Every solo-tackle test number below is effectively a **2024-25** test, not 2023-25. The
+> `coverage_games_2023_25` field likewise covers only 2024-25 for solo. T+A figures are unaffected.
+
 | scenario | test bets | games | win / BE | z | CLV | gate | T-6h-fallback-only (test) | 2026 holdout n / z |
 |---|---|---|---|---|---|---|---|---|
 | baseline_t24_current_books | 1704 | 365 | 0.592 / 0.518 | 6.18 | +0.0028 | PASS | — | 54 / z 0.62 |

@@ -52,8 +52,9 @@ from gbsv_nfl.props.rec_yds_over import (
 logger = logging.getLogger(__name__)
 
 MARKET = "player_solo_tackles"
-# Main books + extra US books with 2023-25 tackle history (Odds API us / us2). Validated in
-# the 2026-10-17 coverage backtest (median across these books, same honest rules).
+# Main books + extra US books with tackle history (Odds API us / us2; solo-tackle quotes exist
+# only for 2024-25, no 2023 market). Validated in the 2026-10-17 coverage backtest
+# (median across these books, same honest rules).
 # Fliff is excluded: its tackle quotes are flat +100/+100 placeholders, not prices.
 EXCLUDED_BOOKS: frozenset[str] = frozenset({"fliff"})
 EXTRA_BOOKS: tuple[str, ...] = (
@@ -102,7 +103,10 @@ RULES = {
     "legacy_test_2024_2025": (
         "old pricing: 1434 bets, 58.7% vs 52.7% BE, z 4.58, CLV +0.0025 (2026 holdout 38 bets)"
     ),
-    "legacy_test_2023_2025_coverage": (
+    # Labelled "2023-2025" until 2026-10-20; the Odds API has no 2023 player_solo_tackles
+    # quotes, so the test window is effectively 2024-2025 only.
+    "legacy_test_2024_2025_coverage": (
+        "test seasons with solo quotes: 2024-2025 only (no 2023 market). "
         "T-24h else T-6h, all layer books: 2245 bets, 59.1% vs 51.8% BE, z 6.97, CLV +0.0028; "
         "T-6h fallback games only: 566 bets, z 4.36, CLV +0.0021 (2026 holdout 112, z 0.10)"
     ),

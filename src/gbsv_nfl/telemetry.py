@@ -45,9 +45,6 @@ class DependencyTrackingTransport(httpx.BaseTransport):
                 from opencensus.ext.azure.log_exporter import (
                     AzureLogHandler,  # type: ignore[import-untyped,unused-ignore]
                 )
-                from opencensus.trace import (
-                    config_integration,  # type: ignore[import-untyped,unused-ignore]
-                )
                 from opencensus.trace.samplers import (
                     AlwaysOnSampler,  # type: ignore[import-untyped,unused-ignore]
                 )
@@ -55,7 +52,8 @@ class DependencyTrackingTransport(httpx.BaseTransport):
                     Tracer,  # type: ignore[import-untyped,unused-ignore]
                 )
 
-                config_integration.trace_integrations(["logging", "requests"])
+                # opencensus-ext-logging/-requests are not installed (app uses httpx); integrating
+                # them only logged two errors per invocation. Logs export via AzureLogHandler.
                 self._tracer = Tracer(sampler=AlwaysOnSampler())
                 self._azure_handler = AzureLogHandler()
             except ImportError:

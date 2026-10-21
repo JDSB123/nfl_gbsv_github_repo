@@ -75,7 +75,7 @@ if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
         from opencensus.trace.tracer import Tracer
 
         # Enable dependency tracking for Azure SDK calls
-        config_integration.trace_integrations(["requests", "azure_sdk"])
+        config_integration.trace_integrations(["azure_sdk"])
 
         # Configure tracer with Azure exporter
         tracer = Tracer(

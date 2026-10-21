@@ -28,6 +28,14 @@ HOME = "Indianapolis Colts"
 AWAY = "Baltimore Ravens"
 
 
+@pytest.fixture
+def open_segment_gates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise 1H/1Q pick mechanics as if a segment model had passed its gate."""
+    import gbsv_nfl.evaluation.picks as picks_module
+
+    monkeypatch.setattr(picks_module, "NO_SKILL_SEGMENTS", frozenset())
+
+
 @pytest.fixture(autouse=True)
 def _artifact_projection_source(request: pytest.FixtureRequest) -> Any:
     """Pricing-mechanics tests drive mu/sigma through the artifact directly.
@@ -640,6 +648,7 @@ def test_build_today_pick_card_selects_away_when_away_has_better_edge(
     assert result.payload["picks"][0]["pick_team_id"] == "BAL"
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_build_today_pick_card_emits_multi_segment_picks(
     mock_schedules: object, tmp_path: Path
@@ -985,6 +994,7 @@ def test_regression_prediction_is_priced_at_market_modal_line(
     assert result.payload["tracking_lean_count"] == 0
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_forward_clv_validated_regression_emits_tracking_lean(
     mock_schedules: object, tmp_path: Path
@@ -1169,6 +1179,7 @@ def test_spread_pick_text_handles_half_point_lines(mock_schedules: object, tmp_p
     assert spread["pick"] == "BAL -3.5"
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_spread_pick_text_first_half_away_pick(mock_schedules: object, tmp_path: Path) -> None:
     """1H away spread picks should display the away line."""
@@ -1188,6 +1199,7 @@ def test_spread_pick_text_first_half_away_pick(mock_schedules: object, tmp_path:
     assert spread["pick"] == "BAL +2.5"
 
 
+@pytest.mark.usefixtures("open_segment_gates")
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
 def test_spread_pick_text_first_quarter_home_pick(mock_schedules: object, tmp_path: Path) -> None:
     """1Q home spread picks should display the home line."""
