@@ -284,3 +284,9 @@ class NflversePbpEfficiency:
             tuple(QbGameEfficiency(*r) for r in data[1]),
             tuple(UnitGameEfficiency(*r) for r in data[2]),
         )
+
+    def segment_rows(self, season: int) -> list[tuple[Any, ...]]:
+        """1H/1Q team-game rows for the stats-only segment score model (cached aggregate)."""
+        from gbsv_nfl.models.segment_scores import fetch_segment_rows
+
+        return fetch_segment_rows(self._client, (season,))

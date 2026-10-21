@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -209,3 +210,33 @@ def test_first_half_and_quarter_edges_withheld_without_gate() -> None:
     assert block["home_cover_edge_prob"] is None and block["spread_edge_pts"] is None
     assert block["edge_status"] == "NO_VALIDATED_SKILL"
     assert block["home_cover_prob"] is not None  # projection still shown
+
+
+def test_direct_segment_scores_shown_labelled_and_gated() -> None:
+    from gbsv_nfl.models.segment_scores import SCORE_LABEL, SEGMENT_SCORE_MODEL_ID
+    from gbsv_nfl.pipeline.board_preview_segments import (
+        SEGMENT_EDGE_GATE_PASSED,
+        attach_dashboard_preview,
+    )
+
+    obs = [
+        _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Green Bay Packers", -1.5, -110, 1),
+        _obs("pinnacle", Segment.FIRST_HALF, Market.SPREAD, "Chicago Bears", 1.5, -110, 2),
+    ]
+    pred = {"ensemble": {"home_margin": 3.0, "total": 44.0}}
+    segs = build_preview_segments(
+        GAME, [], pred, obs, NOW, KICK, {"1h": (13.25, 9.5), "1q": (4.0, 3.25)}
+    )
+    preview: dict[str, Any] = {}
+    attach_dashboard_preview(preview, segs)
+    assert not SEGMENT_EDGE_GATE_PASSED
+    h1, q1 = preview["segments"]["1H"], preview["segments"]["1Q"]
+    assert (h1["predicted_home_score"], h1["predicted_away_score"]) == (13.25, 9.5)
+    assert (q1["predicted_home_score"], q1["predicted_away_score"]) == (4.0, 3.25)
+    for row in (h1, q1):
+        assert row["model_id"] == SEGMENT_SCORE_MODEL_ID
+        assert row["score_label"] == SCORE_LABEL
+        assert row["fire_rating"] == 1 and row["best_edge_side"] is None
+        assert row["spread_edge_pts"] is None
+    assert h1["market_home_spread"] == -1.5  # line still shown for reference
+    assert "score_label" not in segs["fg"]["moneyline"]

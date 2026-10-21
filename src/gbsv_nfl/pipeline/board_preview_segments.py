@@ -40,6 +40,11 @@ from typing import Any, cast
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.evaluation.sharp_square import cell_quotes
+from gbsv_nfl.models.segment_scores import (
+    SCORE_LABEL,
+    SEGMENT_SCORE_MODEL_ID,
+    VALIDATION_STATUS,
+)
 from gbsv_nfl.pipeline.board_pricing import cover_probs, fire
 from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, market_sides
 
@@ -415,7 +420,11 @@ def build_preview_segments(
     observations: Sequence[OddsObservation],
     as_of: datetime,
     kickoff: datetime,
+    segment_scores: dict[str, tuple[float, float]] | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
+    """``segment_scores`` ({"h1"|"q1": (home, away)}) are the direct stats-only 1H/1Q
+    model scores; when absent a segment falls back to FG-share scaling. Either way the
+    1H/1Q scores are display-only (labelled; edges stay gated)."""
     ens = (prediction or {}).get("ensemble") or {}
     hp, ap = coherent_points(ens)
     by_cell = {(c.get("segment"), c.get("market")): c for c in cells}
@@ -429,6 +438,10 @@ def build_preview_segments(
             kh, ka = SEGMENT_PARAMS[seg][:2]
             pred_h, pred_a = kh * hp, ka * ap
             sims = cast(list[tuple[int, int]], [])  # analytic pricing (board_pricing)
+        direct = (segment_scores or {}).get(seg)
+        if direct is not None:
+            pred_h, pred_a = float(direct[0]), float(direct[1])
+            sims = cast(list[tuple[int, int]], [])
         out[seg] = {}
         for name in names:
             market = _MARKETS[name]
@@ -437,7 +450,14 @@ def build_preview_segments(
                 cell = {}
             quotes = cell_quotes(observations, gid, seg_enum, market, as_of, kickoff)
             mkt = _market(quotes, market, home, away, cell)
-            out[seg][name] = _block(seg, name, sims, mkt, pred_h, pred_a)
+            block = _block(seg, name, sims, mkt, pred_h, pred_a)
+            if seg in GATED_SEGMENTS and block.get("predicted_home_score") is not None:
+                block.update(
+                    model_id=SEGMENT_SCORE_MODEL_ID if direct is not None else block["model_id"],
+                    score_label=SCORE_LABEL,
+                    score_validation_status=VALIDATION_STATUS,
+                )
+            out[seg][name] = block
     return out
 
 
@@ -518,6 +538,8 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     row: dict[str, Any] = {
         "status": "preview",
         "model_id": base.get("model_id"),
+        "score_label": base.get("score_label"),
+        "score_validation_status": base.get("score_validation_status"),
         "predicted_home_score": base.get("predicted_home_score"),
         "predicted_away_score": base.get("predicted_away_score"),
         "predicted_margin": base.get("predicted_margin"),

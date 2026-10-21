@@ -203,5 +203,14 @@ def overlay_stats_predictions(
                 "projection_validation_status": "REQUIRES_REVALIDATION",
                 "market_inputs_used": bool(preview.get("market_inputs_used", False)),
             }
+            if segment != "FG":  # same score + label the board shows for this segment
+                row = segment_row(preview, segment)
+                targets[target].update(
+                    board_segment_model_id=row.get("model_id"),
+                    score_label=row.get("score_label"),
+                    score_validation_status=row.get("score_validation_status"),
+                    predicted_home_score=row.get("predicted_home_score"),
+                    predicted_away_score=row.get("predicted_away_score"),
+                )
         out[gid] = targets
     return out

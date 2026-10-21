@@ -193,6 +193,7 @@ def run_prediction_board(
         now,
         forecasts=_forecast_picks(settings.gbsv_nfl_data_dir, selected, now),
     )
+    segment_scores = _segment_stats_scores(raw_store, selected, season)
     games: list[CanonicalGame] = []
     prediction_rows: list[tuple[CanonicalGame, tuple[PredictionCell, ...]]] = []
     state_rows = []
@@ -240,6 +241,7 @@ def run_prediction_board(
                 obs_by_game.get(game.game_id, []),
                 now,
                 game.scheduled_start_utc,
+                segment_scores.get(game.game_id),
             )
             attach_dashboard_preview(entry["preview"], segments)
         except Exception as error:
@@ -415,6 +417,35 @@ def _espn_injury_fallback(
     except Exception as error:
         logging.getLogger(__name__).warning("espn injury fallback failed: %s", error)
         return ()
+
+
+def _segment_stats_scores(
+    raw_store: RawObjectStore, selected: Any, season: int
+) -> dict[str, dict[str, Any]]:
+    """Direct stats-only 1H/1Q scores keyed by game_id (display-only). Never raises."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        from gbsv_nfl.models.segment_scores import predict_segment_scores
+
+        pbp = NflversePbpEfficiency(raw_store)
+        rows: list[Any] = []
+        for yr in (season - 2, season - 1, season):
+            rows.extend(pbp.segment_rows(yr))
+        eastern = ZoneInfo("America/New_York")
+        out: dict[str, dict[str, Any]] = {}
+        for record in selected:
+            g = record.game
+            day = g.scheduled_start_utc.astimezone(eastern).date().isoformat()
+            scores = predict_segment_scores(rows, g.home_team_id, g.away_team_id, day)
+            if scores:
+                out[g.game_id] = scores
+        return out
+    except Exception as error:  # display-only; the FG-share fallback remains
+        logging.getLogger(__name__).warning(
+            "segment stats scores unavailable: %s", type(error).__name__
+        )
+        return {}
 
 
 def _stats_ensemble_predictions(

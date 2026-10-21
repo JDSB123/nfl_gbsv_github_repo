@@ -356,6 +356,7 @@ def _board(
             "gbsv_nfl.pipeline.board.NflversePbpEfficiency.fetch_all",
             return_value=((), (), ()),
         ) as mock_pbp,
+        patch("gbsv_nfl.pipeline.board.NflversePbpEfficiency.segment_rows", return_value=[]),
         patch("gbsv_nfl.pipeline.board.NflverseQbContext") as mock_qb,
         patch("gbsv_nfl.pipeline.board.NflverseInjuries.fetch", return_value=()) as mock_injuries,
         patch("gbsv_nfl.pipeline.board.NflverseSnapCounts.fetch", return_value=()) as mock_snaps,
