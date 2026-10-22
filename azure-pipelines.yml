@@ -1,5 +1,9 @@
 trigger:
-  batch: true
+  # batch: true silently dropped CI for merges that landed while another main run was
+  # in progress (26e2344, f57cb2e, cf07e43 on 2026-10-21 never got a main build).
+  # Every merge now gets its own run; deploys stay serialized by the nfl-gbsv-dev
+  # environment's Exclusive Lock check (runLatest: the newest queued deploy wins).
+  batch: false
   branches:
     include:
       - main
