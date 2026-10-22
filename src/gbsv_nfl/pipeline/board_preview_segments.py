@@ -623,3 +623,16 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
         preview["market_away_ml_prob"] = _r(m_away)
     preview["home_ml_edge_prob"] = _r(None if m_home is None else hwp - m_home)
     preview["away_ml_edge_prob"] = _r(None if m_away is None else (1 - hwp) - m_away)
+    # FG moneyline pick/fire from the same calibrated probability (the 1H/1Q segment
+    # rows already carry these; the dashboard reads them for the FG moneyline cell).
+    ml_edges = {
+        side: e
+        for side, e in (
+            ("home_ml", preview["home_ml_edge_prob"]),
+            ("away_ml", preview["away_ml_edge_prob"]),
+        )
+        if e is not None
+    }
+    ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
+    preview["moneyline_best_edge_side"] = ml_best
+    preview["moneyline_fire_rating"] = fire(ml_edges[ml_best] if ml_best else None)

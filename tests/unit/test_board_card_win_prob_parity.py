@@ -91,3 +91,18 @@ def test_fetch_nfl_get_is_rejected_without_side_effects(monkeypatch: pytest.Monk
     assert resp.status_code == 405
     assert resp.headers.get("Allow") == "POST"
     assert "POST-only" in json.loads(resp.get_body())["error"]
+
+
+def test_fg_moneyline_pick_and_fire_follow_calibrated_prob() -> None:
+    from gbsv_nfl.pipeline.board_preview_segments import align_fg_win_probs
+
+    # NE @ CHI 2026-10-22: CHI 0.4427 calibrated vs market 0.5917 -> NE ML is the edge.
+    preview: dict[str, object] = {"home_win_prob": 0.4427, "market_home_ml_prob": 0.5917}
+    align_fg_win_probs(preview)
+    assert preview["moneyline_best_edge_side"] == "away_ml"
+    assert preview["away_ml_edge_prob"] == round(0.5573 - 0.4083, 4)
+    assert preview["moneyline_fire_rating"] == 5
+    no_market: dict[str, object] = {"home_win_prob": 0.6}
+    align_fg_win_probs(no_market)
+    assert no_market["moneyline_best_edge_side"] is None
+    assert no_market["moneyline_fire_rating"] == 1
