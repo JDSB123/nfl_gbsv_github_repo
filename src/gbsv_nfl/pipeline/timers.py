@@ -647,6 +647,88 @@ def _refresh_prediction_board_lean(
 MANUAL_REQUEST_DAILY_GUARD_MINUTES = 120
 
 
+def _run_refresh_slot(
+    settings: Settings, season: int, now: datetime, container: Any, raw_store: RawObjectStore
+) -> dict[str, Any] | None:
+    """2-hourly daytime predict refresh (injuries, weather, predictions, board). Never raises."""
+    from gbsv_nfl.pipeline.refresh_schedule import refresh_slot
+
+    try:
+        records = NflverseSchedules(raw_store).fetch(season).records
+        window_key = refresh_slot(now, records, season)
+    except Exception as error:
+        logger.warning("REFRESH_SLOT check failed: %s", safe_error_text(error))
+        return None
+    if window_key is None:
+        return None
+    # Visual Crossing quota: cap venues per refresh (soonest first, 8-day horizon).
+    limited = settings.model_copy(
+        update={
+            "weather_venue_limit": settings.weather_venue_limit
+            or settings.weather_venue_limit_per_run
+        }
+    )
+    logger.info("PIPELINE_WINDOW_DETECTED: type=refresh, window=%s", window_key)
+    try:
+        result = run_model_pipeline_with_idempotency(
+            settings=limited,
+            season=season,
+            now=now,
+            container=container,
+            window_key=window_key,
+            force=False,
+        )
+        logger.info(
+            "PIPELINE_WINDOW_COMPLETED: type=refresh, window=%s, status=%s",
+            window_key,
+            result.get("status"),
+        )
+        _schedule_publication_retry(container, season, now, result)
+        return {"window_type": "refresh", "window_key": window_key, "result": result}
+    except Exception as error:
+        logger.exception("PIPELINE_WINDOW_FAILED: type=refresh, window=%s", window_key)
+        return {
+            "window_type": "refresh",
+            "window_key": window_key,
+            "error": safe_error_text(error, limit=500),
+        }
+
+
+def _queue_postgame_train(
+    season: int, now: datetime, container: Any, raw_store: RawObjectStore
+) -> dict[str, Any] | None:
+    """Queue one train request once a game day's final scores are in. Never raises."""
+    import json
+
+    from gbsv_nfl.pipeline.model_artifacts import latest_blob_manifest
+    from gbsv_nfl.pipeline.refresh_schedule import completed_slate_needing_train, postgame_marker
+    from gbsv_nfl.pipeline.run_requests import enqueue_request, has_queued_request
+
+    try:
+        records = NflverseSchedules(raw_store).fetch(season).records
+        manifest = latest_blob_manifest(container, season) or {}
+        trained_raw = manifest.get("trained_at_utc")
+        trained = datetime.fromisoformat(str(trained_raw)) if trained_raw else None
+        day = completed_slate_needing_train(now, records, trained)
+        if day is None:
+            return None
+        marker = postgame_marker(season, day)
+        if container.download_blob(marker) is not None:
+            return None
+        if has_queued_request(container, mode="train", season=season):
+            return None
+        request = enqueue_request(container, mode="train", season=season, force=False, now=now)
+        container.upload_blob(
+            marker,
+            json.dumps({"slate_ct": day.isoformat(), "request_id": request["request_id"]}).encode(),
+        )
+        logger.info("POSTGAME_TRAIN_QUEUED: slate=%s id=%s", day, request["request_id"])
+        return request
+    except Exception as error:
+        logger.warning("POSTGAME_TRAIN check failed: %s", safe_error_text(error))
+        return None
+
+
 def _schedule_train_resume(
     container: Any, season: int, now: datetime, result: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -1099,6 +1181,14 @@ def check_and_run_model_pipeline_windows(
             season,
             now.isoformat(),
         )
+
+    kickoff_ran = any(w.get("window_type") in {"kickoff", "daily"} for w in executed_windows)
+    if container is not None and not daily_window and not kickoff_ran:
+        refresh = _run_refresh_slot(settings, season, now, container, raw_store)
+        if refresh is not None:
+            executed_windows.append(refresh)
+    if container is not None:
+        _queue_postgame_train(season, now, container, raw_store)
 
     # Manual run requests (queued by /api/pipeline/trigger) run on this timer so a
     # ~70 min run is not killed by the HTTP instance drain. Only in quiet ticks:
