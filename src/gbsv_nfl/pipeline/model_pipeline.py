@@ -559,8 +559,7 @@ def run_model_pipeline(
         encoding="utf-8",
     )
     
-    (out_dir / "pipeline_run.json").write_text(
-        json.dumps(
+    run_record_text = json.dumps(
             {
                 "season": season,
                 "window_type": window_type,
@@ -582,9 +581,11 @@ def run_model_pipeline(
             },
             indent=2,
             allow_nan=False,
-        ),
-        encoding="utf-8",
-    )
+        )
+    (out_dir / "pipeline_run.json").write_text(run_record_text, encoding="utf-8")
+    if train_models:
+        # Survives later same-day kickoff/predict runs that overwrite pipeline_run.json.
+        (out_dir / "pipeline_run_daily.json").write_text(run_record_text, encoding="utf-8")
     
     # Post-game enrichment (daily runs only)
     post_game_enrichment: dict[str, Any] = {}

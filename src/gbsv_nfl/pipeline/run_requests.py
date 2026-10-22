@@ -30,6 +30,10 @@ PREFIX = "pipeline-requests/v1/"
 PENDING = PREFIX + "pending/"
 STATUS = PREFIX + "status/"
 REQUEST_TTL = timedelta(hours=24)
+# Longer than host.json functionTimeout (2 h): a request still "running" after this
+# died with its worker (timeout, recycle or deploy) and never wrote a final status.
+STALE_RUNNING_AFTER = timedelta(hours=2, minutes=15)
+MAX_RECLAIMS = 2
 VALID_MODES = frozenset({"train", "predict"})
 
 
@@ -121,13 +125,39 @@ def has_queued_request(
     return False
 
 
+def _stale_running(status: dict[str, Any], now: datetime) -> bool:
+    if status.get("state") != "running":
+        return False
+    try:
+        started = datetime.fromisoformat(str(status.get("started_utc")))
+    except ValueError:
+        return False
+    return now - started > STALE_RUNNING_AFTER
+
+
 def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:
     """Oldest queued request, marked ``running``. Requests past the TTL expire."""
     for name in _list(container, PENDING):
         request_id = name.removeprefix(PENDING).removesuffix(".json")
         status = get_request_status(container, request_id)
+        reclaims = int((status or {}).get("reclaims", 0))
         if status is not None and status.get("state") != "queued":
-            continue
+            if not _stale_running(status, now):
+                continue
+            if reclaims >= MAX_RECLAIMS:
+                write_status(
+                    container, request_id, "failed", reason="worker died while running",
+                    reclaims=reclaims,
+                )
+                logger.error("PIPELINE_REQUEST_ABANDONED: id=%s reclaims=%d", request_id, reclaims)
+                continue
+            reclaims += 1
+            logger.warning(
+                "PIPELINE_REQUEST_RECLAIMED: id=%s stuck running since %s (reclaim %d)",
+                request_id,
+                status.get("started_utc"),
+                reclaims,
+            )
         request = _read(container, name)
         if request is None:
             continue
@@ -135,7 +165,8 @@ def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:
         if now - requested > REQUEST_TTL:
             write_status(container, request_id, "expired")
             continue
-        write_status(container, request_id, "running", started_utc=now.isoformat())
+        extra: dict[str, Any] = {"reclaims": reclaims} if reclaims else {}
+        write_status(container, request_id, "running", started_utc=now.isoformat(), **extra)
         # Carry prior retry metadata in memory; the immutable request remains intact.
         return {
             **request,

@@ -55,6 +55,10 @@ _PIPELINE_PUBLICATION_FILES = (
     "predictions.json",
     "pipeline_run.json",
 )
+# Published when present. pipeline_run_daily.json keeps the training run's record:
+# pipeline_run.json is per date and a later kickoff/predict run overwrites it, which
+# made /api/pipeline/status report a stale last_daily_run (Oct 14) for a week.
+_PIPELINE_OPTIONAL_FILES = ("weather_forecast.json", "pipeline_run_daily.json")
 
 
 def _pipeline_artifact_payloads(
@@ -72,10 +76,15 @@ def _pipeline_artifact_payloads(
     if not re.fullmatch(r"pipeline/\d{4}-\d{2}-\d{2}", relative_dir):
         raise ValueError("pipeline_dir is outside the pipeline artifact layout")
     required = {f"{relative_dir}/{name}" for name in _PIPELINE_PUBLICATION_FILES}
-    weather = f"{relative_dir}/weather_forecast.json"
-    names = required | ({weather} if (root / weather).is_file() else set())
+    optional = {
+        f"{relative_dir}/{name}"
+        for name in _PIPELINE_OPTIONAL_FILES
+        if (root / relative_dir / name).is_file()
+    }
+    names = required | optional
     if expected is not None:
-        if not required <= expected.keys() or set(expected) - required - {weather}:
+        allowed = {f"{relative_dir}/{name}" for name in _PIPELINE_OPTIONAL_FILES}
+        if not required <= expected.keys() or set(expected) - required - allowed:
             raise ValueError("publication receipt has an incomplete artifact bundle")
         names = set(expected)
     payloads: dict[str, bytes] = {}

@@ -182,3 +182,20 @@ def test_http_trigger_queues_by_default_and_status_route() -> None:
             _http("GET", "api/pipeline/request", {"id": "nope"})
         )
         assert missing.status_code == 404
+
+
+def test_stale_running_request_is_reclaimed_then_abandoned() -> None:
+    c = FakeContainer()
+    req = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW, resume=True)
+    rid = req["request_id"]
+    assert rr.claim_next_request(c, NOW) is not None
+    # Still within the function timeout: not reclaimed.
+    assert rr.claim_next_request(c, NOW + timedelta(hours=2)) is None
+    later = NOW + timedelta(hours=2, minutes=30)
+    claimed = rr.claim_next_request(c, later)
+    assert claimed is not None and claimed["request_id"] == rid
+    status = rr.get_request_status(c, rid)
+    assert status is not None and status["reclaims"] == 1 and status["state"] == "running"
+    assert rr.claim_next_request(c, later + timedelta(hours=2, minutes=30)) is not None
+    assert rr.claim_next_request(c, later + timedelta(hours=5)) is None
+    assert _state(c, rid) == "failed"

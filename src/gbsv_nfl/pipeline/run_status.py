@@ -20,19 +20,28 @@ logger = logging.getLogger(__name__)
 LOOKBACK_DAYS = 14
 
 
+RUN_FILES = ("pipeline_run.json", "pipeline_run_daily.json")
+
+
 def _local_runs(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """Keyed ``<date>`` (latest run) and ``<date>#daily`` (that date's training run)."""
     base = data_dir / "pipeline"
     out: dict[str, dict[str, Any]] = {}
     if not base.exists():
         return out
     for d in base.iterdir():
-        f = d / "pipeline_run.json"
-        if d.is_dir() and f.exists():
-            try:
-                out[d.name] = json.loads(f.read_text(encoding="utf-8"))
-            except Exception as error:
-                logger.warning("Failed to read pipeline run %s: %s", f, error)
+        for name in RUN_FILES:
+            f = d / name
+            if d.is_dir() and f.exists():
+                try:
+                    out[_key(d.name, name)] = json.loads(f.read_text(encoding="utf-8"))
+                except Exception as error:
+                    logger.warning("Failed to read pipeline run %s: %s", f, error)
     return out
+
+
+def _key(day: str, name: str) -> str:
+    return day if name == "pipeline_run.json" else f"{day}#daily"
 
 
 def _blob_runs(
@@ -41,18 +50,20 @@ def _blob_runs(
     out: dict[str, dict[str, Any]] = {}
     for i in range(lookback_days):
         day = (today - timedelta(days=i)).isoformat()
-        if day in skip:
-            continue
-        try:
-            raw = container.download_blob(f"pipeline/{day}/pipeline_run.json")
-        except Exception as error:
-            logger.warning("Failed to download pipeline run for %s: %s", day, error)
-            continue
-        if raw:
+        for name in RUN_FILES:
+            key = _key(day, name)
+            if key in skip:
+                continue
             try:
-                out[day] = json.loads(raw)
-            except ValueError as error:
-                logger.warning("Bad pipeline run JSON for %s: %s", day, error)
+                raw = container.download_blob(f"pipeline/{day}/{name}")
+            except Exception as error:
+                logger.warning("Failed to download %s for %s: %s", name, day, error)
+                continue
+            if raw:
+                try:
+                    out[key] = json.loads(raw)
+                except ValueError as error:
+                    logger.warning("Bad pipeline run JSON for %s: %s", key, error)
     return out
 
 
@@ -71,9 +82,9 @@ def collect_pipeline_status(
         sources["blob"] = len(blob)
         runs.update(blob)
     ordered = []
-    for day, run in runs.items():
+    for key, run in runs.items():
         if isinstance(run, dict):
-            ordered.append({**run, "date_dir": day})
+            ordered.append({**run, "date_dir": key.split("#", 1)[0]})
     ordered.sort(
         key=lambda r: (str(r.get("date_dir")), str(r.get("run_completed_utc") or "")),
         reverse=True,
@@ -97,6 +108,6 @@ def collect_pipeline_status(
         "last_daily_run": first("daily"),
         "last_kickoff_run": first("kickoff"),
         "last_any_run": ordered[0],
-        "total_run_dates": len(ordered),
+        "total_run_dates": len({r["date_dir"] for r in ordered}),
         "sources": sources,
     }

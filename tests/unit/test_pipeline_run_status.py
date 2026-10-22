@@ -64,3 +64,26 @@ def test_local_runs_win_and_skip_blob_fetch(tmp_path: Path) -> None:
 def test_works_without_blob(tmp_path: Path) -> None:
     out = collect_pipeline_status(tmp_path, None, now_utc=NOW)
     assert out["status"] == "no_pipeline_runs"
+
+
+def test_daily_record_survives_later_kickoff_run_same_day(tmp_path: Path) -> None:
+    _, c = _fake(
+        {
+            "pipeline/2026-10-19/pipeline_run.json": {
+                "window_type": "kickoff",
+                "run_completed_utc": "2026-10-19T17:32:00+00:00",
+            },
+            "pipeline/2026-10-19/pipeline_run_daily.json": {
+                "window_type": "daily",
+                "run_completed_utc": "2026-10-19T04:40:00+00:00",
+            },
+            "pipeline/2026-10-14/pipeline_run.json": {
+                "window_type": "daily",
+                "run_completed_utc": "2026-10-14T07:34:00+00:00",
+            },
+        }
+    )
+    status = collect_pipeline_status(tmp_path, c, now_utc=NOW)
+    assert status["last_daily_run"]["run_completed_utc"] == "2026-10-19T04:40:00+00:00"
+    assert status["last_any_run"]["window_type"] == "kickoff"
+    assert status["total_run_dates"] == 2
