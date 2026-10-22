@@ -88,6 +88,8 @@ class UnitGameEfficiency:
     third: float | None
     rz_td: float | None
     st_epa: float | None
+    # Drives that reached the opponent 20 (denominator of rz_td); 0 in pre-v4 caches.
+    rz_drives: int = 0
 
 
 def _num(value: str | None) -> float | None:
@@ -250,6 +252,7 @@ def aggregate_pbp_all(
             _mean(third.get((s, w, o), [0.0, 0.0])),
             _mean(rz.get((s, w, o), [0.0, 0.0])),
             st.get((s, w, o)),
+            int(rz.get((s, w, o), [0.0, 0.0])[1]),
         )
         for (s, w, o, d), u in unit.items()
     )
@@ -289,9 +292,9 @@ class NflversePbpEfficiency:
             del response
             return [[list(astuple(r)) for r in rows] for rows in (t, q, u)]
 
-        # v1 discarded canonical passer IDs; v2 had no per-QB cpoe. Neither can be reused.
+        # v1 discarded canonical passer IDs; v2 had no per-QB cpoe; v3 had no rz_drives.
         data = cached_aggregate(
-            "pbp_units_v3_cpoe", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
+            "pbp_units_v4_rzdrives", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
         )
         return (
             tuple(TeamGameEfficiency(*r) for r in data[0]),

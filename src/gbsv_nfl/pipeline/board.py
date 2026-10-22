@@ -568,6 +568,7 @@ def _stats_ensemble_predictions(
             strict=False,
         ):
             _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries)
+            _apply_rz_total_residual(pred, targets, units)
             home_spread = -rec.spread_line if rec.spread_line is not None else None
             pred = attach_market_comparison(pred, home_spread, rec.total_line)
             pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
@@ -630,6 +631,26 @@ def _apply_qb_injury_residual(
         stats_residual.apply_to_prediction(pred, adj, feats, calibrated_home_win_prob)
     except Exception as error:  # residual is optional; the frozen joint margin stands
         logging.getLogger(__name__).warning("qb/injury residual skipped: %s", error)
+
+
+def _apply_rz_total_residual(
+    pred: dict[str, Any], targets: list[GameRow], units: list[Any]
+) -> None:
+    """Red-zone TD-rate FG total residual (joint path only). Never raises."""
+    from gbsv_nfl.models import stats_rz_total as rz
+
+    try:
+        tgt = next((t for t in targets if t.game_id == pred.get("game_id")), None)
+        c = rz.COEFS
+        if not (pred.get("components") or {}).get("joint") or tgt is None or c is None:
+            return
+        if not rz.has_drive_counts(units):
+            return  # pre-v4 aggregate cache: no drive counts, feature would be biased
+        off, dfn = rz.team_rates(units, tgt.season, tgt.week or 0)
+        rz_s = rz.feature(off, dfn, tgt.home, tgt.away, float(c["league"]))
+        rz.apply_to_prediction(pred, rz.total_adjustment(rz_s), rz_s)
+    except Exception as error:  # optional; the joint total stands
+        logging.getLogger(__name__).warning("rz total residual skipped: %s", error)
 
 
 def _align_market_comparison(pred: dict[str, Any] | None, cells: list[dict[str, Any]]) -> None:
