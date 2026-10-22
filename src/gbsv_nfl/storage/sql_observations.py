@@ -238,13 +238,33 @@ class SqlObservationStore:
             tuple(day_list),
         )
 
+    def _fill_typed_for_games(self, conn: Any, cursor: Any, game_ids: list[str]) -> None:
+        """Fill typed columns for any unfilled rows of these games (index seek, best-effort).
+
+        Replaces the former table-wide ``NOT EXISTS (... quote_ts IS NULL)`` gate, which
+        scanned the whole table on every new store and, once a single unfilled row
+        existed, switched every board read to the full JSON path (2026-10-21: snapshot
+        and board reads grew from minutes to >1 h and board rebuilds were killed).
+        """
+        if not game_ids:
+            return
+        marks = ",".join("?" for _ in game_ids)
+        try:
+            cursor.execute(
+                f"UPDATE odds_observations SET {self._TYPED_SET} "
+                f"WHERE game_id IN ({marks}) AND quote_ts IS NULL",
+                tuple(game_ids),
+            )
+            conn.commit()
+        except Exception as error:  # rows that stay unfilled are simply not ranked
+            logger.warning("typed column fill for board games failed: %s", error)
+
     def _typed_columns_exist(self, cursor: Any) -> bool:
         if self._has_typed_columns is None:
             row = cursor.execute(
                 "SELECT CASE WHEN COL_LENGTH('odds_observations', 'quote_ts') IS NOT NULL "
                 "AND EXISTS (SELECT 1 FROM sys.indexes WHERE name = "
                 "'IX_odds_observations_latest' AND object_id = OBJECT_ID('odds_observations')) "
-                "AND NOT EXISTS (SELECT 1 FROM odds_observations WHERE quote_ts IS NULL) "
                 "THEN 1 ELSE 0 END"
             ).fetchone()
             self._has_typed_columns = bool(row and row[0])
@@ -587,6 +607,7 @@ class SqlObservationStore:
             # Narrow index scan + window rank on typed columns, then key lookup
             # of the JSON only for the kept rows.
             ids_params = list(params)  # already game ids only (use_column)
+            self._fill_typed_for_games(conn, cursor, [str(i) for i in ids_params])
             params = [
                 *ids_params,
                 start.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
