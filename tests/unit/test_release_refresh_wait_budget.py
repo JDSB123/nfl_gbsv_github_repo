@@ -31,6 +31,7 @@ def _run_refresh(
     refresh_status: int = 200,
     bad_field: str = "",
     transport_error: bool = False,
+    board_published: str = "",
     season: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
     """Execute the actual shell with all external effects replaced by test doubles."""
@@ -78,7 +79,17 @@ def _run_refresh(
         "method = args[args.index('-X')+1] if '-X' in args else 'GET'\n"
         "with (root / 'requests.jsonl').open('a') as handle:\n"
         "    handle.write(json.dumps({'method': method, 'url': url, 'elapsed': elapsed})+'\\n')\n"
-        "if method == 'GET':\n"
+        "if method == 'GET' and url == 'https://test-only.invalid/api/nfl':\n"
+        "    from datetime import UTC, datetime, timedelta\n"
+        "    mode = os.environ['TEST_ONLY_BOARD_PUBLISHED']\n"
+        "    fresh = mode in ('new', 'wrong_revision')\n"
+        "    when = datetime.now(UTC) + timedelta(seconds=5 if fresh else -86400)\n"
+        "    rev = 'b'*40 if mode in ('wrong_revision', 'old') else 'a'*40\n"
+        "    payload = {'generated_at_utc': when.isoformat(), 'staking_policy': 'PASS',\n"
+        "               'run_id': 'TEST_ONLY_POLLED_RUN', 'board_sha256': 'e'*64,\n"
+        "               'release': {'source_revision': rev}}\n"
+        "    status = 200\n"
+        "elif method == 'GET':\n"
         "    assert url == 'https://test-only.invalid/api/health'\n"
         "    revision = 'b'*40 if elapsed < int(os.environ['TEST_ONLY_HEALTH_UNTIL']) else 'a'*40\n"
         "    payload = {'release': {'source_revision': revision}}\n"
@@ -119,6 +130,7 @@ def _run_refresh(
         "TEST_ONLY_STATUS": str(refresh_status),
         "TEST_ONLY_BAD_FIELD": bad_field,
         "TEST_ONLY_TRANSPORT_ERROR": "1" if transport_error else "0",
+        "TEST_ONLY_BOARD_PUBLISHED": board_published or "old",
     }
     # Do not inherit an operator's live timeout into an isolated regression test.
     env.pop("REFRESH_MAX_WAIT_SECONDS", None)
@@ -140,10 +152,9 @@ def _run_refresh(
     )
     # No capture endpoint, alternate writer, or lease-breaking operation is allowed.
     assert all(
-        (r["method"] == "GET" and r["url"].endswith("/api/health"))
+        (r["method"] == "GET" and r["url"].endswith(("/api/health", "/api/nfl")))
         or (
-            r["method"] == "POST"
-            and "/api/pipeline/trigger?board_only=true&force=true" in r["url"]
+            r["method"] == "POST" and "/api/pipeline/trigger?board_only=true&force=true" in r["url"]
         )
         for r in requests
     )
@@ -215,11 +226,34 @@ def test_success_requires_durable_pass_only_publication(tmp_path: Path, field: s
     assert "did not confirm durable publication" in result.stderr
 
 
-def test_transport_failure_does_not_silently_retry_a_writer(tmp_path: Path) -> None:
+def test_lost_response_without_new_board_fails_without_retrying_the_writer(
+    tmp_path: Path,
+) -> None:
     result, requests = _run_refresh(tmp_path, transport_error=True)
     assert result.returncode == 1
-    assert "response was not received" in result.stderr
-    assert len(requests) == 2
+    assert "No board published by release" in result.stderr
+    assert len([r for r in requests if r["method"] == "POST"]) == 1
+    assert any(r["url"].endswith("/api/nfl") for r in requests)
+
+
+def test_lost_response_succeeds_when_this_release_publishes_the_board(tmp_path: Path) -> None:
+    result, requests = _run_refresh(tmp_path, transport_error=True, board_published="new")
+    assert result.returncode == 0, result.stderr
+    assert '"run_id": "TEST_ONLY_POLLED_RUN"' in result.stdout
+    assert len([r for r in requests if r["method"] == "POST"]) == 1
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_gateway_timeout_polls_for_publication(tmp_path: Path, status: int) -> None:
+    result, _ = _run_refresh(tmp_path, refresh_status=status, board_published="new")
+    assert result.returncode == 0, result.stderr
+    assert '"status": "published"' in result.stdout
+
+
+def test_board_from_a_previous_release_is_not_accepted(tmp_path: Path) -> None:
+    result, _ = _run_refresh(tmp_path, transport_error=True, board_published="wrong_revision")
+    assert result.returncode == 1
+    assert "No board published by release" in result.stderr
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "word", " 90", "01"])
@@ -241,15 +275,13 @@ def test_season_omission_and_override_keep_existing_semantics(tmp_path: Path) ->
 
 def test_pipeline_job_budget_exceeds_the_refresh_budget() -> None:
     source = (ROOT / "scripts/ado/refresh_release_board.sh").read_text()
-    match = re.search(r'REFRESH_MAX_WAIT_SECONDS:-(\d+)', source)
+    match = re.search(r"REFRESH_MAX_WAIT_SECONDS:-(\d+)", source)
     assert match is not None
     wait_seconds = int(match.group(1))
     assert wait_seconds == 5400
     pipeline = (ROOT / "azure-pipelines.yml").read_text()
     # Inspect only this job's stanza, without adding a YAML package dependency.
-    stage = pipeline.split("  - stage: verify_production\n", 1)[1].split(
-        "\n  - stage:", 1
-    )[0]
+    stage = pipeline.split("  - stage: verify_production\n", 1)[1].split("\n  - stage:", 1)[0]
     job = stage.split("      - job: verify_production\n", 1)[1]
     budget = re.search(r"^        timeoutInMinutes: (\d+)$", job, re.MULTILINE)
     assert budget is not None
