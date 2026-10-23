@@ -110,7 +110,9 @@ def board_line(preview: dict[str, Any], segment: str, market: str) -> float | No
     return None if key is None else _f(segment_row(preview, segment).get(key))
 
 
-def board_quote(preview: dict[str, Any], segment: str, market: str) -> dict[str, Any]:
+def board_quote(
+    preview: dict[str, Any], segment: str, market: str, board_built_utc: Any = None
+) -> dict[str, Any]:
     """The displayed book, prices and timestamp for this specific market.
 
     The old generic ``market_bookmaker`` combined spread/total and cannot establish
@@ -136,6 +138,9 @@ def board_quote(preview: dict[str, Any], segment: str, market: str) -> dict[str,
         "line": board_line(preview, segment, market),
         "primary_price": _f(row.get(primary)),
         "secondary_price": _f(row.get(secondary)),
+        # Board build time: the card matches this offer against the book's newest
+        # snapshot at or before the build, not against captures that landed later.
+        "board_built_utc": board_built_utc if isinstance(board_built_utc, str) else None,
     }
 
 
@@ -224,7 +229,9 @@ def overlay_stats_predictions(
                 "p_raw": proj.get("p_calibrated"),
                 # Same quote as the board summary for this run; never the artifact's line.
                 "line_used": board_line(preview, segment, market),
-                "board_quote": board_quote(preview, segment, market),
+                "board_quote": board_quote(
+                    preview, segment, market, board.get("generated_at_utc")
+                ),
                 "artifact_line_used": base.get("line_used"),
                 "model_feature_family": STATS_FAMILY,
                 "projection_source": STATS_SOURCE,

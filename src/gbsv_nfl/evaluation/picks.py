@@ -62,6 +62,16 @@ SCORE_PROJECTION_UNAVAILABLE_REASON = (
     "No validated coherent score projection is available from the active target models."
 )
 BOARD_QUOTE_METHOD = "displayed_book_two_sided_no_vig"
+# Board-vs-latest quote tolerance (docs/audits/QUOTE_GATE_TOLERANCE_2026-10-23.md).
+# The card prices the board's displayed offer, matched against the displayed book's
+# newest two-sided snapshot at or before the board build. A newer snapshot of that book
+# only blocks the cell when it moved the offer materially:
+# - line: any move of >= 0.5 points (spreads/totals/team totals move in half points, so
+#   every real line change is material; float noise below 0.5 is ignored);
+# - price: the no-vig probability of the primary side moved by more than 2.0 percentage
+#   points (about 10 cents of American price around even money).
+MATERIAL_LINE_MOVE_POINTS = 0.5
+MATERIAL_NO_VIG_PROB_MOVE = 0.02
 _JOINT_SCORE_FIELDS = ("mu_home", "mu_away", "sigma_home", "sigma_away", "rho")
 
 # Honest calibration found no 1H/1Q skill: never present those edges as picks until a
@@ -1169,29 +1179,86 @@ def _quote_for_prediction(
         if config.market != "moneyline" and line is None:
             return MarketQuoteUnavailable("board quote has no line for this market")
         observations = tuple(obs for obs in observations if obs.bookmaker == board["bookmaker"])
-    quote = consensus_for_cell(
-        observations,
-        game_id=game.game_id,
-        segment=_SEGMENTS[config.segment],
-        market=_MARKETS[config.market],
-        home_team_id=game.home_team_id,
-        away_team_id=game.away_team_id,
-        as_of_utc=now,
-        kickoff_utc=game.scheduled_start_utc,
-        max_quote_age_hours=max_quote_age_hours,
-        line=None if config.market == "moneyline" else line,
-    )
-    if not is_stats or isinstance(quote, MarketQuoteUnavailable):
-        return quote
+    common: dict[str, Any] = {
+        "game_id": game.game_id,
+        "segment": _SEGMENTS[config.segment],
+        "market": _MARKETS[config.market],
+        "home_team_id": game.home_team_id,
+        "away_team_id": game.away_team_id,
+        "as_of_utc": now,
+        "kickoff_utc": game.scheduled_start_utc,
+        "max_quote_age_hours": max_quote_age_hours,
+    }
+    cell_line = None if config.market == "moneyline" else line
+    if not is_stats or not isinstance(board, dict):
+        return consensus_for_cell(observations, line=cell_line, **common)
+    cutoff = _board_built_cutoff(board, board_time)
+    # The board's offer is the displayed book's newest snapshot at or before the build.
+    at_build = tuple(obs for obs in observations if obs.provider_timestamp_utc <= cutoff)
+    quote = consensus_for_cell(at_build, line=cell_line, **common)
+    if isinstance(quote, MarketQuoteUnavailable):
+        return quote  # truly missing, or stale beyond the freshness window
     if (
         quote.quote_asof_utc != board_time
         or quote.primary_price_american != primary
         or quote.secondary_price_american != secondary
     ):
         return MarketQuoteUnavailable(
-            "board quote differs from the latest complete bookmaker snapshot; rebuild board"
+            "board quote does not match the displayed book's snapshot at board build; "
+            "rebuild board"
         )
+    moved = _material_move_since_board(observations, quote, cutoff, cell_line, common)
+    if moved is not None:
+        return MarketQuoteUnavailable(moved)
     return replace(quote, method=BOARD_QUOTE_METHOD)
+
+
+def _board_built_cutoff(board: dict[str, Any], board_time: datetime) -> datetime:
+    """Board build time (falls back to the board quote time for older boards)."""
+    raw = board.get("board_built_utc")
+    try:
+        built = datetime.fromisoformat(str(raw)) if raw else None
+    except ValueError:
+        built = None
+    if built is None or built.utcoffset() is None:
+        return board_time
+    return max(built, board_time)
+
+
+def _material_move_since_board(
+    observations: tuple[OddsObservation, ...],
+    board_quote: TwoSidedConsensus,
+    cutoff: datetime,
+    cell_line: float | None,
+    common: dict[str, Any],
+) -> str | None:
+    """Reason when the book's newer snapshot moved the board offer materially, else None."""
+    newer = tuple(obs for obs in observations if obs.provider_timestamp_utc > cutoff)
+    if not newer:
+        return None
+    latest = consensus_for_cell(observations, line=cell_line, **common)
+    if isinstance(latest, TwoSidedConsensus) and latest.quote_asof_utc > board_quote.quote_asof_utc:
+        delta = abs(latest.p_primary - board_quote.p_primary)
+        if delta > MATERIAL_NO_VIG_PROB_MOVE:
+            return (
+                f"newer bookmaker snapshot moved the price {delta * 100:.1f} pts no-vig "
+                f"(> {MATERIAL_NO_VIG_PROB_MOVE * 100:.1f}); rebuild board"
+            )
+        return None
+    if cell_line is None:
+        return None  # moneyline: no newer complete two-sided snapshot to compare
+    any_line = consensus_for_cell(observations, line=None, **common)
+    if (
+        isinstance(any_line, TwoSidedConsensus)
+        and any_line.line is not None
+        and any_line.quote_asof_utc > board_quote.quote_asof_utc
+        and abs(any_line.line - cell_line) >= MATERIAL_LINE_MOVE_POINTS
+    ):
+        return (
+            f"newer bookmaker snapshot moved the line {cell_line:g} -> {any_line.line:g}; "
+            "rebuild board"
+        )
+    return None
 
 
 def _build_pick_row(

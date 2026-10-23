@@ -91,3 +91,26 @@ def test_line_without_prediction_is_never_home() -> None:
     assert p["best_edge_side"] == "no_prediction"
     assert p["moneyline_best_edge_side"] == NO_LINE  # no ML prices displayed
     assert p["spread_side"] == "no_prediction"
+
+
+def test_dedicated_spread_and_total_side_fields() -> None:
+    p = _bal_at_buf()
+    publish_projection_sides(p)
+    # Headline stays the spread (backward compatible); the total side is not lost.
+    assert p["best_edge_side"] == "home_cover"
+    assert p["spread_best_edge_side"] == "home_cover"
+    assert p["spread_best_edge_side_basis"] == "projection_vs_line"
+    assert p["total_best_edge_side"] == "under"
+    assert p["total_best_edge_side_basis"] == "projection_vs_line"
+    assert p["segments"]["1H"]["total_best_edge_side"] == "over"  # 25.0 > 23.5
+    assert p["segments"]["1Q"]["total_best_edge_side"] == NO_LINE
+
+
+def test_edge_based_headline_side_is_kept_for_its_market() -> None:
+    p = _bal_at_buf()
+    p["best_edge_side"] = "under"  # edge path chose the total
+    publish_projection_sides(p)
+    assert p["total_best_edge_side"] == "under"
+    assert p["total_best_edge_side_basis"] == "edge"
+    assert p["spread_best_edge_side"] == "home_cover"
+    assert p["spread_best_edge_side_basis"] == "projection_vs_line"

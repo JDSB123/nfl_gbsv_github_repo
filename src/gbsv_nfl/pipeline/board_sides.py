@@ -101,9 +101,30 @@ def _fill(row: dict[str, Any], key: str, side: str) -> None:
     row[f"{key}_basis"] = side if side in _NO_SIDE else BASIS_PROJECTION
 
 
+_SPREAD_SIDES = ("home_cover", "away_cover")
+_TOTAL_SIDES = ("over", "under")
+
+
 def publish_row_sides(row: dict[str, Any]) -> None:
+    """Publish per-market sides.
+
+    ``best_edge_side`` stays the single headline (spread first, then total) for existing
+    consumers. ``spread_best_edge_side`` and ``total_best_edge_side`` are dedicated
+    per-market fields (with ``*_basis``) so the total side is never lost when the
+    headline picks the spread.
+    """
     sides = projection_sides(row)
+    prior = row.get("best_edge_side")
     row.update(sides)
+    for key, allowed in (
+        ("spread_best_edge_side", _SPREAD_SIDES),
+        ("total_best_edge_side", _TOTAL_SIDES),
+    ):
+        existing = row.get(key)
+        if existing not in allowed:
+            row[key] = prior if prior in allowed else None
+    _fill(row, "spread_best_edge_side", sides["spread_side"])
+    _fill(row, "total_best_edge_side", sides["total_side"])
     headline = next(
         (sides[k] for k in ("spread_side", "total_side") if sides[k] not in _NO_SIDE),
         NO_PREDICTION if NO_PREDICTION in (sides["spread_side"], sides["total_side"]) else NO_LINE,

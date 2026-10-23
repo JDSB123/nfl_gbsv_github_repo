@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date, generate_freshness_report
+from gbsv_nfl.evaluation.stats_card_source import STATS_DERIVED_TARGETS
 from gbsv_nfl.storage.observation_store import create_observation_store
 
 TARGETS_BY_SEGMENT: dict[str, tuple[str, ...]] = {
@@ -237,7 +238,10 @@ def _validate_predictions(
         seen.add(key)
         if not isinstance(quality, str) or not quality:
             missing_quality += 1
-        elif quality.endswith("_stub"):
+        elif quality.endswith("_stub") and target not in STATS_DERIVED_TARGETS:
+            # STATS_DERIVED_TARGETS are served from the validated stats derivation
+            # (``stats_derived_validated_v1``), not the stub artifact; their artifact
+            # quality label is stale and must not be reported as a stub blocker.
             stub_targets.add(target)
         if "clv" in row:
             clv_values.append(row.get("clv"))

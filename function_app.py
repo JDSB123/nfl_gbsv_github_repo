@@ -249,6 +249,49 @@ def _run_scheduled_odds_ingestion(
         if lock is not None:
             lock.release()
 
+    # Hourly capture landed: rebuild the board so the card's displayed quotes match the
+    # newest snapshots. Forced pregame captures are followed by model_pipeline_timer's own
+    # refresh, so only the plain hourly pull triggers this.
+    if force_reason is None and result.get("captured") is not None and container is not None:
+        _board_refresh_after_capture(settings, container)
+
+
+def _board_refresh_after_capture(settings: Settings, container: Any) -> dict[str, Any]:
+    """Board-only rebuild under the model-pipeline lease; never raises, never waits.
+
+    A held lease (a running train/predict or another board build) skips the rebuild so
+    in-progress pipeline work is never disrupted; the card still serves the previous
+    board's quotes unless a newer snapshot moved them materially.
+    """
+    from gbsv_nfl.concurrency.locks import DistributedLock, LockAcquisitionError, lock_blob_name
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.pipeline.timers import _refresh_prediction_board_lean
+
+    try:
+        lock = DistributedLock(
+            cast(Any, container.get_blob_client(lock_blob_name(MODEL_PIPELINE_LOCK_SCOPE))),
+            MODEL_PIPELINE_LOCK_SCOPE,
+            duration_seconds=60,
+        )
+        lock.acquire(wait=False)
+    except LockAcquisitionError as error:
+        logger.info("POST_CAPTURE_BOARD_REFRESH skipped: model pipeline lock held: %s", error)
+        return {"status": "skipped", "reason": "lock_held"}
+    except Exception as error:
+        logger.warning("POST_CAPTURE_BOARD_REFRESH skipped: lock unavailable: %s", error)
+        return {"status": "skipped", "reason": "lock_unavailable"}
+    try:
+        result = _refresh_prediction_board_lean(
+            settings, get_current_nfl_season(), reason="post_hourly_odds_capture"
+        )
+        logger.info("POST_CAPTURE_BOARD_REFRESH: run_id=%s", result.get("run_id"))
+        return result
+    except Exception as error:
+        logger.exception("POST_CAPTURE_BOARD_REFRESH failed: %s", safe_error_text(error))
+        return {"status": "failed", "error": safe_error_text(error, limit=200)}
+    finally:
+        lock.release()
+
 
 _DATA_UPLOAD_BLOB_PATTERN = re.compile(
     r"^(silver/odds_observations\.sqlite3|pipeline/\d{4}-\d{2}-\d{2}/"

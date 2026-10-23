@@ -649,7 +649,7 @@ def test_production_card_blocks_a_board_quote_superseded_by_a_new_snapshot() -> 
         research_line=None,
     )
     assert isinstance(result, MarketQuoteUnavailable)
-    assert "differs from the latest" in result.reason
+    assert "newer bookmaker snapshot moved the price" in result.reason
 
 
 def test_ledger_profit_weights_each_graded_stake_and_excludes_pending_stakes() -> None:
