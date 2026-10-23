@@ -683,8 +683,18 @@ def _run_refresh_slot(
             window_key,
             result.get("status"),
         )
+        # A refresh predict bootstraps a train when the cached model is unusable; if
+        # that train hits its budget it must resume like a kickoff/daily train does.
+        resume = _schedule_train_resume(container, season, now, result)
         _schedule_publication_retry(container, season, now, result)
-        return {"window_type": "refresh", "window_key": window_key, "result": result}
+        out: dict[str, Any] = {
+            "window_type": "refresh",
+            "window_key": window_key,
+            "result": result,
+        }
+        if resume is not None:
+            out["train_resume_request_id"] = resume.get("request_id")
+        return out
     except Exception as error:
         logger.exception("PIPELINE_WINDOW_FAILED: type=refresh, window=%s", window_key)
         return {

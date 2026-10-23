@@ -29,6 +29,24 @@ STATS_VALIDATION_REASON = (
     "Statistics projection requires validation after the QB identity correction; "
     "market-input artifact promotion evidence does not validate this model."
 )
+# Targets whose stats-only derivation passed the 2026-10-22 walk-forward backtest
+# (scripts/research/stub_targets_20261022; docs/audits/STUB_TARGETS_2026-10-22.md):
+# tuned on 2018-2022 folds, 2023-2025 not worse than the current derivation and better
+# than the base rate / training mean, 2026 holdout better than naive. The derivation is
+# the card's existing one (FG: platt_margin_2018_2022 on the stats margin; 1H/1Q: the
+# board's segment score distribution). Accuracy is validated; skill versus the line is
+# NOT (FG win prob loses to the no-vig close on 2023-2025), so these rows publish the
+# probability and edge as research and never become leans or stakes.
+# over_1q is absent: its 2026 holdout was worse than the training mean.
+STATS_DERIVED_QUALITY = "stats_derived_validated_v1"
+STATS_DERIVED_STATUS = "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
+STATS_DERIVED_TARGETS = frozenset(
+    {"home_win", "fg_home_win", "home_win_1h", "home_win_1q", "away_team_total_1q"}
+)
+STATS_DERIVED_REASON = (
+    "stats-derived probability validated for accuracy (walk-forward 2018-2022, holdouts "
+    "2023-2025 and 2026); not proven against the line, research only"
+)
 # Compatibility name for the card's stats provenance; it never grants promotion.
 STATS_QUALITY = STATS_UNVALIDATED_QUALITY
 ML_FROM_SCORE = "normal_cdf_of_predicted_margin"
@@ -214,9 +232,21 @@ def overlay_stats_predictions(
                 "artifact_feature_family": base.get("model_feature_family"),
                 "artifact_model_quality": base.get("model_quality"),
                 "artifact_model_quality_blockers": base.get("model_quality_blockers"),
-                "model_quality": STATS_UNVALIDATED_QUALITY,
-                "model_quality_blockers": [STATS_VALIDATION_REASON],
-                "projection_validation_status": "REQUIRES_REVALIDATION",
+                "model_quality": (
+                    STATS_DERIVED_QUALITY
+                    if target in STATS_DERIVED_TARGETS
+                    else STATS_UNVALIDATED_QUALITY
+                ),
+                "model_quality_blockers": [
+                    STATS_DERIVED_REASON
+                    if target in STATS_DERIVED_TARGETS
+                    else STATS_VALIDATION_REASON
+                ],
+                "projection_validation_status": (
+                    STATS_DERIVED_STATUS
+                    if target in STATS_DERIVED_TARGETS
+                    else "REQUIRES_REVALIDATION"
+                ),
                 "market_inputs_used": bool(preview.get("market_inputs_used", False)),
             }
             if segment != "FG":  # same score + label the board shows for this segment

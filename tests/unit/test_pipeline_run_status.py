@@ -87,3 +87,54 @@ def test_daily_record_survives_later_kickoff_run_same_day(tmp_path: Path) -> Non
     assert status["last_daily_run"]["run_completed_utc"] == "2026-10-19T04:40:00+00:00"
     assert status["last_any_run"]["window_type"] == "kickoff"
     assert status["total_run_dates"] == 2
+
+
+def test_kickoff_bootstrap_and_postgame_trains_count_as_last_daily_run(tmp_path: Path) -> None:
+    _, c = _fake(
+        {
+            "pipeline/2026-10-19/pipeline_run.json": {
+                "window_type": "kickoff",
+                "train_models": False,
+                "run_completed_utc": "2026-10-19T20:00:00+00:00",
+            },
+            "pipeline/2026-10-19/pipeline_run_daily.json": {
+                "window_type": "kickoff-bootstrap",
+                "train_models": True,
+                "run_completed_utc": "2026-10-19T19:00:00+00:00",
+            },
+            "pipeline/2026-10-17/pipeline_run.json": {
+                "window_type": "daily",
+                "train_models": True,
+                "run_completed_utc": "2026-10-17T05:00:00+00:00",
+            },
+        }
+    )
+    out = collect_pipeline_status(tmp_path, c, now_utc=NOW)
+    assert out["last_daily_run"]["window_type"] == "kickoff-bootstrap"
+    assert out["last_daily_run"]["date_dir"] == "2026-10-19"
+
+
+def test_train_flag_counts_even_without_daily_window_type(tmp_path: Path) -> None:
+    _, c = _fake(
+        {
+            "pipeline/2026-10-19/pipeline_run_daily.json": {
+                "window_type": "postgame",
+                "train_models": True,
+            },
+            "pipeline/2026-10-18/pipeline_run.json": {"window_type": "daily"},
+        }
+    )
+    out = collect_pipeline_status(tmp_path, c, now_utc=NOW)
+    assert out["last_daily_run"]["date_dir"] == "2026-10-19"
+
+
+def test_predict_only_runs_do_not_count_as_daily(tmp_path: Path) -> None:
+    _, c = _fake(
+        {
+            "pipeline/2026-10-19/pipeline_run.json": {
+                "window_type": "kickoff",
+                "train_models": False,
+            },
+        }
+    )
+    assert collect_pipeline_status(tmp_path, c, now_utc=NOW)["last_daily_run"] is None

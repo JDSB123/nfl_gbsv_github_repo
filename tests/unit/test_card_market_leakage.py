@@ -46,11 +46,16 @@ def test_all_artifact_quality_labels_are_isolated_from_stats_validation() -> Non
     assert card["home_cover"]["model_quality"] == STATS_QUALITY
     assert card["home_cover"]["artifact_model_quality"] == "candidate_v2_ridgecv_market_anchor"
     assert card["home_cover"]["market_inputs_used"] is False
-    assert card["home_win"]["model_quality"] == STATS_QUALITY
+    # home_win passed the stats-derivation backtest: validated accuracy, never promotable.
+    assert card["home_win"]["model_quality"] == "stats_derived_validated_v1"
+    assert card["home_win"]["projection_validation_status"] == (
+        "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
+    )
     assert card["home_win"]["artifact_model_quality"] == "walk_forward_x"
+    assert card["home_cover"]["projection_validation_status"] == "REQUIRES_REVALIDATION"
+    assert card["home_cover"]["model_quality"].endswith("_stub")
     for row in card.values():
-        assert row["projection_validation_status"] == "REQUIRES_REVALIDATION"
-        assert row["model_quality"].endswith("_stub")
+        assert row["model_quality"] != "walk_forward_x"
         assert row["model_quality_blockers"]
 
 

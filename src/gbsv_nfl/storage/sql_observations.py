@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from collections.abc import Collection, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,23 @@ from typing import TYPE_CHECKING, Any
 
 from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 from gbsv_nfl.storage.observations import ObservationWriteResult, SilverWriteResult
+
+
+def typed_values(observation: OddsObservation) -> tuple[str, str, str, str, str, str]:
+    """Typed-column values matching ``_TYPED_SET``'s JSON_VALUE projection exactly."""
+    # The exact string JSON_VALUE('$.provider_timestamp_utc') would read back.
+    ts = json.loads(observation.model_dump_json(include={"provider_timestamp_utc"}))[
+        "provider_timestamp_utc"
+    ]
+    return (
+        observation.bookmaker,
+        str(observation.segment),
+        str(observation.market),
+        observation.side,
+        "true" if observation.is_live else "false",
+        str(ts),
+    )
+
 
 if TYPE_CHECKING:
     import pyodbc
@@ -394,8 +412,47 @@ class SqlObservationStore:
         inserted_count = 0
         duplicate_count = 0
         
+        typed = self._typed_columns_added(cursor)
         for observation in rows:
-            # Use MERGE for upsert
+            # Use MERGE for upsert. Typed columns are written in the same statement:
+            # a row whose quote_ts is NULL is invisible to the ranked board/card read,
+            # so it must never depend on a later best-effort UPDATE (2026-10-22).
+            if typed:
+                cursor.execute(
+                    """
+                MERGE INTO odds_observations AS target
+                USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)) AS source (
+                    observation_id, provider_timestamp_date, observation_json,
+                    bookmaker, segment, market, side, is_live, quote_ts
+                )
+                ON target.observation_id = source.observation_id
+                WHEN NOT MATCHED THEN
+                    INSERT (observation_id, provider_timestamp_date, observation_json,
+                        bookmaker, segment, market, side, is_live, quote_ts)
+                    VALUES (
+                        source.observation_id,
+                        source.provider_timestamp_date,
+                        source.observation_json,
+                        source.bookmaker,
+                        source.segment,
+                        source.market,
+                        source.side,
+                        source.is_live,
+                        TRY_CONVERT(datetimeoffset(7), source.quote_ts, 127)
+                    );
+                """,
+                    (
+                        observation.observation_id,
+                        observation.provider_timestamp_utc.date().isoformat(),
+                        observation.model_dump_json(),
+                        *typed_values(observation),
+                    ),
+                )
+                if cursor.rowcount > 0:
+                    inserted_count += 1
+                else:
+                    duplicate_count += 1
+                continue
             cursor.execute(
                 """
                 MERGE INTO odds_observations AS target
@@ -647,10 +704,62 @@ class SqlObservationStore:
                 start_utc, end_utc, game_ids=game_ids, order_by_game=order_by_game
             )
             return
-        for row in cursor:
-            obs = OddsObservation.model_validate_json(row[0])
+        if not reduced:
+            for row in cursor:
+                obs = OddsObservation.model_validate_json(row[0])
+                if start <= obs.provider_timestamp_utc <= end:
+                    yield obs
+            return
+        ranked = [row[0] for row in cursor]
+        # The rank only sees rows whose typed columns are filled. A row left with
+        # quote_ts NULL (fill raced a writer, failed, or predates the column) would
+        # otherwise vanish from the board and card while still being the freshest
+        # quote: the card then reports "two-sided market quote is missing" for games
+        # the board still shows from older rows. Read those rows explicitly.
+        untyped = self._untyped_rows(cursor, [str(i) for i in ids_params], dates)
+        if untyped:
+            logger.warning(
+                "SQL observation read: %d rows with NULL quote_ts included for %d games",
+                sum(len(v) for v in untyped.values()),
+                len(untyped),
+            )
+        for raw in ranked:
+            obs = OddsObservation.model_validate_json(raw)
+            if order_by_game and obs.game_id in untyped:
+                # Keep each game's rows contiguous for per-game consumers.
+                for extra in untyped.pop(obs.game_id):
+                    if start <= extra.provider_timestamp_utc <= end and not extra.is_live:
+                        yield extra
             if start <= obs.provider_timestamp_utc <= end:
                 yield obs
+        for extras in untyped.values():
+            for extra in extras:
+                if start <= extra.provider_timestamp_utc <= end and not extra.is_live:
+                    yield extra
+
+    def _untyped_rows(
+        self, cursor: Any, game_ids: list[str], dates: list[str]
+    ) -> dict[str, list[OddsObservation]]:
+        """Rows of these games/dates whose typed columns are still NULL (index seek)."""
+        if not game_ids or not dates:
+            return {}
+        id_marks = ",".join("?" for _ in game_ids)
+        date_marks = ",".join("?" for _ in dates)
+        try:
+            cursor.execute(
+                "SELECT observation_json FROM odds_observations "
+                f"WHERE game_id IN ({id_marks}) AND provider_timestamp_date IN ({date_marks}) "
+                "AND quote_ts IS NULL ORDER BY observation_id",
+                (*game_ids, *dates),
+            )
+            out: dict[str, list[OddsObservation]] = {}
+            for row in cursor:
+                obs = OddsObservation.model_validate_json(row[0])
+                out.setdefault(obs.game_id, []).append(obs)
+            return out
+        except Exception:
+            logger.warning("untyped observation read failed", exc_info=True)
+            return {}
 
     def all(self) -> tuple[OddsObservation, ...]:
         """Retrieve all observations (use with caution for large datasets)."""

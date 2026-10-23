@@ -1,0 +1,93 @@
+"""Every displayed line publishes a side from predicted score vs line (never default home)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from gbsv_nfl.pipeline.board_sides import NO_LINE, publish_projection_sides
+
+
+def _bal_at_buf() -> dict[str, Any]:
+    # Future-week game: 6-week-old quote, so board_stale nulled every edge/side.
+    return {
+        "predicted_home_score": 27.0,
+        "predicted_away_score": 21.26,
+        "predicted_margin": 5.74,
+        "predicted_total": 48.26,
+        "market_home_spread": -2.5,
+        "market_total": 51.5,
+        "market_home_ml": -154,
+        "market_away_ml": 130,
+        "best_edge_side": None,
+        "moneyline_best_edge_side": None,
+        "home_team_total_line": 26.5,
+        "away_team_total_line": 24.5,
+        "predicted_home_team_score": 27.0,
+        "predicted_away_team_score": 21.26,
+        "home_team_total_best_edge_side": None,
+        "away_team_total_best_edge_side": None,
+        "segments": {
+            "1H": {
+                "predicted_home_score": 12.0,
+                "predicted_away_score": 13.0,
+                "market_home_spread": 1.5,
+                "market_total": 23.5,
+                "market_home_ml": 105,
+                "market_away_ml": -125,
+                "best_edge_side": None,
+                "moneyline_best_edge_side": None,
+            },
+            "1Q": {
+                "predicted_home_score": 4.0,
+                "predicted_away_score": 3.5,
+                "market_home_spread": None,
+                "market_total": None,
+                "best_edge_side": None,
+                "moneyline_best_edge_side": None,
+            },
+        },
+    }
+
+
+def test_sides_published_when_edges_withheld() -> None:
+    p = _bal_at_buf()
+    publish_projection_sides(p)
+    assert p["spread_side"] == "home_cover"  # 5.74 - 2.5 > 0
+    assert p["total_side"] == "under"  # 48.26 < 51.5
+    assert p["best_edge_side"] == "home_cover"
+    assert p["best_edge_side_basis"] == "projection_vs_line"
+    assert p["moneyline_best_edge_side"] == "home_ml"
+    assert p["home_team_total_best_edge_side"] == "over"
+    assert p["away_team_total_best_edge_side"] == "under"
+    h1 = p["segments"]["1H"]
+    assert h1["best_edge_side"] == "home_cover"  # margin -1 + 1.5 > 0
+    assert h1["moneyline_best_edge_side"] == "away_ml"
+    assert h1["total_side"] == "over"
+
+
+def test_no_line_is_no_line_not_home() -> None:
+    p = _bal_at_buf()
+    publish_projection_sides(p)
+    q1 = p["segments"]["1Q"]
+    assert q1["best_edge_side"] == NO_LINE
+    assert q1["moneyline_best_edge_side"] == NO_LINE
+    assert q1["home_team_total_best_edge_side"] == NO_LINE
+    assert q1["best_edge_side_basis"] == NO_LINE
+
+
+def test_edge_based_side_is_kept() -> None:
+    p = _bal_at_buf()
+    p["best_edge_side"] = "under"
+    p["moneyline_best_edge_side"] = "home_ml"
+    publish_projection_sides(p)
+    assert p["best_edge_side"] == "under"
+    assert p["best_edge_side_basis"] == "edge"
+    assert p["moneyline_best_edge_side_basis"] == "edge"
+
+
+def test_line_without_prediction_is_never_home() -> None:
+    p: dict[str, Any] = {"market_home_spread": -3.0, "market_total": 44.0, "best_edge_side": None}
+    publish_projection_sides(p)
+    assert p["best_edge_side"] == "no_prediction"
+    assert p["moneyline_best_edge_side"] == NO_LINE  # no ML prices displayed
+    assert p["spread_side"] == "no_prediction"

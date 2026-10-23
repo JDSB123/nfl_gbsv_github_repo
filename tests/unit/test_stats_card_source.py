@@ -94,7 +94,9 @@ def test_market_artifact_promotion_cannot_validate_the_stats_projection() -> Non
     )
     stats = overlay_stats_predictions({"g1": {"home_win": candidate}}, BOARD, ["g1"])
     model = _public_model_diagnostic(stats["g1"]["home_win"], {"metrics": {"clv": 0.04}})
-    assert model["quality"] == STATS_UNVALIDATED_QUALITY
+    # The stats derivation's own backtest label, never the market artifact's CLV label.
+    assert model["quality"] == "stats_derived_validated_v1"
+    assert model["quality"] != CLV_CANDIDATE_QUALITY
     assert model["artifact_model_quality"] == CLV_CANDIDATE_QUALITY
     assert model["quality_metrics"] == {}
     assert model["artifact_quality_metrics"] == {"clv": 0.04}

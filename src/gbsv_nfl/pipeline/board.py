@@ -36,6 +36,7 @@ from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
     build_preview_segments,
 )
+from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import ForecastPick, load_snapshot, pick_forecast
@@ -247,6 +248,7 @@ def run_prediction_board(
         except Exception as error:
             entry["preview"]["segments_error"] = type(error).__name__
         suppress_stale_edges(entry["preview"], entry["cells"], now)
+        publish_projection_sides(entry["preview"])
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),

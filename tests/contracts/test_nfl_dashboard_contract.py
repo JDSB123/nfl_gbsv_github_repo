@@ -43,6 +43,14 @@ CONTRACT_CELLS = {(segment, market) for segment in SEGMENTS for market in MARKET
 NO_QUOTE_CELL = ("1Q", "home_team_total")
 NO_MODEL_CELL = ("1H", "away_team_total")
 QUOTED_RESEARCH_CELLS = CONTRACT_CELLS - {NO_QUOTE_CELL, NO_MODEL_CELL}
+# Targets whose stats derivation passed the 2026-10-22 backtest: PASS research rows,
+# never leans or stakes (stats_card_source.STATS_DERIVED_TARGETS).
+DERIVED_CELLS = {
+    ("FG", "moneyline"),
+    ("1H", "moneyline"),
+    ("1Q", "moneyline"),
+    ("1Q", "away_team_total"),
+}
 STATS_FAMILY = "stats_ensemble_v5_joint"
 REVALIDATION_REASON = (
     "statistics projection requires its own validation after the QB identity correction"
@@ -330,7 +338,8 @@ def test_pick_card_top_level_structure(sample_card_payload: dict[str, Any]) -> N
     assert card["pick_count"] == len(card["picks"]) == 0
     assert card["tracking_lean_count"] == len(card["tracking_leans"]) == 0
     assert card["official_bet_count"] == len(card["official_bets"]) == 0
-    assert card["blocked_count"] == len(card["games"]) == 15
+    assert len(card["games"]) == 15
+    assert card["blocked_count"] == 15 - len(DERIVED_CELLS & QUOTED_RESEARCH_CELLS)
     assert card["staking_policy"] == "PASS"
 
 
@@ -389,6 +398,14 @@ def test_blocked_pick_has_block_reasons_array(sample_card_payload: dict[str, Any
     rows = _rows(sample_card_payload)
     diagnostics = _diagnostics(sample_card_payload)
     for cell, row in rows.items():
+        if cell in DERIVED_CELLS and cell in QUOTED_RESEARCH_CELLS:
+            assert row["decision"] == "PASS"
+            assert "not proven against the line" in row["reason"]
+            assert (
+                diagnostics[cell]["model"]["projection_validation_status"]
+                == "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
+            )
+            continue
         assert row["decision"] == "DATA_QUALITY_BLOCK"
         assert row["block_reasons"] == [row["reason"]]
         assert isinstance(row["reason"], str) and row["reason"]
@@ -455,7 +472,9 @@ def test_pick_card_respects_decision_semantics(
     assert card["official_bet_count"] == 0 and card["official_bets"] == []
     assert card["tracking_lean_count"] == 0 and card["tracking_leans"] == []
     assert card["pick_count"] == 0 and card["picks"] == []
-    assert {row["decision"] for row in _rows(card).values()} == {"DATA_QUALITY_BLOCK"}
+    decisions = {cell: row["decision"] for cell, row in _rows(card).items()}
+    assert {d for c, d in decisions.items() if c not in DERIVED_CELLS} == {"DATA_QUALITY_BLOCK"}
+    assert {d for c, d in decisions.items() if c in DERIVED_CELLS} <= {"PASS"}
     assert card["staking_override_status"] == (
         "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE" if unlock_staking else "NOT_REQUESTED"
     )

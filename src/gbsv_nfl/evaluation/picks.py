@@ -31,7 +31,12 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
-from gbsv_nfl.evaluation.stats_card_source import STATS_SOURCE, overlay_stats_predictions
+from gbsv_nfl.evaluation.stats_card_source import (
+    STATS_DERIVED_REASON,
+    STATS_DERIVED_STATUS,
+    STATS_SOURCE,
+    overlay_stats_predictions,
+)
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
@@ -1507,6 +1512,11 @@ def _score_row(
             if prediction.get("projection_validation_status") == "REQUIRES_REVALIDATION"
             else "model quality is not promotable"
         )
+    elif prediction.get("projection_validation_status") == STATS_DERIVED_STATUS:
+        # Accuracy-validated stats derivation, unproven against the line: show the
+        # probability and edge, never a lean or a stake.
+        decision = "PASS"
+        reason = STATS_DERIVED_REASON
     elif is_regression and not clv_validated and edge >= MIN_TRACKING_EDGE:
         decision = "DATA_QUALITY_BLOCK"
         reason = "regression model lacks market-relative validation; research lean disabled"

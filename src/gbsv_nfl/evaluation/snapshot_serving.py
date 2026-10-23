@@ -16,6 +16,15 @@ def _utc(value: Any) -> datetime | None:
     return result.astimezone(UTC) if result.utcoffset() is not None else None
 
 
+def _quote_reason(quote_time: datetime | None, age: float | None, limit: float) -> str:
+    """Name the exact quote failure; one combined phrase hid which check fired."""
+    if quote_time is None or age is None:
+        return "two-sided market quote is missing"
+    if age < 0:
+        return "two-sided market quote is future-dated"
+    return f"two-sided market quote is stale (older than {limit / 3600:g}h)"
+
+
 def serve_pick_card(
     payload: dict[str, Any], now: datetime, *, max_snapshot_age_seconds: float
 ) -> dict[str, Any]:
@@ -65,7 +74,7 @@ def serve_pick_card(
         elif kickoff <= now:
             reasons.append("game has started; pregame recommendation expired")
         if not quote_fresh:
-            reasons.append("two-sided market quote is missing, stale, or future-dated")
+            reasons.append(_quote_reason(quote_time, quote_age, quote_limit))
         row["quote_age_seconds"] = quote_age
         row["serving_eligible"] = not reasons
         row["serving_block_reasons"] = reasons

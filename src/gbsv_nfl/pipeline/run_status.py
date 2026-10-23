@@ -103,9 +103,24 @@ def collect_pipeline_status(
             (r for r in ordered if str(r.get("window_type") or "").startswith(prefix)), None
         )
 
+    def last_train() -> dict[str, Any] | None:
+        # Any completed training run refreshes the model: the nightly daily window,
+        # manual/post-game train requests (``daily:manual``) and a kickoff/refresh
+        # predict that had to bootstrap a train (``kickoff-bootstrap``).
+        return next(
+            (
+                r
+                for r in ordered
+                if r.get("train_models") is True
+                or str(r.get("window_type") or "").startswith("daily")
+                or str(r.get("window_type") or "").endswith("-bootstrap")
+            ),
+            None,
+        )
+
     return {
         "status": "ok",
-        "last_daily_run": first("daily"),
+        "last_daily_run": last_train(),
         "last_kickoff_run": first("kickoff"),
         "last_any_run": ordered[0],
         "total_run_dates": len({r["date_dir"] for r in ordered}),

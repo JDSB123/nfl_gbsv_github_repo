@@ -115,3 +115,41 @@ def test_refresh_slot_runs_predict_window_with_weather_cap() -> None:
     assert out is not None and out["window_key"] == "refresh:2026:2026-10-22-12"
     assert run.call_args.kwargs["window_key"].startswith("refresh:")  # predict, not daily:
     settings.model_copy.assert_called_once_with(update={"weather_venue_limit": 10})
+
+
+def test_refresh_slot_queues_train_resume_when_bootstrap_train_defers() -> None:
+    sched = MagicMock()
+    sched.return_value.fetch.return_value.records = [_rec(TNF)]
+    settings = MagicMock()
+    settings.weather_venue_limit = None
+    settings.weather_venue_limit_per_run = 10
+    now = datetime(2026, 10, 22, 17, 2, tzinfo=UTC)
+    c = FakeContainer()
+    deferred = {"status": "deferred", "attempt": 1, "window_key": "refresh:2026:x"}
+    with (
+        patch.object(timers, "NflverseSchedules", sched),
+        patch.object(timers, "run_model_pipeline_with_idempotency", return_value=deferred),
+    ):
+        out = timers._run_refresh_slot(settings, 2026, now, c, MagicMock())
+    assert out is not None and out.get("train_resume_request_id")
+    pending = [n for n in c.blobs if n.startswith("pipeline-requests/v1/pending/")]
+    assert len(pending) == 1
+
+
+def test_refresh_slot_does_not_queue_resume_when_completed() -> None:
+    sched = MagicMock()
+    sched.return_value.fetch.return_value.records = [_rec(TNF)]
+    settings = MagicMock()
+    settings.weather_venue_limit = None
+    settings.weather_venue_limit_per_run = 10
+    now = datetime(2026, 10, 22, 17, 2, tzinfo=UTC)
+    c = FakeContainer()
+    with (
+        patch.object(timers, "NflverseSchedules", sched),
+        patch.object(
+            timers, "run_model_pipeline_with_idempotency", return_value={"status": "executed"}
+        ),
+    ):
+        out = timers._run_refresh_slot(settings, 2026, now, c, MagicMock())
+    assert out is not None and "train_resume_request_id" not in out
+    assert not [n for n in c.blobs if n.startswith("pipeline-requests/v1/pending/")]
