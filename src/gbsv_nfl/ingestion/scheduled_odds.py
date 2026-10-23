@@ -10,6 +10,7 @@ from typing import Any
 
 from gbsv_nfl.ingestion.odds_snapshot import (
     OddsSnapshotMultiIngestion,
+    capture_featured_slate_odds,
     capture_next_odds_snapshots,
     capture_next_odds_snapshots_enhanced,
 )
@@ -232,6 +233,22 @@ def run_scheduled_ingestion(
             max_events=config.max_events_per_run,
             now_utc=now,
         )
+
+    # Detail capture covers only the nearest ``max_events`` kickoffs; refresh FG quotes for
+    # every other listed game (future weeks) with one sport-wide request so the board never
+    # serves months-old prints when fresher quotes are a single call away. Best effort.
+    try:
+        featured = capture_featured_slate_odds(
+            adapter,
+            schedule.records,
+            create_observation_store(settings.gbsv_nfl_data_dir, settings=settings),
+            region=config.regions,
+            now_utc=now,
+            exclude_game_ids=frozenset(item.game_id for item in captured.captured),
+        )
+        logger.info("FEATURED_SLATE_CAPTURE: %s", featured.as_dict())
+    except Exception as error:
+        logger.warning("FEATURED_SLATE_CAPTURE failed: %s: %s", type(error).__name__, error)
 
     # Extract remaining quota if available from the last response
     quota_remaining: int | None = None

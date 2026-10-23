@@ -114,3 +114,40 @@ def test_edge_based_headline_side_is_kept_for_its_market() -> None:
     assert p["total_best_edge_side_basis"] == "edge"
     assert p["spread_best_edge_side"] == "home_cover"
     assert p["spread_best_edge_side_basis"] == "projection_vs_line"
+
+
+def test_moneyline_side_is_projection_vs_displayed_price_not_projected_winner() -> None:
+    # IND @ MIN 2026-10-23: model makes MIN a 67.5% favourite but the displayed -286/+241
+    # prices MIN at 71.6% no-vig, so the underpriced side is IND (the card's pick).
+    row: dict[str, Any] = {
+        "predicted_home_score": 25.2,
+        "predicted_away_score": 19.3,
+        "home_win_prob": 0.6751,
+        "market_home_ml": -286,
+        "market_away_ml": 241,
+        "market_home_ml_prob": 0.7164,
+        "moneyline_best_edge_side": None,
+    }
+    publish_projection_sides(row)
+    assert row["moneyline_side"] == "away_ml"
+    assert row["moneyline_best_edge_side"] == "away_ml"
+    row2 = dict(row, home_win_prob=0.80, moneyline_best_edge_side=None)
+    publish_projection_sides(row2)
+    assert row2["moneyline_side"] == "home_ml"
+
+
+def test_moneyline_side_matches_card_rule() -> None:
+    from gbsv_nfl.pipeline.board_sides import projection_sides
+
+    for p_model, p_market in ((0.55, 0.60), (0.62, 0.58), (0.30, 0.37), (0.45, 0.40)):
+        side = projection_sides(
+            {
+                "predicted_margin": 3.0,
+                "home_win_prob": p_model,
+                "market_home_ml": -150,
+                "market_away_ml": 130,
+                "market_home_ml_prob": p_market,
+            }
+        )["moneyline_side"]
+        home_edge, away_edge = p_model - p_market, (1 - p_model) - (1 - p_market)
+        assert side == ("home_ml" if home_edge >= away_edge else "away_ml")

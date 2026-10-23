@@ -26,7 +26,19 @@ def test_derived_target_set_matches_backtest_outcome() -> None:
         "home_win_1h",
         "home_win_1q",
         "away_team_total_1q",
+        # 2026-10-23 revalidation after the QB identity correction
+        "home_cover",
+        "over",
+        "away_team_total",
+        "over_1h",
+        "home_team_total_1h",
+        "away_team_total_1h",
+        "home_team_total_1q",
     } == STATS_DERIVED_TARGETS
+    # Failed the 2026-10-23 revalidation: stay stubs (blocked).
+    assert not {"home_team_total", "home_cover_1h", "home_cover_1q", "over_1q"} & (
+        STATS_DERIVED_TARGETS
+    )
     assert not STATS_DERIVED_QUALITY.endswith("_stub")
     assert STATS_UNVALIDATED_QUALITY.endswith("_stub")
 

@@ -14,6 +14,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN
+
 NO_LINE = "no_line"
 NO_PREDICTION = "no_prediction"
 PUSH = "push"
@@ -52,6 +54,37 @@ def _total(row: dict[str, Any]) -> float | None:
     return None if h is None or a is None else h + a
 
 
+def _american_implied(price: float) -> float:
+    return 100.0 / (price + 100.0) if price > 0 else -price / (-price + 100.0)
+
+
+def _ml_value_diff(row: dict[str, Any]) -> float | None:
+    """Model home win prob minus the displayed price's no-vig home prob.
+
+    The moneyline side is priced like every other side: the stats-only projection (its
+    win probability, derived from the predicted score) against the price shown. The side
+    is the team the projection says is underpriced, which is the same rule the pick card
+    uses (``p_model_home`` vs ``p_market_home_no_vig`` on the board's displayed quote), so
+    board and card always agree. Picking the projected winner instead disagreed with the
+    card whenever a favourite was priced above its projected win probability.
+    """
+    p_model = _num(row.get("home_win_prob"))
+    if p_model is None:
+        # Same fallback as the card (``normal_cdf_of_predicted_margin``).
+        margin = _margin(row)
+        if margin is None:
+            return None
+        p_model = 0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0))))
+    p_market = _num(row.get("market_home_ml_prob"))
+    if p_market is None:
+        home, away = _num(row.get("market_home_ml")), _num(row.get("market_away_ml"))
+        if home is None or away is None or abs(home) < 100 or abs(away) < 100:
+            return None
+        h, a = _american_implied(home), _american_implied(away)
+        p_market = h / (h + a)
+    return p_model - p_market
+
+
 def projection_sides(row: dict[str, Any]) -> dict[str, str]:
     """Side per market from predicted score vs displayed line (``no_line`` if no line)."""
     margin, total = _margin(row), _total(row)
@@ -74,7 +107,9 @@ def projection_sides(row: dict[str, Any]) -> dict[str, str]:
         or NO_PREDICTION
     )
     out["moneyline_side"] = (
-        (_sign_side(margin, "home_ml", "away_ml") or NO_PREDICTION) if has_ml else NO_LINE
+        (_sign_side(_ml_value_diff(row), "home_ml", "away_ml") or NO_PREDICTION)
+        if has_ml
+        else NO_LINE
     )
     for team in ("home", "away"):
         p = f"{team}_team_total"

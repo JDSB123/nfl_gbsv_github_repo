@@ -38,14 +38,41 @@ STATS_VALIDATION_REASON = (
 # NOT (FG win prob loses to the no-vig close on 2023-2025), so these rows publish the
 # probability and edge as research and never become leans or stakes.
 # over_1q is absent: its 2026 holdout was worse than the training mean.
+#
+# 2026-10-23 revalidation after the QB identity correction
+# (scripts/research/stats_reval_20261023; docs/audits/STATS_REVALIDATION_2026-10-23.md):
+# walk-forward from 2015, tuned on 2018-2022, frozen on <= 2022, judged on 2023-2025 (not
+# worse than naive or than the tuning period) and the 2026 holdout (beats naive) on winner
+# %, MAE, discrete NLL, Brier and calibration. Passed: FG spread/total/away team total;
+# 1H total, 1H home/away team totals; 1Q home team total. Failed (stay
+# stats_identity_revalidation_stub): FG home team total (2026 MAE worse than the training
+# mean), 1H and 1Q spread (2026 winner % not above always-home), 1Q total. The FG
+# spread/total probabilities lose to the closing line (Brier 0.262/0.256 vs 0.25), so
+# these rows are research only: probability and edge shown, never a lean or a stake.
 STATS_DERIVED_QUALITY = "stats_derived_validated_v1"
 STATS_DERIVED_STATUS = "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
-STATS_DERIVED_TARGETS = frozenset(
-    {"home_win", "fg_home_win", "home_win_1h", "home_win_1q", "away_team_total_1q"}
+STATS_REVALIDATED_20261023 = frozenset(
+    {
+        "home_cover",
+        "over",
+        "away_team_total",
+        "over_1h",
+        "home_team_total_1h",
+        "away_team_total_1h",
+        "home_team_total_1q",
+    }
+)
+STATS_DERIVED_TARGETS = (
+    frozenset({"home_win", "fg_home_win", "home_win_1h", "home_win_1q", "away_team_total_1q"})
+    | STATS_REVALIDATED_20261023
 )
 STATS_DERIVED_REASON = (
     "stats-derived probability validated for accuracy (walk-forward 2018-2022, holdouts "
     "2023-2025 and 2026); not proven against the line, research only"
+)
+# Stub targets that failed the 2026-10-23 revalidation (listed for the card/report).
+STATS_REVALIDATION_FAILED_20261023 = frozenset(
+    {"home_team_total", "home_cover_1h", "home_cover_1q", "over_1q"}
 )
 # Compatibility name for the card's stats provenance; it never grants promotion.
 STATS_QUALITY = STATS_UNVALIDATED_QUALITY
@@ -229,9 +256,7 @@ def overlay_stats_predictions(
                 "p_raw": proj.get("p_calibrated"),
                 # Same quote as the board summary for this run; never the artifact's line.
                 "line_used": board_line(preview, segment, market),
-                "board_quote": board_quote(
-                    preview, segment, market, board.get("generated_at_utc")
-                ),
+                "board_quote": board_quote(preview, segment, market, board.get("generated_at_utc")),
                 "artifact_line_used": base.get("line_used"),
                 "model_feature_family": STATS_FAMILY,
                 "projection_source": STATS_SOURCE,

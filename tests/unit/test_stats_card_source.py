@@ -71,9 +71,11 @@ def test_overlay_replaces_market_family_and_separates_validation_metadata() -> N
     assert cover["model_feature_family"] == STATS_FAMILY
     assert cover["artifact_feature_family"] == "ridgecv_market_anchor_v2_pit"
     assert math.isclose(cover["mu"], 3.7, abs_tol=1e-6)  # was -0.53 (opposite direction)
-    assert cover["model_quality"] == STATS_UNVALIDATED_QUALITY
+    # FG spread passed the 2026-10-23 revalidation (accuracy only, never a lean).
+    assert cover["model_quality"] == "stats_derived_validated_v1"
+    assert STATS_UNVALIDATED_QUALITY.endswith("_stub")
     assert cover["artifact_model_quality"] == "walk_forward_logistic_stub"
-    assert cover["projection_validation_status"] == "REQUIRES_REVALIDATION"
+    assert cover["projection_validation_status"] == "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
     assert out["g1"]["home_win"]["line_used"] is None
     # No board projection -> no market-family fallback.
     assert out["g2"] == {}

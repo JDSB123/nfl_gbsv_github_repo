@@ -17,6 +17,7 @@ from gbsv_nfl.providers.the_odds_api import (
     DOCUMENTED_MARKET_KEYS,
     DOCUMENTED_REQUEST_MARKET_KEYS,
     EXCHANGE_BATCH,
+    FEATURED_MARKET_KEYS,
     PLAYER_PROP_MARKET_KEYS,
     TACKLE_PROP_MARKET_KEYS,
     US_MAIN_BATCH,
@@ -935,3 +936,77 @@ def _required_string(payload: dict[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"provider event lacks non-empty {key}")
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class FeaturedSlateIngestion:
+    """One sport-wide FG featured snapshot covering events beyond the detail budget."""
+
+    event_count: int
+    matched_game_ids: tuple[str, ...]
+    observed_count: int
+    inserted_count: int
+    skipped_game_ids: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "event_count": self.event_count,
+            "matched_game_count": len(self.matched_game_ids),
+            "observed_count": self.observed_count,
+            "inserted_count": self.inserted_count,
+            "skipped_game_count": len(self.skipped_game_ids),
+        }
+
+
+def capture_featured_slate_odds(
+    adapter: TheOddsApi,
+    schedule_records: tuple[NflverseScheduleRecord, ...],
+    observation_store: ObservationStoreProtocol,
+    *,
+    region: str = "us",
+    now_utc: datetime | None = None,
+    exclude_game_ids: frozenset[str] = frozenset(),
+) -> FeaturedSlateIngestion:
+    """Persist FG spread/total/moneyline for every listed upcoming event in one call.
+
+    The hourly detail capture spends its event budget on the nearest kickoffs, so games a
+    week or more out were never re-quoted and the board kept showing their oldest
+    (preseason) prints. One sport-wide ``/odds`` request (cost: 3 markets x regions)
+    refreshes the FG quotes of every listed game; games already captured in detail this
+    run are skipped so their richer snapshot is not duplicated.
+    """
+    region = validate_regions(region)
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    response = adapter.fetch_sport_odds(FEATURED_MARKET_KEYS, region=region)
+    events = response.data
+    if not isinstance(events, list):
+        raise ValueError("sport odds payload must be a list of events")
+    if response.raw_payload_ref is None:
+        raise ValueError("sport odds response is missing an immutable raw payload reference")
+    candidates = _select_upcoming_matching_events(events, schedule_records, now)
+    observations: list[OddsObservation] = []
+    dropped: list[DroppedQuote] = []
+    matched: list[str] = []
+    skipped: list[str] = []
+    for _, event, record in candidates:
+        game_id = record.game.game_id
+        if game_id in exclude_game_ids:
+            skipped.append(game_id)
+            continue
+        normalized = normalize_event_odds(
+            event,
+            game_id=game_id,
+            raw_payload_ref=response.raw_payload_ref,
+            ingested_at_utc=now,
+        )
+        observations.extend(normalized.observations)
+        dropped.extend(normalized.dropped)
+        matched.append(game_id)
+    silver = observation_store.persist_normalized(observations, dropped)
+    return FeaturedSlateIngestion(
+        event_count=len(events),
+        matched_game_ids=tuple(matched),
+        observed_count=len(observations),
+        inserted_count=silver.observations.inserted_count,
+        skipped_game_ids=tuple(skipped),
+    )

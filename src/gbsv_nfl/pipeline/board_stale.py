@@ -71,6 +71,9 @@ def _suppress_row(row: dict[str, Any], markets: set[str]) -> None:
                 row[key] = None
     if markets:
         row["stale_quote_markets"] = sorted(markets)
+        # Explicit, machine-readable marker so the dashboard labels the line as stale
+        # instead of presenting a months-old print as the current market.
+        row["quote_status"] = "STALE_GT_24H"
 
 
 def suppress_stale_edges(

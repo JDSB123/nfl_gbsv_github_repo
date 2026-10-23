@@ -50,6 +50,14 @@ DERIVED_CELLS = {
     ("1H", "moneyline"),
     ("1Q", "moneyline"),
     ("1Q", "away_team_total"),
+    # 2026-10-23 revalidation after the QB identity correction
+    ("FG", "spread"),
+    ("FG", "total"),
+    ("FG", "away_team_total"),
+    ("1H", "total"),
+    ("1H", "home_team_total"),
+    ("1H", "away_team_total"),
+    ("1Q", "home_team_total"),
 }
 STATS_FAMILY = "stats_ensemble_v5_joint"
 REVALIDATION_REASON = (
@@ -473,8 +481,9 @@ def test_pick_card_respects_decision_semantics(
     assert card["tracking_lean_count"] == 0 and card["tracking_leans"] == []
     assert card["pick_count"] == 0 and card["picks"] == []
     decisions = {cell: row["decision"] for cell, row in _rows(card).items()}
-    assert {d for c, d in decisions.items() if c not in DERIVED_CELLS} == {"DATA_QUALITY_BLOCK"}
-    assert {d for c, d in decisions.items() if c in DERIVED_CELLS} <= {"PASS"}
+    served = DERIVED_CELLS & QUOTED_RESEARCH_CELLS
+    assert {d for c, d in decisions.items() if c not in served} == {"DATA_QUALITY_BLOCK"}
+    assert {d for c, d in decisions.items() if c in served} <= {"PASS"}
     assert card["staking_override_status"] == (
         "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE" if unlock_staking else "NOT_REQUESTED"
     )

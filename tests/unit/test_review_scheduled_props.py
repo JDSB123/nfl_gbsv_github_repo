@@ -286,5 +286,7 @@ def test_default_schedule_captures_game_odds_without_player_props(
 
     assert result.skipped_reason is None
     assert result.captured is not None and result.captured.observed_count == 2
-    assert requested == [("h2h",)]
+    # Detail capture requests only what the event offers; the one sport-wide FG featured
+    # refresh for games beyond the detail budget follows (never player props).
+    assert requested == [("h2h",), ("h2h", "spreads", "totals")]
     assert not (tmp_path / "props").exists()

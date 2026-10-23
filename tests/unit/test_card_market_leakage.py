@@ -43,7 +43,9 @@ def test_all_artifact_quality_labels_are_isolated_from_stats_validation() -> Non
         }
     }
     card = overlay_stats_predictions(artifact, BOARD, ["g1"])["g1"]
-    assert card["home_cover"]["model_quality"] == STATS_QUALITY
+    # home_cover passed the 2026-10-23 revalidation: validated accuracy, never promotable.
+    assert card["home_cover"]["model_quality"] == "stats_derived_validated_v1"
+    assert STATS_QUALITY.endswith("_stub")
     assert card["home_cover"]["artifact_model_quality"] == "candidate_v2_ridgecv_market_anchor"
     assert card["home_cover"]["market_inputs_used"] is False
     # home_win passed the stats-derivation backtest: validated accuracy, never promotable.
@@ -52,8 +54,10 @@ def test_all_artifact_quality_labels_are_isolated_from_stats_validation() -> Non
         "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
     )
     assert card["home_win"]["artifact_model_quality"] == "walk_forward_x"
-    assert card["home_cover"]["projection_validation_status"] == "REQUIRES_REVALIDATION"
-    assert card["home_cover"]["model_quality"].endswith("_stub")
+    assert card["home_cover"]["projection_validation_status"] == (
+        "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
+    )
+    assert not card["home_cover"]["model_quality"].endswith("_stub")
     for row in card.values():
         assert row["model_quality"] != "walk_forward_x"
         assert row["model_quality_blockers"]
