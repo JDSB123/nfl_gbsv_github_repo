@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import closing
 from datetime import UTC, date, datetime
 from typing import Any
@@ -76,7 +76,9 @@ def _summary(
     )
 
 
-def _sql_groups(store: SqlObservationStore, start: datetime, end: datetime) -> Iterator[_Group]:
+def _sql_groups(
+    store: SqlObservationStore, start: datetime, end: datetime
+) -> Generator[_Group, None, None]:
     """Aggregate exact counts; include invalid timestamps so they fail explicitly.
 
     A date-index predicate bounds the source scan. The inclusive provider timestamp
