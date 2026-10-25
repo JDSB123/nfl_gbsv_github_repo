@@ -11,7 +11,9 @@ Projection sources (market lines never enter):
       2023-25, so only their 2026 numbers are out of sample).
 Card derivation under test: Normal(mu, sigma) with the card's sigmas
 (FG_SIGMA_MARGIN / FG_SIGMA_TOTAL, _sigmas(seg)), mu = predicted margin / total / team
-score -- exactly stats_card_source.stats_projection.
+score -- exactly stats_card_source.stats_projection. Binary probabilities now use
+production continuity correction and condition on no push (parity correction 2026-10-25).
+Previously generated result files must be rerun; this code change is not revalidation.
 
 Protocol: tune on 2018-2022 walk-forward (sigma check; ridge refit for segments), freeze
 on <= 2022, report 2023-2025 (must not be worse than naive and must not degrade vs the
@@ -38,6 +40,7 @@ from sklearn.linear_model import Ridge
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 from gbsv_nfl.models import segment_scores as ss
+from gbsv_nfl.models.normal_outcome import over_probability
 from gbsv_nfl.models.segment_score_coefs import COEFS
 from gbsv_nfl.pipeline.board_preview_segments import _sigmas
 from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
@@ -71,6 +74,23 @@ TARGETS = {
 def phi(x):
     x = np.asarray(x, dtype=float)
     return 0.5 * (1 + np.vectorize(math.erf)(x / math.sqrt(2)))
+
+
+def conditional_probabilities(mu, sigma, line):
+    """Use the exact production integer-outcome rule, not a continuous CDF shortcut.
+
+    Here ``line`` is an outcome threshold (home expected margin for nflverse
+    spreads), not a sportsbook home handicap. P(margin > line) is therefore
+    identical to cover_probability(mu, sigma, -line).
+    """
+    means, scales, lines = np.broadcast_arrays(
+        np.asarray(mu, dtype=float), np.asarray(sigma, dtype=float), np.asarray(line, dtype=float)
+    )
+    values = (
+        over_probability(float(m), float(s), float(bound)).p_primary
+        for m, s, bound in zip(means.flat, scales.flat, lines.flat, strict=True)
+    )
+    return np.fromiter(values, dtype=float, count=means.size).reshape(means.shape)
 
 
 def card_sigma(seg: str, kind: str) -> float:
@@ -199,11 +219,12 @@ def metrics(kind, mu, sigma, actual, naive_mu, naive_sd, line=None, naive_rate=N
         "nll": nll,
         "naive_nll": float(-np.mean(np.log(np.clip(hi_n - lo_n, EPS, 1)))),
         "one_sigma_coverage": float(np.mean(np.abs(r) <= sigma)),
+        "probability_method": "normal_residual_continuity_conditional_no_push_v1",
     }
     # Accuracy event (judged): home win for margins, above the training mean otherwise.
     # The naive probability is the prior-period rate (never the test period's own rate).
     thr = 0.0 if kind == "margin" else naive_mu
-    p = phi((mu - thr) / sigma)
+    p = conditional_probabilities(mu, sigma, thr)
     y = (actual > thr).astype(float)
     ok = actual != thr
     prior_rate = naive_rate if naive_rate is not None else 0.5
@@ -217,14 +238,19 @@ def metrics(kind, mu, sigma, actual, naive_mu, naive_sd, line=None, naive_rate=N
         out["naive_winner_pct"] = float(np.mean(actual[w] > 0))  # always home
     # Market evidence (reported, not part of the accuracy gate): vs nflverse closing line.
     if line is not None:
-        lp = phi((mu - line) / sigma)
-        ly = (actual > line).astype(float)
-        lok = actual != line
+        line = np.asarray(line, dtype=float)
+        valid = np.isfinite(line)
+        lp = conditional_probabilities(mu[valid], sigma, line[valid])
+        ly = (actual[valid] > line[valid]).astype(float)
+        lok = actual[valid] != line[valid]
         out["vs_close"] = {
             "brier": float(np.mean((lp[lok] - ly[lok]) ** 2)),
             "coin_brier": 0.25,
-            "side_hit_pct": float(np.mean((mu[lok] > line[lok]) == (actual[lok] > line[lok]))),
+            "side_hit_pct": float(np.mean(
+                (mu[valid][lok] > line[valid][lok]) == (actual[valid][lok] > line[valid][lok])
+            )),
             "n": int(lok.sum()),
+            "missing_line_count": int((~valid).sum()),
         }
     return out
 
