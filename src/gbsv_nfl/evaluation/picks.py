@@ -31,6 +31,7 @@ from gbsv_nfl.evaluation.market_quotes import (
     TwoSidedConsensus,
     consensus_for_cell,
 )
+from gbsv_nfl.evaluation.quote_history import board_quote_cutoffs, latest_quote_context
 from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_REASON,
     STATS_DERIVED_STATUS,
@@ -188,7 +189,15 @@ def build_today_pick_card(
     if observations is None:
         if store is None:
             store = create_observation_store(data_dir, read_only=True)
-        observations = _latest_quotes(store, candidate_records, quote_window_start, now)
+        observations = latest_quote_context(
+            store,
+            [record.game.game_id for record in candidate_records],
+            quote_window_start,
+            now,
+            historical_cutoffs=board_quote_cutoffs(
+                prediction_by_game_target, quote_window_start, now
+            ),
+        )
 
     game_rows, tracking_leans, official_bets, blocked_rows = _evaluate_candidates(
         candidate_records,
