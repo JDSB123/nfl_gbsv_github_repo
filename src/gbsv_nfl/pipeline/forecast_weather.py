@@ -1,16 +1,8 @@
-"""Pre-kickoff forecast weather for the stats-only board model (stats_ensemble_v5_joint).
+"""Pre-kickoff forecast weather for the stats-only board model.
 
-The board's stats model used to read ``temp``/``wind`` from the nflverse schedule. nflverse
-fills those fields only after a game is played, so every upcoming game reached the joint
-model with no weather: wind=0, cold=0. The Visual Crossing forecast that the baseline
-pipeline already ingests (``WeatherStore``) never reached it.
-
-After each model pipeline run, the timer writes a small venue/hour forecast snapshot to
-``pipeline/<date>/weather_forecast.json``, which is published to the hydration blob. The
-board then picks the forecast for each upcoming game using the baseline builder's rule:
-the latest ingestion at or before ``as_of``, then the hour nearest kickoff. Two extra
-guards apply: the forecast hour must be within 1 h of kickoff, and kickoff must be within
-7 days of ``as_of``. Weather is a model input only; market lines are never read here.
+Forecast snapshots may contain only the venues known to an individual worker.
+Merge eligible snapshots by venue/hour so a newer partial snapshot does not erase
+previously captured forecasts. Preserve the pre-event ingestion and kickoff rules.
 """
 
 from __future__ import annotations
@@ -72,7 +64,7 @@ def _utc(text: str) -> datetime:
 
 
 def write_snapshot(data_dir: Path, pipeline_dir: Path, now: datetime) -> Path | None:
-    """Write upcoming venue/hour forecasts (ingested at or before ``now``) beside the run."""
+    """Write upcoming venue/hour forecasts ingested at or before ``now``."""
     store = WeatherStore(data_dir)
     if not store.path.exists():
         return None
@@ -120,7 +112,7 @@ def _parse(payload: bytes) -> tuple[datetime, list[_Obs]]:
 
 
 def load_snapshot(data_dir: Path, now: datetime, container: _Blob | None = None) -> list[_Obs]:
-    """Newest snapshot generated at or before ``now``: local pipeline dirs, then blob."""
+    """Merge eligible local/blob snapshots, keeping the newest ingestion per venue/hour."""
     now = now.astimezone(UTC)
     found: list[tuple[datetime, list[_Obs]]] = []
     for path in sorted((data_dir / "pipeline").glob(f"*/{SNAPSHOT_NAME}")):
@@ -133,7 +125,7 @@ def load_snapshot(data_dir: Path, now: datetime, container: _Blob | None = None)
             day = (now - timedelta(days=back)).date().isoformat()
             try:
                 payload = container.download_blob(f"pipeline/{day}/{SNAPSHOT_NAME}")
-            except Exception as error:  # blob is optional; board must still render
+            except Exception as error:
                 logger.warning("weather snapshot blob read failed for %s: %s", day, error)
                 continue
             if payload is None:
@@ -142,14 +134,26 @@ def load_snapshot(data_dir: Path, now: datetime, container: _Blob | None = None)
                 found.append(_parse(payload))
             except (ValueError, KeyError, TypeError) as error:
                 logger.warning("unreadable weather snapshot blob %s: %s", day, error)
-    usable = [f for f in found if f[0] <= now]
-    return max(usable, key=lambda f: f[0])[1] if usable else []
+    latest: dict[tuple[str, datetime], tuple[datetime, _Obs]] = {}
+    for generated, observations in found:
+        if generated > now:
+            continue
+        for obs in observations:
+            if obs.ingested_at_utc > now:
+                continue
+            key = (obs.venue_id, obs.observed_at_utc)
+            previous = latest.get(key)
+            if previous is None or (obs.ingested_at_utc, generated) > (
+                previous[1].ingested_at_utc, previous[0]
+            ):
+                latest[key] = (generated, obs)
+    return [value[1] for _, value in sorted(latest.items())]
 
 
 def pick_forecast(
     observations: list[_Obs], venue_id: str | None, kickoff: datetime, as_of: datetime
 ) -> ForecastPick | None:
-    """Latest ingestion at or before ``as_of``, then the hour nearest kickoff (builder rule)."""
+    """Latest ingestion at or before ``as_of``, then the hour nearest kickoff."""
     if not venue_id or kickoff - as_of > MAX_LEAD or kickoff <= as_of:
         return None
     cands = [
