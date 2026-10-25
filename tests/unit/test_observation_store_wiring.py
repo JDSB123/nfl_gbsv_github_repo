@@ -41,10 +41,41 @@ def test_sqlite_backend_never_touches_sql(tmp_path: Path, monkeypatch: pytest.Mo
     sql_cls.assert_not_called()
 
 
-@pytest.mark.parametrize("backend", ["dual", "sql"])
+@pytest.mark.parametrize("backend", ["dual"])
 def test_unconfigured_sql_falls_back_to_sqlite(tmp_path: Path, backend: str) -> None:
     store = create_observation_store(tmp_path, settings=_settings(tmp_path, store_backend=backend))
     assert type(store) is SqliteObservationStore
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_sql_backend_without_config_fails_closed(tmp_path: Path, read_only: bool) -> None:
+    with pytest.raises(RuntimeError, match="SQL configuration is incomplete"):
+        create_observation_store(
+            tmp_path,
+            settings=_settings(tmp_path, store_backend="sql"),
+            read_only=read_only,
+        )
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_sql_backend_schema_failure_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    sql = MagicMock()
+    sql.initialize_schema.side_effect = RuntimeError("SQL unavailable")
+    sqlite = MagicMock(side_effect=AssertionError("SQL must not fall back to SQLite"))
+    monkeypatch.setattr(factory_module, "SqlObservationStore", MagicMock(return_value=sql))
+    monkeypatch.setattr(factory_module, "SqliteObservationStore", sqlite)
+    with pytest.raises(RuntimeError, match="SQL observation store initialization failed"):
+        create_observation_store(
+            tmp_path,
+            settings=_settings(
+                tmp_path, store_backend="sql", sql_server_name="srv", sql_database_name="db"
+            ),
+            read_only=read_only,
+        )
+    sql.close.assert_called_once()
+    sqlite.assert_not_called()
 
 
 def test_unknown_backend_falls_back_to_sqlite(tmp_path: Path) -> None:

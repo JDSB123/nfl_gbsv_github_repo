@@ -196,6 +196,8 @@ def create_observation_store(
     if backend in ("sql", "dual"):
         # Check SQL configuration
         if not settings.sql_server_name or not settings.sql_database_name:
+            if backend == "sql":
+                raise RuntimeError("SQL backend selected but SQL configuration is incomplete")
             logger.warning(
                 "SQL backend requested but not configured; falling back to SQLite"
             )
@@ -219,6 +221,12 @@ def create_observation_store(
         try:
             sql_store.initialize_schema()
         except Exception as error:
+            if backend == "sql":
+                try:
+                    sql_store.close()
+                except Exception:
+                    logger.warning("Could not close failed SQL observation store")
+                raise RuntimeError("SQL observation store initialization failed") from error
             logger.error(
                 "Failed to initialize SQL schema: %s; falling back to SQLite",
                 error,
