@@ -251,7 +251,7 @@ def _validate_predictions(
             clv_values.append(row.get("clv"))
 
     unknown = sorted(set(counts) - ALLOWED_PREDICTION_TARGETS)
-    required = _required_targets(ts=thresholds) if False else _required_targets(thresholds)
+    required = _required_targets(thresholds)
     invalid_requirements = sorted(set(required) - ALLOWED_PREDICTION_TARGETS)
     if missing_identity:
         blockers.append(f"prediction artifacts have {missing_identity} rows without game_id/target")
