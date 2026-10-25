@@ -54,7 +54,8 @@ def latest_quote_context(
     Reducing only at request time discards the displayed board snapshot after any
     newer capture, so even an unchanged offer can be reported missing. Query each
     distinct cutoff independently, then deduplicate by observation identity. Keep
-    all lines tied at a key's latest timestamp. Existing quote matching, movement,
+    all lines tied at a key's latest timestamp. Historical pairs cannot backfill a
+    current one-sided snapshot. Existing quote matching, movement,
     freshness, two-sided-offer and kickoff checks remain the decision boundary.
     """
     if start.utcoffset() is None or end.utcoffset() is None or start > end:
@@ -68,6 +69,8 @@ def latest_quote_context(
         if start <= cutoff <= end:
             cutoffs.add(cutoff)
     retained: dict[str, OddsObservation] = {}
+    current_ids: set[str] = set()
+    current_sides: dict[tuple[str, str, str, str], dict[str, datetime]] = {}
     for cutoff in sorted(cutoffs):
         latest: dict[tuple[str, str, str, str, str], list[OddsObservation]] = {}
         for obs in store.iter_between_utc(
@@ -84,4 +87,18 @@ def latest_quote_context(
         for group in latest.values():
             for obs in group:
                 retained[obs.observation_id] = obs
-    return tuple(retained.values())
+                if cutoff == end:
+                    current_ids.add(obs.observation_id)
+                    cell = (obs.game_id, obs.bookmaker, str(obs.segment), str(obs.market))
+                    current_sides.setdefault(cell, {})[obs.side] = obs.provider_timestamp_utc
+    coherent_cells = {
+        cell for cell, sides in current_sides.items()
+        if len(sides) >= 2 and len(set(sides.values())) == 1
+    }
+    # Keep the newest evidence even when incomplete, so downstream pricing reports
+    # the missing side. Do not resurrect its superseded opposite from board history.
+    return tuple(
+        obs for obs in retained.values()
+        if obs.observation_id in current_ids
+        or (obs.game_id, obs.bookmaker, str(obs.segment), str(obs.market)) in coherent_cells
+    )
