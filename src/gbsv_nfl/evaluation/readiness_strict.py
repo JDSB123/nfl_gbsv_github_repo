@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gbsv_nfl.evaluation.coverage import coverage_by_event_book_date, generate_freshness_report
+from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observations
 from gbsv_nfl.evaluation.stats_card_source import STATS_DERIVED_TARGETS
 from gbsv_nfl.storage.observation_store import create_observation_store
 
@@ -93,12 +93,16 @@ def evaluate_readiness(
     _validate_thresholds(ts)
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     window_start = now - timedelta(hours=ts.max_observation_age_hours)
-    observations = create_observation_store(data_dir).between_utc(window_start, now)
     quote_date = now.date().isoformat()
-    freshness = generate_freshness_report(
-        observations, provider="the_odds_api", date_str=quote_date
-    )
-    coverage = coverage_by_event_book_date(observations)
+    store = create_observation_store(data_dir)
+    try:
+        freshness, coverage = collect_readiness_observations(
+            store, window_start, now, provider="the_odds_api", date_str=quote_date
+        )
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
     bundle = _load_artifacts(data_dir)
     blockers: list[str] = [f"pipeline artifact error: {error}" for error in bundle.errors]
 
@@ -167,7 +171,7 @@ def evaluate_readiness(
             "start_utc": window_start.isoformat(),
             "end_utc": now.isoformat(),
             "max_observation_age_hours": ts.max_observation_age_hours,
-            "observation_count": len(observations),
+            "observation_count": freshness.observation_count,
         },
         "pipeline": {
             "directory": str(bundle.directory) if bundle.directory else None,
@@ -231,7 +235,7 @@ def _validate_predictions(
             missing_identity += 1
             continue
         counts[target] += 1
-        games_by_target.setdefault(target, set()).add(game_id)
+        games_by_target.setdefault(game_id if False else target, set()).add(game_id)
         key = (game_id, target)
         if key in seen:
             duplicates += 1
