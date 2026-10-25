@@ -148,6 +148,8 @@ def _run_scheduled_odds_ingestion(
     )
 
     settings = Settings()
+    # SQL is authoritative and must fail closed; SQLite/dual keep ETag protection.
+    uses_sqlite_store = settings.store_backend.lower() != "sql"
 
     # Acquire store-level lock for the entire operation
     container = open_container()
@@ -195,7 +197,7 @@ def _run_scheduled_odds_ingestion(
         # Download current observation store with ETag before capture
         store_etag = None
         store_downloaded_size = 0
-        if container is not None:
+        if container is not None and uses_sqlite_store:
             store_blob_name = "silver/odds_observations.sqlite3"
             try:
                 result_tuple = container.download_blob_with_etag_streaming(store_blob_name)
@@ -224,13 +226,14 @@ def _run_scheduled_odds_ingestion(
             from gbsv_nfl.storage.blob_sync import persist_observation_store_with_etag
 
             try:
-                # Use ETag-based conditional upload if we downloaded with an ETag
-                persist_observation_store_with_etag(
-                    settings.gbsv_nfl_data_dir,
-                    container,
-                    expected_etag=store_etag,
-                    baseline_size_bytes=store_downloaded_size,
-                )
+                if uses_sqlite_store:
+                    # Use ETag-based conditional upload if we downloaded with an ETag
+                    persist_observation_store_with_etag(
+                        settings.gbsv_nfl_data_dir,
+                        container,
+                        expected_etag=store_etag,
+                        baseline_size_bytes=store_downloaded_size,
+                    )
                 # Also persist other files (raw payloads, etc.) - store is handled separately above
                 persisted_count = persist_data_dir(settings.gbsv_nfl_data_dir, container)
                 logger.info("Persisted %d additional blobs after odds capture", persisted_count)
@@ -1109,7 +1112,7 @@ def upload_data_artifact(req: func.HttpRequest) -> func.HttpResponse:
 
     container = open_container()
     if container is None:
-        return _json_response({"error": "blob persistence is not configured"}, status_code=503)
+        return _json_response({"error": "Blob persistence is not configured"}, status_code=503)
     container.upload_blob(blob_name, payload)
     return _json_response({"uploaded": blob_name, "bytes": len(payload)})
 
@@ -1762,10 +1765,7 @@ def manual_odds_capture(req: func.HttpRequest) -> func.HttpResponse:
 
     container = open_container()
     if container is None:
-        return _json_response(
-            {"error": "Blob persistence not configured"},
-            status_code=503,
-        )
+        return _json_response({"error": "Blob persistence not configured"}, status_code=503)
 
     # Distributed lock: prevent concurrent manual + timer triggers
     lock_scope = lock_scope_key("odds-capture", str(season), now.strftime("%Y-%m-%d-%H"))
