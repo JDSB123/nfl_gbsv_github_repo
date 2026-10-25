@@ -33,10 +33,11 @@ def _observation(
 
 
 def test_portable_summary_matches_reference_across_dates_and_all_cells(tmp_path: Path) -> None:
-    observations = tuple(
-        _observation(str(i), NOW - timedelta(hours=i % 7), cell.segment, cell.market)
-        for i, cell in enumerate(EXPECTED_CELLS)
-    ) + (
+    observations = (
+        *(
+            _observation(str(i), NOW - timedelta(hours=i % 7), cell.segment, cell.market)
+            for i, cell in enumerate(EXPECTED_CELLS)
+        ),
         _observation("live", START, Segment.FULL_GAME, Market.MONEYLINE, live=True),
         _observation("other", NOW, Segment.FULL_GAME, Market.TOTAL, game="g2", book="other"),
     )
