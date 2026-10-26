@@ -364,15 +364,15 @@ def _board(
         patch("gbsv_nfl.pipeline.board.load_snapshot", return_value=[]),
         patch(
             "gbsv_nfl.props.rec_yds_over.publish_and_grade",
-            return_value={"picks": [], "tracker": {}, "rules": {}},
+            side_effect=AssertionError("game board called a receiving prop forecaster"),
         ) as mock_rec_props,
         patch(
             "gbsv_nfl.props.solo_tackles_under.publish_and_grade",
-            return_value={"picks": [], "tracker": {}, "rules": {}},
+            side_effect=AssertionError("game board called a solo-tackle prop forecaster"),
         ) as mock_solo_props,
         patch(
             "gbsv_nfl.props.tackles_assists_under.publish_and_grade",
-            return_value={"picks": [], "tracker": {}, "rules": {}},
+            side_effect=AssertionError("game board called a tackle-assist prop forecaster"),
         ) as mock_ta_props,
         patch(
             "httpx.Client.send", side_effect=AssertionError("health fixture made an HTTP call")
@@ -394,9 +394,8 @@ def _board(
         # Board's optional-provider guards swallow failures, so assert after the run
         # as well as failing at the transport boundary if a new fetch path is added.
         mock_http.assert_not_called()
-        # Props are now enabled by default and called on every board run
         for prop_publisher in (mock_rec_props, mock_solo_props, mock_ta_props):
-            prop_publisher.assert_called_once()
+            prop_publisher.assert_not_called()
         for stats_provider in (mock_pbp, mock_injuries, mock_snaps):
             stats_provider.assert_called()
         for method in ("qbr", "ngs", "depth", "depth_qbs", "espn_qb_out"):
@@ -441,7 +440,7 @@ def test_default_board_uses_player_stats_and_preserves_manual_prop_history(
     prior_record = replace(_record(prior_game), home_score=24, away_score=21)
     board = _board(tmp_path, history=(prior_record,))
 
-    assert "player_props" in board
+    assert "player_props" not in board
     assert board["game_count"] == 1
     game = board["games"][0]
     assert len(game["cells"]) == 15
@@ -487,55 +486,3 @@ def test_inj_d_unknown_report_status_still_counts() -> None:
     assert health["counts"]["inj_d_no_report"] == 0
 
 
-def test_prop_layer_failure_never_breaks_board(tmp_path: Path) -> None:
-    """Prop layers fail closed: errors are logged and captured, board still publishes."""
-    settings = Settings(gbsv_nfl_data_dir=tmp_path, the_odds_api_key=None, store_backend="sqlite")
-    with (
-        patch("gbsv_nfl.pipeline.board.NflverseSchedules") as mock_schedules,
-        patch("gbsv_nfl.pipeline.board.NflversePbpEfficiency.fetch_all", return_value=((), (), ())),
-        patch("gbsv_nfl.pipeline.board.NflversePbpEfficiency.segment_rows", return_value=[]),
-        patch("gbsv_nfl.pipeline.board.NflverseQbContext") as mock_qb,
-        patch("gbsv_nfl.pipeline.board.NflverseInjuries.fetch", return_value=()),
-        patch("gbsv_nfl.pipeline.board.NflverseSnapCounts.fetch", return_value=()),
-        patch("gbsv_nfl.storage.blob_sync.open_container", return_value=None),
-        patch("gbsv_nfl.pipeline.board.load_snapshot", return_value=[]),
-        patch(
-            "gbsv_nfl.props.rec_yds_over.publish_and_grade",
-            side_effect=RuntimeError("rec_yds prop layer exploded"),
-        ),
-        patch(
-            "gbsv_nfl.props.solo_tackles_under.publish_and_grade",
-            side_effect=ValueError("solo_tackles prop layer crashed"),
-        ),
-        patch(
-            "gbsv_nfl.props.tackles_assists_under.publish_and_grade",
-            return_value={"picks": [{"pick_id": "test"}], "tracker": {}, "rules": {}},
-        ),
-        patch("httpx.Client.send", side_effect=AssertionError("made an HTTP call")),
-    ):
-        mock_schedules.return_value.fetch.side_effect = lambda season: SimpleNamespace(
-            records=(_record(_game()),) if season == 2026 else ()
-        )
-        context = mock_qb.return_value
-        context.qbr.return_value = ()
-        context.ngs.return_value = ()
-        context.depth.return_value = ()
-        context.depth_qbs.return_value = {}
-        context.espn_qb_out.return_value = {}
-        context.espn_injury_report.return_value = ()
-        
-        # Board must complete successfully despite prop failures
-        result = run_prediction_board(
-            settings, 2026, capture_limit=0, now_utc=datetime(2026, 8, 31, 16, tzinfo=UTC)
-        )
-    
-    assert result.game_count == 1
-    board = json.loads((tmp_path / "predictions" / "latest.json").read_text(encoding="utf-8"))
-    assert board["game_count"] == 1
-    assert "player_props" in board
-    # Failed prop layers show error types, not empty results
-    assert board["player_props"]["rec_yds_over"] == {"error": "RuntimeError"}
-    assert board["player_props"]["solo_tackles_under"] == {"error": "ValueError"}
-    # Successful prop layer shows actual results
-    assert "picks" in board["player_props"]["tackles_assists_under"]
-    assert len(board["player_props"]["tackles_assists_under"]["picks"]) == 1
