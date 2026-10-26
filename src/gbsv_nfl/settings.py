@@ -41,9 +41,9 @@ class Settings(BaseSettings):
     odds_capture_enable_alternates: bool = True
     odds_capture_enable_sharp_batch: bool = True
     odds_capture_enable_exchange_batch: bool = True
-    # Optional research storage only; game/segment predictions do not need prop odds.
-    # Explicit opt-in captures at the T-24h/T-6h/close windows and forced checkpoints.
-    odds_capture_enable_player_props: bool = False
+    # Player props capture at T-24h/T-6h/close windows for prop layers on board.
+    # Includes receiving yards Over, solo tackles Under, and tackles+assists Under.
+    odds_capture_enable_player_props: bool = True
     # Extra named-book fetch (us2: ESPN BET/Fliff/Hard Rock/Bally/betPARX) for the tackle
     # Under prop layers only; ~2 credits per event per props capture.
     odds_capture_tackle_extra_books: bool = False

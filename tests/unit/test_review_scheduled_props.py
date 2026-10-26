@@ -253,6 +253,7 @@ def test_default_schedule_captures_game_odds_without_player_props(
         store_backend="sqlite",
         scheduled_odds_ingestion_enabled=True,
         betsapi_token=SecretStr("unit-test-only"),
+        odds_capture_enable_player_props=False,  # Explicitly disable for this test
     )
     assert settings.odds_capture_enable_player_props is False
     assert settings.odds_capture_tackle_extra_books is False

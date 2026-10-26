@@ -555,10 +555,33 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
             status_code=503,
         )
 
-    readiness = evaluate_readiness(
-        settings.gbsv_nfl_data_dir,
-        thresholds=_hosted_readiness_thresholds(settings),
-    )
+    try:
+        readiness = evaluate_readiness(
+            settings.gbsv_nfl_data_dir,
+            thresholds=_hosted_readiness_thresholds(settings),
+        )
+    except (RuntimeError, ValueError) as error:
+        # Fail closed when SQL store unavailable or observation timestamps invalid
+        logger.warning(
+            "Readiness evaluation failed, failing closed: %s: %s",
+            type(error).__name__,
+            safe_error_text(error),
+        )
+        return _json_response(
+            {
+                "ready": False,
+                "serving_status": "UNAVAILABLE",
+                "staking_policy": staking_policy,
+                "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
+                "blockers": [
+                    f"readiness check failed: {type(error).__name__}: "
+                    f"{safe_error_text(error, limit=200)}"
+                ],
+            },
+            status_code=200,  # Dashboard-safe: degraded but not 503
+        )
     pick_card: dict[str, Any]
     try:
         pick_card = {
@@ -658,7 +681,33 @@ def predict(req: func.HttpRequest) -> func.HttpResponse:
             },
             status_code=503,
         )
-    readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
+    try:
+        readiness = evaluate_readiness(settings.gbsv_nfl_data_dir)
+    except (RuntimeError, ValueError) as error:
+        # Fail closed when SQL store unavailable or observation timestamps invalid
+        logger.warning(
+            "Readiness evaluation failed, failing closed: %s: %s",
+            type(error).__name__,
+            safe_error_text(error),
+        )
+        blocker_msg = (
+            f"readiness check failed: {type(error).__name__}: {safe_error_text(error, limit=200)}"
+        )
+        states = complete_market_states(
+            game_id=game_id,
+            observed={},
+            unavailable_reason="readiness check failed",
+            provenance=(blocker_msg,),
+        )
+        return _json_response(
+            {
+                "game_id": game_id,
+                "ready": False,
+                "blockers": [blocker_msg],
+                "market_states": [_serialize_market_state(state) for state in states],
+            },
+            status_code=503,
+        )
     if not readiness.ready:
         states = complete_market_states(
             game_id=game_id,
@@ -1000,10 +1049,34 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
             },
             status_code=status_code,
         )
-    readiness = evaluate_readiness(
-        settings.gbsv_nfl_data_dir,
-        thresholds=_hosted_readiness_thresholds(settings),
-    )
+    try:
+        readiness = evaluate_readiness(
+            settings.gbsv_nfl_data_dir,
+            thresholds=_hosted_readiness_thresholds(settings),
+        )
+    except (RuntimeError, ValueError) as error:
+        # Fail closed when SQL store unavailable or observation timestamps invalid
+        logger.warning(
+            "Readiness evaluation failed, failing closed: %s: %s",
+            type(error).__name__,
+            safe_error_text(error),
+        )
+        status_code = 200 if dashboard_safe else 503
+        return _json_response(
+            {
+                "ready": False,
+                "serving_status": "UNAVAILABLE",
+                "staking_policy": staking_policy,
+                "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
+                "blockers": [
+                    f"readiness check failed: {type(error).__name__}: "
+                    f"{safe_error_text(error, limit=200)}"
+                ],
+            },
+            status_code=status_code,
+        )
     if not readiness.ready:
         if dashboard_safe:
             try:

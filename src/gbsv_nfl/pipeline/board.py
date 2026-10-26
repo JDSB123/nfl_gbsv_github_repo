@@ -268,6 +268,37 @@ def run_prediction_board(
         "capture": capture,
         "coverage_matrix": matrix_dict(matrix),
     }
+    # Player props: separate prop layers, never break the board
+    game_ids = [game.game_id for game, _ in prediction_rows]
+    player_props: dict[str, Any] = {}
+    payload["player_props"] = player_props
+    try:
+        from gbsv_nfl.props.rec_yds_over import publish_and_grade
+
+        player_props["rec_yds_over"] = publish_and_grade(
+            season, game_ids, settings.gbsv_nfl_data_dir, now=now
+        )
+    except Exception as error:  # prop layer must never break the board
+        logging.getLogger(__name__).warning("rec_yds_over props failed: %s", error)
+        player_props["rec_yds_over"] = {"error": type(error).__name__}
+    try:
+        from gbsv_nfl.props.solo_tackles_under import publish_and_grade as publish_tackles
+
+        player_props["solo_tackles_under"] = publish_tackles(
+            season, game_ids, settings.gbsv_nfl_data_dir, now=now
+        )
+    except Exception as error:  # prop layer must never break the board
+        logging.getLogger(__name__).warning("solo_tackles_under props failed: %s", error)
+        player_props["solo_tackles_under"] = {"error": type(error).__name__}
+    try:
+        from gbsv_nfl.props.tackles_assists_under import publish_and_grade as publish_ta
+
+        player_props["tackles_assists_under"] = publish_ta(
+            season, game_ids, settings.gbsv_nfl_data_dir, now=now
+        )
+    except Exception as error:  # prop layer must never break the board
+        logging.getLogger(__name__).warning("tackles_assists_under props failed: %s", error)
+        player_props["tackles_assists_under"] = {"error": type(error).__name__}
     # Production guard: live stats-model feature coverage. Diagnostic only; never blocks.
     payload["feature_health"] = safe_feature_health(
         games_payload,
@@ -295,14 +326,10 @@ def run_prediction_board(
         inserted, duplicate = publish_board_to_ledger(
             payload, settings.gbsv_nfl_data_dir, now_utc=now
         )
-        import logging
-
         logging.getLogger(__name__).info(
             "Published board to ledger: inserted=%d, duplicate=%d", inserted, duplicate
         )
     except Exception as error:
-        import logging
-
         logging.getLogger(__name__).warning("Failed to publish board to ledger: %s", error)
 
     full_15_union = sum(
@@ -890,6 +917,7 @@ def public_board_view(
         },
         "sharp_square": _sharp_square_summary(visible_cells),
         "quoted_games": quoted_games,
+        "player_props": payload.get("player_props"),
     }
 
 
