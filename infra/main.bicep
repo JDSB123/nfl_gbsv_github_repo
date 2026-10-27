@@ -30,7 +30,7 @@ param alertActionGroupId string = '/subscriptions/3a1a4a94-45a5-4f7c-8ada-979782
 param costCenter string = 'gbsv'
 param workload string = 'nfl-predictions'
 param owner string = 'jb@greenbiercapital.com'
-param environment string = 'dev'
+param environment string = 'production'
 var tags = {
   costCenter: costCenter
   workload: workload
