@@ -90,6 +90,7 @@ stages:
                       export AZURE_FUNCTION_NAME="$(azureFunctionName)"
                       export AZD_PREVIEW="false"
                       export AZD_SKIP_PROVISION="true"
+                      export BUILD_SOURCEBRANCH="$(Build.SourceBranch)"
                       export FUNCTION_PACKAGE="$(Pipeline.Workspace)/validation/gbsv-nfl-function.zip"
                       export DEPLOYMENT_COMMIT_SHA="$(Build.SourceVersion)"
                       bash scripts/ado/deploy_production.sh

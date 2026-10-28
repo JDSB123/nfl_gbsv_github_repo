@@ -82,12 +82,56 @@ azd env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
 azd env set AZURE_SUBSCRIPTION_ID "$subscription_id"
 azd env set AZURE_TENANT_ID "$tenant_id"
 
-if [[ "${AZD_PREVIEW:-false}" == "true" ]]; then
-  azd provision --preview --no-prompt
+# Run provision on every main deployment to ensure infrastructure stays in sync.
+# Since provisioning is idempotent, this is safe and ensures bicep changes always apply.
+# The what-if check below guards against unintended resource changes.
+skip_provision="${AZD_SKIP_PROVISION:-true}"
+should_provision=false
+
+if [[ "${skip_provision,,}" != "true" ]]; then
+  should_provision=true
+elif [[ "${BUILD_SOURCEBRANCH:-}" == "refs/heads/main" ]]; then
+  # On main branch deployments, always provision to apply any infrastructure changes
+  should_provision=true
+  echo "Main branch deployment: provisioning to apply infrastructure updates."
 fi
 
-skip_provision="${AZD_SKIP_PROVISION:-true}"
-if [[ "${skip_provision,,}" != "true" ]]; then
+if [[ "$should_provision" == "true" ]]; then
+  # Run what-if check to guard against unintended changes
+  echo "Running provision what-if analysis..."
+  set +e
+  WHAT_IF_OUTPUT=$(azd provision --preview --no-prompt 2>&1)
+  PREVIEW_EXIT=$?
+  set -e
+  echo "$WHAT_IF_OUTPUT"
+  
+  if [[ $PREVIEW_EXIT -ne 0 ]]; then
+    echo "ERROR: Provision preview failed with exit code $PREVIEW_EXIT."
+    echo "Review the output above and fix the bicep before deploying."
+    exit 1
+  fi
+  
+  # Check for resource creations (should be 0 for production)
+  # azd provision --preview output format: "  Create :", "  Delete :", "  Modify :", "  Skip :"
+  # Lines show operation type with indentation
+  if echo "$WHAT_IF_OUTPUT" | grep -qE "^\s+Create\s*:"; then
+    echo "ERROR: Provision what-if detected resource creations."
+    echo "Production infrastructure must not create new resources."
+    echo "Review the what-if output above and fix the bicep before deploying."
+    exit 1
+  fi
+  
+  # Check for resource deletions (should be 0 for production)
+  if echo "$WHAT_IF_OUTPUT" | grep -qE "^\s+Delete\s*:"; then
+    echo "ERROR: Provision what-if detected resource deletions."
+    echo "Production infrastructure must not delete resources."
+    echo "Review the what-if output above and fix the bicep before deploying."
+    exit 1
+  fi
+  
+  # Expected: Modify operations for app settings update (GBSV_NFL_ENV: dev -> production)
+  echo "What-if analysis passed: no resource deletions or creations detected."
+  echo "Proceeding with provisioning (expected Modify operations for app settings)."
   azd provision --no-prompt
 fi
 

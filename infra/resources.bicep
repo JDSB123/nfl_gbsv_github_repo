@@ -284,6 +284,9 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         STORE_BACKEND: 'sql'  // sqlite | dual | sql (verified 2026-10-13: SQL board 51s)
         SQL_SERVER_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-server-name/)'
         SQL_DATABASE_NAME: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/sql-database-name/)'
+        // BetsAPI configuration (preserve existing live settings)
+        BETSAPI_TOKEN: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/betsapi-token/)'
+        PACE_BETSAPI_ENABLED: 'true'
       }
     )
   }
