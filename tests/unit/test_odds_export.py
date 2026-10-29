@@ -93,14 +93,20 @@ def test_route_exports_and_uploads(monkeypatch: pytest.MonkeyPatch) -> None:
         function_app, "Settings", lambda: MagicMock(sql_server_name="s", sql_database_name="d")
     )
     store = MagicMock()
-    store._get_connection.return_value.cursor.return_value = _Cursor([("a",) * 11])
+    conn = MagicMock()
+    conn.cursor.return_value = _Cursor([("a",) * 11])
+    store._get_connection = lambda: conn
     uploaded: dict[str, Any] = {}
 
     def fake_upload(settings: Any, name: str, data: Any) -> None:
         uploaded["name"] = name
         uploaded["bytes"] = data.read()
 
-    with patch("gbsv_nfl.storage.sql_observations.SqlObservationStore", return_value=store):
+    # Patch time.sleep to prevent actual sleeping if retry logic triggers
+    with (
+        patch("gbsv_nfl.storage.odds_export.time.sleep"),
+        patch("gbsv_nfl.storage.sql_observations.SqlObservationStore", return_value=store),
+    ):
         monkeypatch.setattr(function_app, "_upload_export_blob", fake_upload)
         resp = function_app.admin_odds_export(_req({"season": "2026"}))
     body = json.loads(resp.get_body())

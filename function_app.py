@@ -1355,7 +1355,7 @@ def admin_odds_export(req: func.HttpRequest) -> func.HttpResponse:
     """
     import tempfile
 
-    from gbsv_nfl.storage.odds_export import export_blob_name, export_season
+    from gbsv_nfl.storage.odds_export import export_blob_name, export_season_with_retry
     from gbsv_nfl.storage.sql_observations import SqlObservationStore
 
     settings = Settings()
@@ -1378,15 +1378,25 @@ def admin_odds_export(req: func.HttpRequest) -> func.HttpResponse:
     )
     blob_name = export_blob_name(season, datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
     try:
+        logger.info(f"Starting odds export for season {season} to {blob_name}")
         with tempfile.TemporaryFile() as fh:
-            rows = export_season(sql_store._get_connection(), fh, season=season)
+            logger.info("Exporting to temporary file with retry logic...")
+            def _fresh_connection() -> Any:
+                # Drop the store's cached connection so each retry opens a new one;
+                # export_season_with_retry closes every connection it is handed.
+                sql_store._connection = None
+                return sql_store._get_connection()
+
+            rows = export_season_with_retry(_fresh_connection, fh, season=season)
             size = fh.tell()
+            logger.info(f"Exported {rows} rows ({size} bytes), uploading to blob...")
             fh.seek(0)
             _upload_export_blob(settings, blob_name, fh)
+        logger.info(f"Upload complete: {blob_name}")
         return _json_response({"blob": blob_name, "rows": rows, "bytes": size})
     except Exception as error:
         logger.error("admin_odds_export failed: %s", error, exc_info=True)
-        return _json_response({"error": type(error).__name__}, 500)
+        return _json_response({"error": type(error).__name__, "message": str(error)}, 500)
     finally:
         sql_store.close()
 

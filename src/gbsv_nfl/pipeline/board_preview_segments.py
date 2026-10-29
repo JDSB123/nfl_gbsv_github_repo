@@ -308,7 +308,6 @@ def _block(
         elif edge_pts is not None:
             key = {"spread": "margin", "total": "total"}.get(name, "team")
             p_a, push = cover_probs(edge_pts, sig[key], line)
-    raw_p_a = p_a
     m_a = mkt["prob_a"] if mkt else None
     e_a = None if p_a is None or m_a is None else p_a - m_a
     e_b = None if p_a is None or m_a is None else (1 - p_a) - (1 - m_a)
@@ -337,7 +336,6 @@ def _block(
         "best_edge_prob": _r(best),
         "fire_rating": fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
-        "model_raw_prob": _r(raw_p_a),
         "probs_calibrated": p_a is not None,
         "calibration_method": "normal_projection_segment_sigma" if p_a is not None else None,
         "staking_policy": STAKING_POLICY,

@@ -589,7 +589,9 @@ def predict(
                         jctx["depth"](g.season, g.week, h) + jctx["depth"](g.season, g.week, a)
                     ),
                     "wind": 0.0 if indoor else max((g.wind or 0.0) - 10, 0.0),
-                    "cold": 0.0 if indoor else float((60.0 if g.temp is None else g.temp) < 32),
+                    # Cold feature gated off due to train/serve skew: backtests default to 60°F
+                    # (never cold), but live uses forecasts (can be cold). Coefficient ~-1.5 pts.
+                    "cold": 0.0,
                     "dome": float(indoor),
                     "div": float(g.div_game),
                 }
@@ -784,7 +786,11 @@ def market_inputs_used(features: dict[str, Any]) -> bool:
 def attach_market_comparison(
     pred: dict[str, Any], home_spread: float | None, total: float | None
 ) -> dict[str, Any]:
-    """Compare a stats-only prediction to posted lines; never alters the prediction."""
+    """Compare a stats-only prediction to posted lines; publish only calibrated probabilities.
+    
+    Raw Monte Carlo probabilities are computed internally for lean determination but NOT published.
+    Only Platt-calibrated probabilities appear in the output under the 'calibrated' key.
+    """
     margins = pred.pop("_margins", [])
     totals = pred.pop("_totals", [])
     cmp: dict[str, Any] = {"home_spread": home_spread, "total": total}
@@ -793,7 +799,6 @@ def attach_market_comparison(
         cover = sum(m + home_spread > 0 for m in margins) / n
         push = sum(m + home_spread == 0 for m in margins) / n
         cmp.update(
-            home_cover_prob=round(cover, 4),
             push_prob=round(push, 4),
             spread_edge_pts=round(pred["ensemble"]["home_margin"] + home_spread, 2),
             spread_lean="HOME" if cover > (1 - cover - push) else "AWAY",
@@ -803,8 +808,6 @@ def attach_market_comparison(
         over = sum(t > total for t in totals) / n
         under = sum(t < total for t in totals) / n
         cmp.update(
-            over_prob=round(over, 4),
-            under_prob=round(under, 4),
             total_edge_pts=round(pred["ensemble"]["total"] - total, 2),
             total_lean="OVER" if over > under else "UNDER",
         )

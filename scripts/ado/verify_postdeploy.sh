@@ -52,7 +52,7 @@ while true; do
      fetch_response scope "$scope_url" true &&
      fetch_response predictions "$predictions_url" true &&
      fetch_response api_nfl "$nfl_api_url" false &&
-     python "$script_dir/verify_payloads.py" \
+     python3 "$script_dir/verify_payloads.py" \
        --responses "$tmp_dir" \
        --expected-revision "$expected_revision" \
        --expected-manifest "$expected_manifest" \

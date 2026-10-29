@@ -19,5 +19,10 @@ def test_prediction_ignores_market_and_compares_after() -> None:
     a = attach_market_comparison(p1, -3.0, 45.5)
     b = attach_market_comparison(p2, +20.0, 30.5)
     assert a["ensemble"] == b["ensemble"]  # line changes never move the prediction
-    assert 0 <= a["market_comparison"]["home_cover_prob"] <= 1
+    # Raw probabilities removed; calibrated only exists when joint component is present
+    # For this test without joint, just verify no raw probabilities leaked
+    assert "home_cover_prob" not in a["market_comparison"], (
+        "Raw probability should not be published"
+    )
+    assert "over_prob" not in a["market_comparison"], "Raw probability should not be published"
     assert "_margins" not in a

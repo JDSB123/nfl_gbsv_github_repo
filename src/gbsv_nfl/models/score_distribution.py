@@ -37,11 +37,14 @@ from gbsv_nfl.models.baseline import (
     FoldSkip,
     _available_feature_columns,
     _prepare_feature_frames,
-    _probability_at_line,
     moneyline_market_anchor_column,
     moneyline_market_anchor_source_column,
 )
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
+from gbsv_nfl.models.key_number_distribution import (
+    spread_cover_probability,
+    total_over_probability,
+)
 from gbsv_nfl.models.learners import (
     CURATED_RIDGE,
     FULL_FEATURE_LEARNERS,
@@ -49,7 +52,26 @@ from gbsv_nfl.models.learners import (
     PBP_AUGMENTED_RIDGE,
     fit_regressor,
 )
-from gbsv_nfl.models.normal_outcome import MIN_SIGMA, cover_probability
+from gbsv_nfl.models.normal_outcome import MIN_SIGMA
+
+
+def _probability_at_line_with_key_numbers(
+    kind: str, mu: float, sigma: float, line: float
+) -> tuple[float, float]:
+    """Probability calculation with NFL key number mass at 3 and 7.
+    
+    For spreads: uses key-number-aware distribution
+    For totals: uses standard normal (key numbers don't apply to totals)
+    """
+    if kind == "spread":
+        # Use key-number-aware spread probability
+        # mu is predicted margin, line is the spread handicap
+        p_cover, p_push = spread_cover_probability(mu, sigma, line)
+        return (p_cover, p_push)
+    else:
+        # Totals don't have key numbers, use standard normal
+        p_over, p_push = total_over_probability(mu, sigma, line)
+        return (p_over, p_push)
 
 JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v3_segment_market_pit"
 PBP_AUGMENTED_JOINT_SCORE_MODEL_FAMILY = "joint_bivariate_normal_score_v3_pbp_candidate_pit"
@@ -287,7 +309,10 @@ def walk_forward_joint_score_predict(
                         ),
                     )
                 else:
-                    p_primary, p_push = _probability_at_line(spec.kind, mu, sigma, line)
+                    # Use key-number-aware probability (spreads get mass at 3 & 7)
+                    p_primary, p_push = _probability_at_line_with_key_numbers(
+                        spec.kind, mu, sigma, line
+                    )
                     pred["p_raw"] = p_primary
                     pred["p_calibrated"] = p_primary
                     pred["p_push"] = p_push
@@ -297,9 +322,10 @@ def walk_forward_joint_score_predict(
                         pred["side"] = "over" if p_primary > 0.5 else "under"
                 out[target].append(pred)
 
-            # Moneyline from the same distribution: P(home margin > 0).
+            # Moneyline from the same distribution: P(home margin > 0) with key numbers
             ml_target = targets["moneyline"]
-            p_model = cover_probability(mu_h - mu_a, sigma_margin, 0.0).p_primary
+            p_cover, _ = spread_cover_probability(mu_h - mu_a, sigma_margin, 0.0)
+            p_model = p_cover
             market_value = row.get(moneyline_anchor)
             market_prob = float(market_value) if pd.notna(market_value) else None
             p_blend = (
