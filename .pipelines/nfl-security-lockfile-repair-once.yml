@@ -1,15 +1,14 @@
-# One-time security lockfile repair. Registered pipeline is manually queued only.
+# One-time security lockfile repair. Manually queued; no repo write access needed.
 trigger: none
 pr: none
-
 pool:
   vmImage: ubuntu-latest
 
 steps:
   - checkout: self
     clean: true
-    fetchDepth: 0
-    persistCredentials: true
+    fetchDepth: 1
+    persistCredentials: false
 
   - task: UsePythonVersion@0
     displayName: Use Python 3.14
@@ -22,7 +21,6 @@ steps:
 
   - bash: |
       set -euo pipefail
-      git switch -C agent/nfl-code-only-release-fix-20261101
       uv lock --upgrade-package pyasn1
       bash scripts/ado/export_requirements.sh
       bash scripts/ado/export_requirements.sh --check
@@ -30,13 +28,112 @@ steps:
       python -m pip install --disable-pip-version-check pip-audit==2.10.1
       mkdir -p "$(Build.ArtifactStagingDirectory)"
       bash scripts/ado/audit_runtime.sh "$(Build.ArtifactStagingDirectory)/pip-audit.json"
-      git config user.name "GBSV Azure Pipelines"
-      git config user.email "azure-pipelines@users.noreply.azuredevops.com"
-      git add uv.lock requirements.txt
-      if git diff --cached --quiet; then
-        echo "ERROR: no lockfile upgrade was generated" >&2
-        exit 1
-      fi
-      git commit -m "fix(security): upgrade pyasn1 to resolve four 2026 CVEs"
-      git push origin HEAD:refs/heads/agent/nfl-code-only-release-fix-20261101
-    displayName: Resolve pyasn1, verify frozen audit, and commit lockfiles
+      python3 - <<'PY'
+      import tomllib
+      from pathlib import Path
+      lock = tomllib.loads(Path("uv.lock").read_text())
+      versions = [p.get("version") for p in lock["package"] if p.get("name") == "pyasn1"]
+      if versions != ["0.6.5"]:
+          raise SystemExit("Expected exactly one pyasn1 0.6.5 entry.")
+      print("LOCK_REPAIR_VERIFIED pyasn1=0.6.5 frozen_requirements=matched audit=passed")
+      PY
+    displayName: Generate and independently audit pyasn1 lock repair
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(0, min(90000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 0 to 90000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(90000, min(180000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 90000 to 180000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(180000, min(270000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 180000 to 270000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(270000, min(360000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 270000 to 360000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(360000, min(450000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 360000 to 450000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("uv.lock").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(450000, min(540000, size), 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|uv.lock|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export uv lock bytes 450000 to 540000
+
+  - bash: |
+      python3 - <<'PY'
+      import base64
+      import hashlib
+      from pathlib import Path
+      data = Path("requirements.txt").read_bytes()
+      size = len(data)
+      digest = hashlib.sha256(data).hexdigest()
+      for offset in range(0, size, 12000):
+          chunk = base64.b64encode(data[offset:offset + 12000]).decode("ascii")
+          print(f"GBSV_EXPORT|requirements.txt|{offset}|{size}|{digest}|{chunk}")
+      PY
+    displayName: Export hashed requirements
+
