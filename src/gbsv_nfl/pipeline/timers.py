@@ -456,6 +456,7 @@ def run_model_pipeline_with_idempotency(
             window_type="daily" if train_models else "kickoff",
             train_models=train_models,
             train_min_season=None,
+            live_board_clock=True,
         )
 
         result_summary = {

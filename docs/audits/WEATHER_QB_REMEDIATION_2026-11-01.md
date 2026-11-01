@@ -22,8 +22,11 @@
   the existing blob-backed snapshot. Treat forecasts older than six hours or
   lacking temperature/wind as refresh candidates; never synthesize values.
 - Skip paid calls for fully present, recent weather forecasts.
-- Write a local forecast snapshot before the same run builds its board;
-  the normal hosted persistence process still uploads the artifacts.
+- Write a local forecast snapshot before the same run builds its board.
+  Hosted runs stamp the board at the actual observation-availability time,
+  whereas offline replay retains its caller-supplied historical as-of; this
+  prevents post-as-of weather leakage. The normal persistence process uploads
+  the artifacts after computation.
 - Log affected canonical IDs and bounded QB blocker reasons with existing
   rate alerts. Missing weather or contradictory QB evidence remains visible.
 - Do not modify the 15-cell market contract, model coefficients, historical data,

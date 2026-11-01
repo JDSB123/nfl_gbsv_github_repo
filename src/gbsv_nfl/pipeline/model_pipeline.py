@@ -146,6 +146,7 @@ def run_model_pipeline(
     train_models: bool = False,
     train_min_season: int | None = None,
     use_historical_store: bool = False,
+    live_board_clock: bool = False,
 ) -> dict[str, Any]:
     """Execute model pipeline: features + predictions + board publish.
     
@@ -253,17 +254,19 @@ def run_model_pipeline(
         for candidate in weather_fetch_candidates(schedule.records, now_utc):
             try:
                 candidate_venue = resolve_venue(candidate.venue_observation.source_venue_id)
-                prior = pick_forecast(
+                cached_forecast = pick_forecast(
                     existing_forecasts,
                     candidate_venue.venue_id,
                     candidate.game.scheduled_start_utc,
                     now_utc,
                 )
                 if (
-                    prior is not None
-                    and prior.temp is not None
-                    and prior.wind is not None
-                    and timedelta(0) <= now_utc - prior.ingested_at_utc <= WEATHER_FRESH_AGE
+                    cached_forecast is not None
+                    and cached_forecast.temp is not None
+                    and cached_forecast.wind is not None
+                    and timedelta(0)
+                    <= now_utc - cached_forecast.ingested_at_utc
+                    <= WEATHER_FRESH_AGE
                 ):
                     fresh_game_ids.add(candidate.game.game_id)
             except (AttributeError, TypeError, ValueError) as error:
@@ -546,6 +549,11 @@ def run_model_pipeline(
             training_data_hash[:16],
         )
     
+    # A hosted run may ingest weather after its scheduling timestamp. Stamp
+    # the serving board with the time its inputs actually became available.
+    # Offline / historical runs retain the explicit frozen as-of timestamp.
+    board_as_of_utc = datetime.now(UTC) if live_board_clock else now_utc
+
     # 5) Write pipeline artifacts
     today_str = now_utc.strftime("%Y-%m-%d")
     out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
@@ -554,7 +562,7 @@ def run_model_pipeline(
     # The hosted wrapper uploads this snapshot only after computation completes.
     try:
         snapshot_path = write_snapshot(
-            settings.gbsv_nfl_data_dir, out_dir, datetime.now(UTC)
+            settings.gbsv_nfl_data_dir, out_dir, board_as_of_utc
         )
         if snapshot_path is None:
             logger.warning("WEATHER_SNAPSHOT_MISSING: no local forecast observations")
@@ -689,7 +697,7 @@ def run_model_pipeline(
             settings,
             season,
             capture_limit=0,
-            now_utc=now_utc,
+            now_utc=board_as_of_utc,
             unlock_staking=False,
         )
         board_refresh = {
