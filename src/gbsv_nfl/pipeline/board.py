@@ -59,6 +59,56 @@ def _payload_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _apply_qb_integrity(entry: dict[str, Any]) -> None:
+    """Suppress unsupported edges rather than publishing an unavailable QB as a lean."""
+    prediction = entry.get("prediction") or {}
+    joint = (prediction.get("components") or {}).get("joint") or {}
+    if not isinstance(joint, dict):
+        return
+    blockers = joint.get("qb_blockers") or []
+    if not isinstance(blockers, list):
+        blockers = []
+    week = (entry.get("game") or {}).get("week")
+    source_week = joint.get("qb_source_week")
+    status = (
+        "BLOCKED"
+        if blockers
+        else "FUTURE_STARTER_NOT_CONFIRMED"
+        if isinstance(source_week, int) and isinstance(week, int) and week > source_week
+        else "STARTER_NOT_EXTERNALLY_CONFIRMED"
+    )
+    prediction["qb_integrity"] = {"status": status, "reasons": blockers}
+    preview = entry.get("preview") or {}
+    preview["qb_integrity_status"] = status
+    if not blockers:
+        return
+    preview["qb_integrity_reasons"] = blockers
+    rows = [preview, *((preview.get("segments") or {}).values())]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in list(row):
+            if (
+                key.endswith("_edge_prob")
+                or key.endswith("_edge_pts")
+                or key.endswith("_fire_rating")
+                or key.endswith("_best_edge_side")
+                or key in {"best_edge_side", "best_edge_prob", "fire_rating", "edge_vs_fair"}
+            ):
+                row[key] = None
+        row["edge_status"] = "QB_DATA_QUALITY_BLOCK"
+        row["qb_integrity_status"] = "BLOCKED"
+        row["qb_integrity_reasons"] = blockers
+    for cell in entry.get("cells") or []:
+        if not isinstance(cell, dict):
+            continue
+        cell["edge"] = None
+        cell["expected_value"] = None
+        warnings = cell.get("warnings")
+        if isinstance(warnings, list) and "QB_DATA_QUALITY_BLOCK" not in warnings:
+            warnings.append("QB_DATA_QUALITY_BLOCK")
+
+
 def _select_games(
     records: tuple[NflverseScheduleRecord, ...],
     now: datetime,
@@ -249,6 +299,7 @@ def run_prediction_board(
             entry["preview"]["segments_error"] = type(error).__name__
         suppress_stale_edges(entry["preview"], entry["cells"], now)
         publish_projection_sides(entry["preview"])
+        _apply_qb_integrity(entry)
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),
@@ -506,26 +557,53 @@ def _stats_ensemble_predictions(
             depth_qbs = ctx.depth_qbs(season)
         except Exception:
             missing.append("depth_qbs")
-        qb_out: dict[str, set[str]] = {}
+        game_weeks = sorted({t.week for t in targets if t.season == season})
+        current_week = game_weeks[0] if game_weeks else 0
+        current_out: dict[str, set[str]] = {}
+        espn_available = False
         try:
             for team, names in ctx.espn_qb_out().items():
-                qb_out.setdefault(team, set()).update(names)
+                current_out.setdefault(team, set()).update(names)
+            espn_available = True
         except Exception:
             missing.append("espn_injuries")
+        reserve: dict[str, set[str]] = {}
         try:
-            last_week = max((t.week for t in targets if t.season == season), default=0)
+            for team, names in ctx.espn_qb_ir().items():
+                reserve.setdefault(team, set()).update(names)
+        except Exception:
+            missing.append("espn_qb_ir")
+        weekly_available = False
+        try:
             nfl_inj = NflverseInjuries(raw_store).fetch(season)
-            for team, names in nflverse_qb_out(nfl_inj, season=season, week=last_week).items():
-                qb_out.setdefault(team, set()).update(names)
+            weekly_available = any(
+                r.season == season and r.week == current_week for r in nfl_inj
+            )
+            for team, names in nflverse_qb_out(
+                nfl_inj, season=season, week=current_week, require_exact_week=True
+            ).items():
+                current_out.setdefault(team, set()).update(names)
         except Exception:
             missing.append("nflverse_injuries")
+        # Current-week Out/Doubtful must not be carried into future weeks.
+        # Explicit IR can persist; future weekly starters remain unconfirmed.
+        by_week: dict[int, dict[str, frozenset[str]]] = {}
+        for week in game_weeks:
+            combined = {t: set(names) for t, names in reserve.items()}
+            if week == current_week:
+                for team, names in current_out.items():
+                    combined.setdefault(team, set()).update(names)
+            by_week[week] = {t: frozenset(names) for t, names in combined.items()}
         joint = JointInputs(
             units=units,
             qbr=qbr,
             ngs=ngs,
             depth=depth,
             missing=tuple(missing),
-            qb_out={t: frozenset(v) for t, v in qb_out.items()},
+            qb_out=by_week.get(current_week, {}),
+            qb_out_by_week=by_week,
+            qb_source_week=current_week or None,
+            qb_status_available=espn_available or weekly_available,
             depth_qbs=depth_qbs,
         )
         availability: dict[tuple[str, str], tuple[float, float]] = {}
