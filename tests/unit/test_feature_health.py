@@ -535,7 +535,7 @@ def test_injury_report_week_uses_started_games_not_future_lookahead() -> None:
     from gbsv_nfl.pipeline.board import _injury_report_week
 
     now = datetime(2026, 11, 2, 12, tzinfo=UTC)
-    started = SimpleNamespace(
+    started: Any = SimpleNamespace(
         game=SimpleNamespace(
             season=2026,
             week=8,
