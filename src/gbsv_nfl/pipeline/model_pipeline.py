@@ -41,6 +41,7 @@ from gbsv_nfl.models.quality import (
     regression_quality_metrics,
     strict_regression_promotion,
 )
+from gbsv_nfl.pipeline.forecast_weather import load_snapshot, pick_forecast, write_snapshot
 from gbsv_nfl.pipeline.model_artifacts import (
     _open_blob_container,
     compute_training_data_hash,
@@ -107,10 +108,22 @@ def check_odds_freshness(
 WEATHER_FORECAST_HORIZON = timedelta(days=8)
 
 
+WEATHER_FRESH_AGE = timedelta(hours=6)
+
+
 def weather_fetch_candidates(
-    records: Any, now_utc: datetime, horizon: timedelta = WEATHER_FORECAST_HORIZON
+    records: Any,
+    now_utc: datetime,
+    horizon: timedelta = WEATHER_FORECAST_HORIZON,
+    *,
+    fresh_game_ids: frozenset[str] | set[str] = frozenset(),
 ) -> list[Any]:
-    """Scheduled future games kicking off within ``horizon``, soonest first."""
+    """Spend quota on missing forecasts first, then kickoff time.
+
+    The old nearest-game-only order exhausted the per-refresh budget on
+    repeatedly fetched games and starved future matchups. The empty default
+    preserves historical ordering for callers without a coverage snapshot.
+    """
     return sorted(
         (
             record
@@ -118,7 +131,10 @@ def weather_fetch_candidates(
             if record.game.status == GameStatus.SCHEDULED
             and now_utc < record.game.scheduled_start_utc <= now_utc + horizon
         ),
-        key=lambda record: record.game.scheduled_start_utc,
+        key=lambda record: (
+            record.game.game_id in fresh_game_ids,
+            record.game.scheduled_start_utc,
+        ),
     )
 
 
@@ -130,6 +146,7 @@ def run_model_pipeline(
     train_models: bool = False,
     train_min_season: int | None = None,
     use_historical_store: bool = False,
+    live_board_clock: bool = False,
 ) -> dict[str, Any]:
     """Execute model pipeline: features + predictions + board publish.
     
@@ -226,8 +243,50 @@ def run_model_pipeline(
             raw_store,
         )
         weather_count = 0
-        horizon_records = weather_fetch_candidates(schedule.records, now_utc)
+        try:
+            existing_forecasts = load_snapshot(
+                settings.gbsv_nfl_data_dir, now_utc, _open_blob_container()
+            )
+        except Exception as error:
+            logger.warning("Weather coverage snapshot unavailable: %s", type(error).__name__)
+            existing_forecasts = []
+        fresh_game_ids: set[str] = set()
+        for candidate in weather_fetch_candidates(schedule.records, now_utc):
+            try:
+                candidate_venue = resolve_venue(candidate.venue_observation.source_venue_id)
+                cached_forecast = pick_forecast(
+                    existing_forecasts,
+                    candidate_venue.venue_id,
+                    candidate.game.scheduled_start_utc,
+                    now_utc,
+                )
+                if (
+                    cached_forecast is not None
+                    and cached_forecast.temp is not None
+                    and cached_forecast.wind is not None
+                    and timedelta(0)
+                    <= now_utc - cached_forecast.ingested_at_utc
+                    <= WEATHER_FRESH_AGE
+                ):
+                    fresh_game_ids.add(candidate.game.game_id)
+            except (AttributeError, TypeError, ValueError) as error:
+                logger.warning(
+                    "Weather freshness unresolved for %s: %s",
+                    candidate.game.game_id, type(error).__name__
+                )
+        horizon_records = weather_fetch_candidates(
+            schedule.records, now_utc, fresh_game_ids=fresh_game_ids
+        )
+        logger.info(
+            "WEATHER_FETCH_PRIORITY: candidates=%d fresh=%d missing=%d limit=%s",
+            len(horizon_records),
+            len(fresh_game_ids),
+            len(horizon_records) - len(fresh_game_ids),
+            weather_limit,
+        )
         for record in horizon_records:
+            if record.game.game_id in fresh_game_ids:
+                continue
             if weather_limit is not None and weather_count >= weather_limit:
                 ingestion_skips.append({
                     "stage": "virtual_crossing",
@@ -490,11 +549,26 @@ def run_model_pipeline(
             training_data_hash[:16],
         )
     
+    # A hosted run may ingest weather after its scheduling timestamp. Stamp
+    # the serving board with the time its inputs actually became available.
+    # Offline / historical runs retain the explicit frozen as-of timestamp.
+    board_as_of_utc = datetime.now(UTC) if live_board_clock else now_utc
+
     # 5) Write pipeline artifacts
     today_str = now_utc.strftime("%Y-%m-%d")
     out_dir = settings.gbsv_nfl_data_dir / "pipeline" / today_str
     out_dir.mkdir(parents=True, exist_ok=True)
-    
+    # Publish new forecast observations locally BEFORE rebuilding this run's board.
+    # The hosted wrapper uploads this snapshot only after computation completes.
+    try:
+        snapshot_path = write_snapshot(
+            settings.gbsv_nfl_data_dir, out_dir, board_as_of_utc
+        )
+        if snapshot_path is None:
+            logger.warning("WEATHER_SNAPSHOT_MISSING: no local forecast observations")
+    except (OSError, ValueError, TypeError) as error:
+        logger.warning("WEATHER_SNAPSHOT_FAILED: %s", type(error).__name__)
+
     with open(out_dir / "predictions.json", "w", encoding="utf-8") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
@@ -623,7 +697,7 @@ def run_model_pipeline(
             settings,
             season,
             capture_limit=0,
-            now_utc=now_utc,
+            now_utc=board_as_of_utc,
             unlock_staking=False,
         )
         board_refresh = {

@@ -33,3 +33,22 @@ def test_only_near_term_scheduled_games_soonest_first() -> None:
 def test_full_season_schedule_is_bounded() -> None:
     records = [_rec(f"g{i}", 24 + i * 6) for i in range(220)]
     assert len(weather_fetch_candidates(records, NOW)) <= 30
+
+
+
+def test_weather_prioritizes_missing_games_over_repeated_recent_kickoffs() -> None:
+    records = [_rec(f"g{i}", i + 2) for i in range(13)]
+    fresh = {f"g{i}" for i in range(10)}
+    got = weather_fetch_candidates(records, NOW, fresh_game_ids=fresh)
+    assert [r.game.game_id for r in got[:3]] == ["g10", "g11", "g12"]
+    # With a ten-request quota all previously uncaptured games are visited,
+    # instead of re-requesting the same ten earliest kickoff games forever.
+    requested = [r.game.game_id for r in got if r.game.game_id not in fresh][:10]
+    assert requested == ["g10", "g11", "g12"]
+
+
+def test_weather_default_order_keeps_nearest_kickoff_first() -> None:
+    records = [_rec("later", 40), _rec("sooner", 5)]
+    assert [r.game.game_id for r in weather_fetch_candidates(records, NOW)] == [
+        "sooner", "later"
+    ]

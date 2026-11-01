@@ -546,3 +546,33 @@ def test_injury_report_week_uses_started_games_not_future_lookahead() -> None:
     assert _injury_report_week((started,), future, 2026, now) == 8
     # Before the first kickoff of a season, the next scheduled week is used.
     assert _injury_report_week((), future, 2026, now) == 9
+
+
+
+def test_health_logs_specific_blocked_qb_and_weather_game_ids(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first = _entry("qb-affected", weather=None)
+    second = _entry("weather-affected", weather=None)
+    first["prediction"]["components"]["joint"]["qb_blockers"] = [
+        "PHI: projected QB conflicts with current depth QB1"
+    ]
+    with caplog.at_level(logging.ERROR, logger=fh.__name__):
+        result = _health(
+            [first, second],
+            {"qb-affected": "outdoors", "weather-affected": "outdoors"},
+        )
+        fh.log_feature_health(result, run_id="regression-run")
+    assert result["qb_block_reasons"]["qb-affected"] == [
+        "PHI: projected QB conflicts with current depth QB1"
+    ]
+    logs = [record.getMessage() for record in caplog.records]
+    assert any(
+        "check=qb_blocked_rate" in message and "qb-affected" in message
+        for message in logs
+    )
+    assert any(
+        "check=weather_missing_outdoor_rate" in message
+        and "weather-affected" in message
+        for message in logs
+    )
