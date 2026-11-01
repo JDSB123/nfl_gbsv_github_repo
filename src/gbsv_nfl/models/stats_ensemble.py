@@ -342,10 +342,15 @@ def _joint_context(
     names: dict[str, tuple[str | None, str | None]] = {}
     ids: dict[str, tuple[str | None, str | None]] = {}
     overrides: dict[str, list[str]] = {}
+    qb_blockers: dict[str, list[str]] = {}
     eff_targets: list[GameRow] = []
     for g in targets:
         pair = []
         pair_ids = []
+        blockers: list[str] = []
+        week_out = (
+            joint.qb_out_by_week.get(g.week, {}) if joint.qb_out_by_week else joint.qb_out
+        )
         for team, sched, sched_id in (
             (g.home, g.home_qb, g.home_qb_id),
             (g.away, g.away_qb, g.away_qb_id),
@@ -355,12 +360,30 @@ def _joint_context(
             player_id = sched_id if known else last_qb_id.get(_t(team))
             if not name and player_id:
                 name = identity.full_name_for_id(player_id)
-            qb, replaced = stats_joint.resolve_qb(team, name, joint.qb_out, joint.depth_qbs)
+            qb, replaced = stats_joint.resolve_qb(team, name, week_out, joint.depth_qbs)
             pair.append(qb)
-            # An injury override must never inherit the replaced starter's ID.
+            # An unavailable starter must never transfer its ID to the replacement.
             pair_ids.append(None if replaced else player_id)
             if replaced:
-                overrides.setdefault(g.game_id, []).append(f"{_t(team)}: {replaced} OUT -> {qb}")
+                replacement = qb if qb is not None else "UNRESOLVED"
+                overrides.setdefault(g.game_id, []).append(
+                    f"{_t(team)}: {replaced} OUT -> {replacement}"
+                )
+                if qb is None:
+                    blockers.append(f"{_t(team)}: unavailable QB has no cleared replacement")
+            depth = joint.depth_qbs.get(_t(team), ())
+            if (
+                qb is not None
+                and not replaced
+                and joint.qb_source_week == g.week
+                and depth
+                and stats_joint.qb_name_key(qb) != stats_joint.qb_name_key(depth[0])
+            ):
+                blockers.append(f"{_t(team)}: projected QB conflicts with current depth QB1")
+        if joint.qb_source_week == g.week and not joint.qb_status_available:
+            blockers.append("current-week QB injury evidence unavailable")
+        if blockers:
+            qb_blockers[g.game_id] = blockers
         names[g.game_id] = (pair[0], pair[1])
         ids[g.game_id] = (pair_ids[0], pair_ids[1])
         eff_targets.append(
@@ -394,6 +417,9 @@ def _joint_context(
         }
         - {None},
         "overrides": overrides,
+        "qb_blockers": qb_blockers,
+        "qb_source_week": joint.qb_source_week,
+        "qb_status_available": joint.qb_status_available,
         "qb_epa": stats_joint.qb_epa_by_name(qb_rows, wi, now, identity=identity),
         "qbv_margin": stats_qb_adjust.qb_value_fn(
             qb_rows, wi, now, stats_qb_adjust.MARGIN_HALFLIFE, identity=identity
@@ -661,6 +687,9 @@ def predict(
                     ],
                     "coefficient_validation": "requires_revalidation_after_identity_fix",
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
+                    "qb_blockers": jctx["qb_blockers"].get(g.game_id, []),
+                    "qb_source_week": jctx["qb_source_week"],
+                    "qb_status_available": jctx["qb_status_available"],
                     "missing_sources": list(jctx["missing"]),
                     "features": {k: round(v, 5) for k, v in sorted(feats.items())},
                 }
