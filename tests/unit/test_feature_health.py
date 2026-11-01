@@ -528,3 +528,21 @@ def test_board_blocks_unresolved_qb_without_removing_market_cells() -> None:
     assert entry["preview"]["segments"]["1H"]["over_edge_prob"] is None
     assert entry["cells"][0]["edge"] is None
     assert entry["cells"][0]["warnings"] == ["QB_DATA_QUALITY_BLOCK"]
+
+
+def test_injury_report_week_uses_started_games_not_future_lookahead() -> None:
+    from gbsv_nfl.models.stats_ensemble import GameRow
+    from gbsv_nfl.pipeline.board import _injury_report_week
+
+    now = datetime(2026, 11, 2, 12, tzinfo=UTC)
+    started: Any = SimpleNamespace(
+        game=SimpleNamespace(
+            season=2026,
+            week=8,
+            scheduled_start_utc=datetime(2026, 11, 1, 18, tzinfo=UTC),
+        )
+    )
+    future = [GameRow("week9", 2026, 9, "AAA", "BBB")]
+    assert _injury_report_week((started,), future, 2026, now) == 8
+    # Before the first kickoff of a season, the next scheduled week is used.
+    assert _injury_report_week((), future, 2026, now) == 9
