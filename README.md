@@ -143,16 +143,21 @@ Do not provision from the current `infra/resources.bicep` until its app-settings
 circular reference has been repaired without replacing live settings.
 See [the deployment runbook](docs/runbooks/DEPLOYMENT.md).
 
-Both production endpoints require a Function host or function key. Retrieve a
-key directly into a local shell variable with Azure CLI and send it in the
-`x-functions-key` header; never print, persist, or commit the key.
+Routes below reflect the Function App's registered triggers and
+`host.json`'s empty HTTP route prefix. Protected routes require a Function
+key in the `x-functions-key` header; do not print or commit keys. Public
+read-only routes are anonymous.
 
-- Health: `https://azfnw4mvyt43ca5us.azurewebsites.net/health`
-- Immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/scope`
-- Fail-closed prediction state: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
-- Paid fetch + picks payload (POST only; GET returns 405): `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
-- Dashboard-safe read: `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&lookahead_hours=120`
-- Read-only research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
+- Protected health: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/health`
+- Protected immutable scope: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/scope`
+- Protected predictions: `https://azfnw4mvyt43ca5us.azurewebsites.net/api/predictions`
+- Protected single-game prediction: `https://azfnw4mvyt43ca5us.azurewebsites.net/predict?game_id=<game_id>`
+- Protected paid odds capture (POST): `https://azfnw4mvyt43ca5us.azurewebsites.net/fetch/nfl?season=2026&capture_limit=1`
+- Protected research pick card: `https://azfnw4mvyt43ca5us.azurewebsites.net/picks/today?season=2026&lookahead_hours=24`
+- Public stored board (GET): `https://azfnw4mvyt43ca5us.azurewebsites.net/api/nfl`
+- Public picks (GET): `https://azfnw4mvyt43ca5us.azurewebsites.net/api/nfl/picks`
+- Public dashboard alias (GET/POST; no paid capture):
+  `https://www.greenbiersportventures.com/api/nfl/fetch?season=2026&lookahead_hours=120`
 
 Provider settings are configured in Azure via Key Vault references (no secret
 values in source control). Authenticated health reports both providers as
