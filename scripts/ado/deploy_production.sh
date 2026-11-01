@@ -82,19 +82,18 @@ azd env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
 azd env set AZURE_SUBSCRIPTION_ID "$subscription_id"
 azd env set AZURE_TENANT_ID "$tenant_id"
 
-# Run provision on every main deployment to ensure infrastructure stays in sync.
-# Since provisioning is idempotent, this is safe and ensures bicep changes always apply.
-# The what-if check below guards against unintended resource changes.
+# Code-only is the default for ALL branches, including main. Infrastructure
+# changes require a separately reviewed, explicit AZD_SKIP_PROVISION=false run.
+# Never force a provision just because the build is on main.
 skip_provision="${AZD_SKIP_PROVISION:-true}"
-should_provision=false
-
-if [[ "${skip_provision,,}" != "true" ]]; then
-  should_provision=true
-elif [[ "${BUILD_SOURCEBRANCH:-}" == "refs/heads/main" ]]; then
-  # On main branch deployments, always provision to apply any infrastructure changes
-  should_provision=true
-  echo "Main branch deployment: provisioning to apply infrastructure updates."
-fi
+case "${skip_provision,,}" in
+  true) should_provision=false ;;
+  false) should_provision=true ;;
+  *)
+    echo "ERROR: AZD_SKIP_PROVISION must be true or false." >&2
+    exit 2
+    ;;
+esac
 
 if [[ "$should_provision" == "true" ]]; then
   # Run what-if check to guard against unintended changes
@@ -133,6 +132,8 @@ if [[ "$should_provision" == "true" ]]; then
   echo "What-if analysis passed: no resource deletions or creations detected."
   echo "Proceeding with provisioning (expected Modify operations for app settings)."
   azd provision --no-prompt
+else
+  echo "Code-only release: skipping infrastructure provisioning (AZD_SKIP_PROVISION=true)."
 fi
 
 # Wait for any in-flight SCM (Kudu) deployment to finish before publishing.
