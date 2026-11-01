@@ -100,60 +100,67 @@ stages:
     dependsOn: deploy_production
     condition: succeeded('deploy_production')
     jobs:
-      - job: verify_production
+      # The board rebuild and endpoint verification share the deployment
+      # environment's Exclusive Lock (runLatest). Superseded queued releases
+      # must not contend for the same model writer lease.
+      - deployment: verify_production
         displayName: Verify release identity, scope, predictions, and quote freshness
         # Allow the bounded 90-minute writer wait plus setup and endpoint verification.
         timeoutInMinutes: 120
         pool:
           vmImage: ubuntu-latest
-        steps:
-          - checkout: self
-            clean: true
-            fetchDepth: 1
-            persistCredentials: false
+        environment: nfl-gbsv-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  clean: true
+                  fetchDepth: 1
+                  persistCredentials: false
 
-          - task: UsePythonVersion@0
-            displayName: Use Python $(pythonVersion) for serving verification
-            inputs:
-              versionSpec: $(pythonVersion)
-              architecture: x64
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for serving verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
 
-          - task: DownloadPipelineArtifact@2
-            displayName: Download the expected release manifest
-            inputs:
-              artifact: validation
-              path: $(Pipeline.Workspace)/validation
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download the expected release manifest
+                  inputs:
+                    artifact: validation
+                    path: $(Pipeline.Workspace)/validation
 
-          - task: AzureCLI@2
-            displayName: Rebuild the release board from stored odds without capture
-            inputs:
-              azureSubscription: $(azureServiceConnection)
-              scriptType: bash
-              scriptLocation: inlineScript
-              addSpnToEnvironment: true
-              inlineScript: |
-                set -euo pipefail
-                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
-                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
-                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
-                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
-                bash scripts/ado/refresh_release_board.sh
+                - task: AzureCLI@2
+                  displayName: Rebuild the release board from stored odds without capture
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                      export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
+                      bash scripts/ado/refresh_release_board.sh
 
-          - task: AzureCLI@2
-            displayName: Verify deployed function endpoints
-            inputs:
-              azureSubscription: $(azureServiceConnection)
-              scriptType: bash
-              scriptLocation: inlineScript
-              addSpnToEnvironment: true
-              inlineScript: |
-                set -euo pipefail
-                chmod +x scripts/ado/verify_postdeploy.sh
-                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
-                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
-                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
-                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
-                scripts/ado/verify_postdeploy.sh
+                - task: AzureCLI@2
+                  displayName: Verify deployed function endpoints
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      chmod +x scripts/ado/verify_postdeploy.sh
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                      export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
+                      scripts/ado/verify_postdeploy.sh
 
   - stage: rollback_gate
     displayName: Rollback Gate
