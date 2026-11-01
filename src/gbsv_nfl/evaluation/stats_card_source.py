@@ -250,6 +250,7 @@ def overlay_stats_predictions(
             proj = stats_projection(preview, segment, market)
             if proj is None:
                 continue
+            qb_blocked = preview.get("qb_integrity_status") == "BLOCKED"
             targets[target] = {
                 **base,
                 **proj,
@@ -265,17 +266,25 @@ def overlay_stats_predictions(
                 "artifact_model_quality": base.get("model_quality"),
                 "artifact_model_quality_blockers": base.get("model_quality_blockers"),
                 "model_quality": (
-                    STATS_DERIVED_QUALITY
+                    "qb_integrity_unresolved_stub"
+                    if qb_blocked
+                    else STATS_DERIVED_QUALITY
                     if target in STATS_DERIVED_TARGETS
                     else STATS_UNVALIDATED_QUALITY
                 ),
-                "model_quality_blockers": [
-                    STATS_DERIVED_REASON
-                    if target in STATS_DERIVED_TARGETS
-                    else STATS_VALIDATION_REASON
-                ],
+                "model_quality_blockers": (
+                    ["QB_DATA_QUALITY_BLOCK: unavailable starter or conflicting QB evidence"]
+                    if qb_blocked
+                    else [
+                        STATS_DERIVED_REASON
+                        if target in STATS_DERIVED_TARGETS
+                        else STATS_VALIDATION_REASON
+                    ]
+                ),
                 "projection_validation_status": (
-                    STATS_DERIVED_STATUS
+                    "QB_AVAILABILITY_UNRESOLVED"
+                    if qb_blocked
+                    else STATS_DERIVED_STATUS
                     if target in STATS_DERIVED_TARGETS
                     else "REQUIRES_REVALIDATION"
                 ),
