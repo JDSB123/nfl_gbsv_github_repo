@@ -305,3 +305,98 @@ def test_calibrated_probabilities_are_shrunk() -> None:
     assert 0.4 < c["calibrated"]["over_prob"] < 0.6
     q = predict(tgt, hist, sims=200, team_eff=eff, qb_eff=qb)[0]
     assert "calibrated" not in attach_market_comparison(q, -1.0, 40.0)["market_comparison"]
+
+
+def test_unavailable_qb_without_backup_never_retained() -> None:
+    from gbsv_nfl.models.stats_joint import resolve_qb
+
+    assert resolve_qb(
+        "PHI",
+        "Jalen Hurts",
+        {"PHI": frozenset({"jalenhurts"})},
+        {"PHI": ("Jalen Hurts",)},
+    ) == (None, "Jalen Hurts")
+
+
+def test_current_week_qb_status_does_not_inherit_prior_week() -> None:
+    from dataclasses import dataclass
+
+    from gbsv_nfl.models.stats_joint import nflverse_qb_out
+
+    @dataclass(frozen=True)
+    class Injury:
+        season: int
+        week: int
+        team: str
+        position: str
+        report_status: str
+        full_name: str
+
+    previous = [Injury(2026, 7, "BAL", "QB", "Out", "Lamar Jackson")]
+    assert nflverse_qb_out(previous, season=2026, week=8, require_exact_week=True) == {}
+    assert nflverse_qb_out(previous, season=2026, week=8) == {
+        "BAL": frozenset({"lamarjackson"})
+    }
+
+
+def test_espn_ir_qb_status_uses_parent_team_abbreviation() -> None:
+    from gbsv_nfl.providers.nflverse_qb_context import (
+        QB_IR_STATUSES,
+        parse_espn_qb_injuries,
+    )
+
+    payload = json.dumps(
+        {
+            "injuries": [
+                {
+                    "team": {"abbreviation": "PHI"},
+                    "injuries": [
+                        {
+                            "status": "Injured Reserve",
+                            "athlete": {
+                                "displayName": "Jalen Hurts",
+                                "position": {"abbreviation": "QB"},
+                            },
+                        },
+                        {
+                            "status": "Questionable",
+                            "athlete": {
+                                "displayName": "Backup QB",
+                                "position": {"abbreviation": "QB"},
+                            },
+                        },
+                    ],
+                }
+            ]
+        }
+    ).encode()
+    assert parse_espn_qb_injuries(payload) == {"PHI": ["jalenhurts"]}
+    assert parse_espn_qb_injuries(payload, statuses=QB_IR_STATUSES) == {
+        "PHI": ["jalenhurts"]
+    }
+
+
+def test_qb_reports_distinguish_future_week_from_current_out() -> None:
+    from gbsv_nfl.models.stats_joint import JointInputs
+
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("wk30", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb"),
+        GameRow("wk31", 2026, 31, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb"),
+    ]
+    result = predict(
+        targets,
+        hist,
+        sims=50,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=JointInputs(
+            units=units,
+            qb_out_by_week={30: {"AAA": frozenset({"aaaqb"})}, 31: {}},
+            depth_qbs={"AAA": ("AAA Qb", "Joe Backup")},
+            qb_source_week=30,
+        ),
+    )
+    names = {p["game_id"]: p["components"]["joint"]["qb_names"] for p in result}
+    assert names["wk30"][0] == "Joe Backup"
+    assert names["wk31"][0] == "AAA Qb"

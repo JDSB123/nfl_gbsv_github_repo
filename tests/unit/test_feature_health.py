@@ -486,3 +486,45 @@ def test_inj_d_unknown_report_status_still_counts() -> None:
     assert health["counts"]["inj_d_no_report"] == 0
 
 
+
+
+def test_feature_health_alerts_when_qb_unavailable() -> None:
+    game = _entry("known-out")
+    game["prediction"]["components"]["joint"]["qb_blockers"] = [
+        "PHI: unavailable QB has no cleared replacement"
+    ]
+    health = _health([game], {"known-out": "dome"})
+    assert health["status"] == "DEGRADED"
+    assert health["counts"]["qb_blocked"] == 1
+    assert health["rates"]["qb_blocked_rate"] == 1.0
+    assert health["offending_game_ids"]["qb_blocked"] == ["known-out"]
+    assert health["qb_name_check"] == "presence_only_not_confirmed_starter"
+
+
+def test_board_blocks_unresolved_qb_without_removing_market_cells() -> None:
+    from gbsv_nfl.pipeline.board import _apply_qb_integrity
+
+    entry: dict[str, Any] = {
+        "game": {"week": 8},
+        "prediction": {
+            "components": {
+                "joint": {"qb_blockers": ["PHI: unavailable starter"], "qb_source_week": 8}
+            }
+        },
+        "preview": {
+            "best_edge_side": "over",
+            "best_edge_prob": 0.2,
+            "over_edge_prob": 0.2,
+            "fire_rating": 5,
+            "segments": {"1H": {"over_edge_prob": 0.1, "fire_rating": 4}},
+        },
+        "cells": [{"edge": 0.3, "expected_value": 0.2, "warnings": []}],
+    }
+    _apply_qb_integrity(entry)
+    assert entry["preview"]["qb_integrity_status"] == "BLOCKED"
+    assert entry["preview"]["best_edge_side"] is None
+    assert entry["preview"]["over_edge_prob"] is None
+    assert entry["preview"]["fire_rating"] is None
+    assert entry["preview"]["segments"]["1H"]["over_edge_prob"] is None
+    assert entry["cells"][0]["edge"] is None
+    assert entry["cells"][0]["warnings"] == ["QB_DATA_QUALITY_BLOCK"]

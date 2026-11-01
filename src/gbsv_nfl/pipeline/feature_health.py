@@ -54,6 +54,7 @@ THRESHOLDS: dict[str, float] = {
     "weather_missing_outdoor_rate": 0.50,
     "inj_d_zero_rate": 0.80,
     "qb_unresolved_rate": 0.25,
+    "qb_blocked_rate": 0.0,
     "elo_null_rate": 0.10,
     "epa_null_rate": 0.10,
     "joint_missing_rate": 0.10,
@@ -132,13 +133,14 @@ def compute_feature_health(
     n = 0
     outdoor = outdoor_in_window = weather_missing = weather_excluded = 0
     inj_seen = inj_zero = inj_no_report = 0
-    qb_unresolved = elo_null = epa_null = joint_missing = 0
+    qb_unresolved = qb_blocked = elo_null = epa_null = joint_missing = 0
     weather_sources: dict[str, int] = {}
     prediction_families: dict[str, int] = {}
     missing_sources: set[str] = set()
     offenders: dict[str, list[str]] = {
         "weather_missing_outdoor": [],
         "qb_unresolved": [],
+        "qb_blocked": [],
         "elo_null": [],
         "epa_null": [],
         "joint_missing": [],
@@ -189,6 +191,10 @@ def compute_feature_health(
             if inj is None or inj == 0.0:
                 inj_zero += 1
 
+        if joint.get("qb_blockers"):
+            qb_blocked += 1
+            offenders["qb_blocked"].append(gid)
+
         names = joint.get("qb_names")
         if not (
             isinstance(names, list)
@@ -212,6 +218,7 @@ def compute_feature_health(
         "weather_missing_outdoor_rate": _rate(weather_missing, outdoor_in_window),
         "inj_d_zero_rate": _rate(inj_zero, inj_seen),
         "qb_unresolved_rate": _rate(qb_unresolved, n),
+        "qb_blocked_rate": _rate(qb_blocked, n),
         "elo_null_rate": _rate(elo_null, n),
         "epa_null_rate": _rate(epa_null, n),
         "joint_missing_rate": _rate(joint_missing, n),
@@ -249,6 +256,7 @@ def compute_feature_health(
             "inj_d_nonzero": inj_seen - inj_zero,
             "inj_d_no_report": inj_no_report,
             "qb_unresolved": qb_unresolved,
+            "qb_blocked": qb_blocked,
             "elo_null": elo_null,
             "epa_null": epa_null,
             "joint_missing": joint_missing,
@@ -256,6 +264,7 @@ def compute_feature_health(
         "inj_d_nonzero_rate": _rate(inj_seen - inj_zero, inj_seen),
         "weather_sources": dict(sorted(weather_sources.items())),
         "joint_missing_sources": sorted(missing_sources),
+        "qb_name_check": "presence_only_not_confirmed_starter",
         "model_family": {
             "board_family": board_family,
             "card_family": card,

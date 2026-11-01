@@ -50,6 +50,9 @@ class JointInputs:
     # Team -> normalized names (``qb_name_key``) of QBs listed Out/Doubtful; team -> depth QBs.
     qb_out: Mapping[str, frozenset[str]] = field(default_factory=dict)
     depth_qbs: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    qb_out_by_week: Mapping[int, Mapping[str, frozenset[str]]] = field(default_factory=dict)
+    qb_source_week: int | None = None
+    qb_status_available: bool = True
 
 
 _SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
@@ -331,19 +334,27 @@ def qb_name_key(name: str | None) -> str:
 
 
 def nflverse_qb_out(
-    injuries: Iterable[Any], *, season: int, week: int
+    injuries: Iterable[Any], *, season: int, week: int, require_exact_week: bool = False
 ) -> dict[str, frozenset[str]]:
-    """Team -> QBs Out/Doubtful on the team's latest report at or before ``week``."""
+    """Unavailable QBs from fresh team reports; exclude stale weeks when requested."""
     latest: dict[str, int] = {}
-    rows = [r for r in injuries if r.season == season and r.week <= week]
+    rows = [
+        r for r in injuries
+        if r.season == season and (r.week == week if require_exact_week else r.week <= week)
+    ]
     for r in rows:
         team = _t(str(getattr(r, "team_id", None) or getattr(r, "team", "")))
         latest[team] = max(latest.get(team, 0), r.week)
     out: dict[str, set[str]] = {}
     for r in rows:
         team = _t(str(getattr(r, "team_id", None) or getattr(r, "team", "")))
-        if r.week == latest[team] and r.position == "QB" and r.report_status in {"Out", "Doubtful"}:
-            out.setdefault(team, set()).add(qb_name_key(getattr(r, "full_name", None)))
+        status = str(getattr(r, "report_status", "")).strip().lower()
+        if r.week == latest[team] and r.position == "QB" and status in {
+            "out", "doubtful", "injured reserve", "reserve/injured", "ir"
+        }:
+            key = qb_name_key(getattr(r, "full_name", None))
+            if key:
+                out.setdefault(team, set()).add(key)
     return {t: frozenset(v) for t, v in out.items()}
 
 
@@ -353,8 +364,7 @@ def resolve_qb(
     qb_out: Mapping[str, frozenset[str]],
     depth_qbs: Mapping[str, Sequence[str]],
 ) -> tuple[str | None, str | None]:
-    """Return (effective QB, replaced QB or None). A starter listed Out/Doubtful is replaced
-    by the highest depth-chart QB not also listed out."""
+    """Return an eligible QB, or None if the unavailable starter has no cleared backup."""
     team = _t(team)
     out = qb_out.get(team, frozenset())
     if not scheduled or qb_name_key(scheduled) not in out:
@@ -362,4 +372,4 @@ def resolve_qb(
     for name in depth_qbs.get(team, ()):
         if qb_name_key(name) not in out and qb_name_key(name) != qb_name_key(scheduled):
             return name, scheduled
-    return scheduled, None
+    return None, scheduled

@@ -168,7 +168,8 @@ def parse_depth_all(
 
 
 ESPN_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries"
-QB_OUT_STATUSES = frozenset({"Out", "Doubtful", "Injured Reserve"})
+QB_OUT_STATUSES = frozenset({"out", "doubtful", "injured reserve", "reserve/injured", "ir"})
+QB_IR_STATUSES = frozenset({"injured reserve", "reserve/injured", "ir"})
 _ESPN_TEAMS = {"WSH": "WAS", "LAR": "LA"}
 _NAME_SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
 
@@ -178,23 +179,40 @@ def qb_name_key(name: str | None) -> str:
     return re.sub(r"[^a-z]", "", _NAME_SUFFIX.sub("", (name or "").strip()).lower())
 
 
-def parse_espn_qb_injuries(payload: bytes) -> dict[str, list[str]]:
+def parse_espn_qb_injuries(
+    payload: bytes, *, statuses: frozenset[str] = QB_OUT_STATUSES
+) -> dict[str, list[str]]:
+    """Explicit QB injury status; an injury listing does not verify an active starter.
+
+    ESPN may put team abbreviation on the group instead of the athlete. Prefer
+    athlete identity when present, never infer the team from an athlete name.
+    """
     doc = json.loads(payload)
     out: dict[str, set[str]] = {}
     for team in doc.get("injuries", []):
+        group = team.get("team") or {}
+        group_abbr = group.get("abbreviation", "") if isinstance(group, dict) else ""
         for inj in team.get("injuries", []):
             athlete = inj.get("athlete") or {}
             if (athlete.get("position") or {}).get("abbreviation") != "QB":
                 continue
-            if inj.get("status") not in QB_OUT_STATUSES:
+            status = inj.get("status")
+            if isinstance(status, dict):
+                status = status.get("name") or status.get("description")
+            if str(status or "").strip().lower() not in statuses:
                 continue
-            abbr = ((athlete.get("team") or {}).get("abbreviation") or "").strip()
+            athlete_team = athlete.get("team") or {}
+            athlete_abbr = (
+                athlete_team.get("abbreviation", "")
+                if isinstance(athlete_team, dict)
+                else ""
+            )
+            abbr = str(athlete_abbr or group_abbr or "").strip()
             abbr = _ESPN_TEAMS.get(abbr, abbr)
             key = qb_name_key(athlete.get("displayName"))
             if abbr and key:
                 out.setdefault(abbr, set()).add(key)
     return {t: sorted(v) for t, v in out.items()}
-
 
 INJURY_REPORT_STATUSES = frozenset({"Out", "Doubtful", "Questionable"})
 
@@ -298,6 +316,19 @@ class NflverseQbContext:
             "espn_qb_injuries_v1",
             None,
             lambda: parse_espn_qb_injuries(self._get(ESPN_INJURIES_URL, "espn_injuries")),
+            ttl_seconds=3600,
+            final=False,
+        )
+        return {t: frozenset(v) for t, v in data.items()}
+
+    def espn_qb_ir(self) -> dict[str, frozenset[str]]:
+        """Long-term IR status, distinct from current-week Out/Doubtful."""
+        data = cached_aggregate(
+            "espn_qb_ir_v1",
+            None,
+            lambda: parse_espn_qb_injuries(
+                self._get(ESPN_INJURIES_URL, "espn_injuries"), statuses=QB_IR_STATUSES
+            ),
             ttl_seconds=3600,
             final=False,
         )
