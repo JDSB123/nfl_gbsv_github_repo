@@ -576,3 +576,72 @@ def test_health_logs_specific_blocked_qb_and_weather_game_ids(
         and "weather-affected" in message
         for message in logs
     )
+
+
+
+def test_weather_missing_blocks_ungrounded_research_edges() -> None:
+    from gbsv_nfl.pipeline.board import _apply_weather_integrity
+
+    now = datetime(2026, 11, 1, 16, tzinfo=UTC)
+    entry: dict[str, Any] = {
+        "game": {"kickoff_utc": (now + timedelta(hours=3)).isoformat()},
+        "prediction": {"weather_input": {"source": None, "temp": None, "wind": None}},
+        "preview": {
+            "best_edge_side": "over",
+            "best_edge_prob": 0.18,
+            "fire_rating": 5,
+            "segments": {"1H": {"over_edge_prob": 0.13, "fire_rating": 4}},
+        },
+        "cells": [{"edge": 0.1, "expected_value": 0.07, "warnings": []}],
+    }
+    _apply_weather_integrity(entry, "outdoors", now)
+    assert entry["preview"]["weather_integrity_status"] == "BLOCKED"
+    assert entry["preview"]["best_edge_side"] is None
+    assert entry["preview"]["fire_rating"] is None
+    assert entry["preview"]["segments"]["1H"]["over_edge_prob"] is None
+    assert entry["cells"][0]["edge"] is None
+    assert entry["cells"][0]["warnings"] == ["WEATHER_DATA_QUALITY_BLOCK"]
+
+
+def test_weather_indoor_and_complete_forecast_do_not_suppress_signals() -> None:
+    from gbsv_nfl.pipeline.board import _apply_weather_integrity
+
+    now = datetime(2026, 11, 1, 16, tzinfo=UTC)
+    for roof, weather, status in (
+        ("closed", {"source": None, "temp": None, "wind": None}, "NOT_APPLICABLE_INDOOR"),
+        ("outdoors", {"source": "virtual_crossing_forecast", "temp": 62, "wind": 12}, "AVAILABLE"),
+    ):
+        entry: dict[str, Any] = {
+            "game": {"kickoff_utc": (now + timedelta(hours=4)).isoformat()},
+            "prediction": {"weather_input": weather},
+            "preview": {"best_edge_prob": 0.2, "fire_rating": 5, "segments": {}},
+            "cells": [{"edge": 0.12, "warnings": []}],
+        }
+        _apply_weather_integrity(entry, roof, now)
+        assert entry["preview"]["weather_integrity_status"] == status
+        assert entry["preview"]["best_edge_prob"] == 0.2
+        assert entry["cells"][0]["edge"] == 0.12
+
+
+def test_weather_and_qb_blocks_preserve_both_reasons() -> None:
+    from gbsv_nfl.pipeline.board import _apply_weather_integrity
+
+    now = datetime(2026, 11, 1, 16, tzinfo=UTC)
+    entry: dict[str, Any] = {
+        "game": {"kickoff_utc": (now + timedelta(hours=4)).isoformat()},
+        "prediction": {"weather_input": {}},
+        "preview": {
+            "qb_integrity_status": "BLOCKED",
+            "edge_status": "QB_DATA_QUALITY_BLOCK",
+            "best_edge_prob": None,
+            "segments": {},
+        },
+        "cells": [{"warnings": ["QB_DATA_QUALITY_BLOCK"]}],
+    }
+    _apply_weather_integrity(entry, "outdoors", now)
+    assert entry["preview"]["edge_status"] == "QB_DATA_QUALITY_BLOCK"
+    assert entry["preview"]["weather_integrity_status"] == "BLOCKED"
+    assert entry["cells"][0]["warnings"] == [
+        "QB_DATA_QUALITY_BLOCK",
+        "WEATHER_DATA_QUALITY_BLOCK",
+    ]

@@ -251,6 +251,7 @@ def overlay_stats_predictions(
             if proj is None:
                 continue
             qb_blocked = preview.get("qb_integrity_status") == "BLOCKED"
+            weather_blocked = preview.get("weather_integrity_status") == "BLOCKED"
             targets[target] = {
                 **base,
                 **proj,
@@ -268,6 +269,8 @@ def overlay_stats_predictions(
                 "model_quality": (
                     "qb_integrity_unresolved_stub"
                     if qb_blocked
+                    else "weather_input_unavailable_stub"
+                    if weather_blocked
                     else STATS_DERIVED_QUALITY
                     if target in STATS_DERIVED_TARGETS
                     else STATS_UNVALIDATED_QUALITY
@@ -275,6 +278,8 @@ def overlay_stats_predictions(
                 "model_quality_blockers": (
                     ["QB_DATA_QUALITY_BLOCK: unavailable starter or conflicting QB evidence"]
                     if qb_blocked
+                    else ["WEATHER_DATA_QUALITY_BLOCK: outdoor forecast missing or incomplete"]
+                    if weather_blocked
                     else [
                         STATS_DERIVED_REASON
                         if target in STATS_DERIVED_TARGETS
@@ -284,6 +289,8 @@ def overlay_stats_predictions(
                 "projection_validation_status": (
                     "QB_AVAILABILITY_UNRESOLVED"
                     if qb_blocked
+                    else "WEATHER_INPUT_UNAVAILABLE"
+                    if weather_blocked
                     else STATS_DERIVED_STATUS
                     if target in STATS_DERIVED_TARGETS
                     else "REQUIRES_REVALIDATION"
