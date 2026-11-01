@@ -109,6 +109,30 @@ def _apply_qb_integrity(entry: dict[str, Any]) -> None:
             warnings.append("QB_DATA_QUALITY_BLOCK")
 
 
+def _injury_report_week(
+    records: Iterable[NflverseScheduleRecord],
+    targets: Iterable[GameRow],
+    season: int,
+    now: datetime,
+) -> int:
+    """Identify this week's report by kickoff chronology, not the next future game.
+
+    A Sunday-evening or Monday refresh can have no remaining games this week.
+    The first *future* game is then next week, but the current injury report
+    still belongs to the week whose games have already kicked off.
+    """
+    started = [
+        rec.game.week
+        for rec in records
+        if rec.game.season == season
+        and isinstance(rec.game.week, int)
+        and rec.game.scheduled_start_utc <= now
+    ]
+    if started:
+        return max(started)
+    return min((t.week for t in targets if t.season == season), default=0)
+
+
 def _select_games(
     records: tuple[NflverseScheduleRecord, ...],
     now: datetime,
@@ -558,7 +582,7 @@ def _stats_ensemble_predictions(
         except Exception:
             missing.append("depth_qbs")
         game_weeks = sorted({t.week for t in targets if t.season == season})
-        current_week = game_weeks[0] if game_weeks else 0
+        current_week = _injury_report_week(records, targets, season, now)
         current_out: dict[str, set[str]] = {}
         espn_available = False
         try:
