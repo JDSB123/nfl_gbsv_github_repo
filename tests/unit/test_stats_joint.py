@@ -378,27 +378,25 @@ def test_espn_ir_qb_status_uses_parent_team_abbreviation() -> None:
 
 def test_qb_reports_distinguish_future_week_from_current_out() -> None:
     from gbsv_nfl.models.stats_joint import JointInputs
-    from gbsv_nfl.models.stats_ensemble import _joint_context
 
     hist, eff, qb, units = _league()
     targets = [
-        GameRow("wk8", 2026, 8, "AAA", "BBB", home_qb="Al Starter", away_qb="Bo Other"),
-        GameRow("wk9", 2026, 9, "AAA", "BBB", home_qb="Al Starter", away_qb="Bo Other"),
+        GameRow("wk30", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb"),
+        GameRow("wk31", 2026, 31, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb"),
     ]
-    model = _joint_context(
-        JointInputs(
-            units=units,
-            qb_out_by_week={8: {"AAA": frozenset({"alstarter"})}, 9: {}},
-            depth_qbs={"AAA": ("Al Starter", "Cy Backup")},
-            qb_source_week=8,
-        ),
-        (lambda h, a: (0.0, 0.0), {}, 0),
-        hist,
+    result = predict(
         targets,
-        ["AAA", "BBB"],
-        qb,
-        2026,
+        hist,
+        sims=50,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=JointInputs(
+            units=units,
+            qb_out_by_week={30: {"AAA": frozenset({"aaaqb"})}, 31: {}},
+            depth_qbs={"AAA": ("AAA Qb", "Joe Backup")},
+            qb_source_week=30,
+        ),
     )
-    assert model is not None
-    assert model["names"]["wk8"][0] == "Cy Backup"
-    assert model["names"]["wk9"][0] == "Al Starter"
+    names = {p["game_id"]: p["components"]["joint"]["qb_names"] for p in result}
+    assert names["wk30"][0] == "Joe Backup"
+    assert names["wk31"][0] == "AAA Qb"
