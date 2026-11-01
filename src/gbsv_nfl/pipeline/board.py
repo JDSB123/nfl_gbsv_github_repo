@@ -591,8 +591,8 @@ def _stats_ensemble_predictions(
         for week in game_weeks:
             combined = {t: set(names) for t, names in reserve.items()}
             if week == current_week:
-                for team, names in current_out.items():
-                    combined.setdefault(team, set()).update(names)
+                for team, out_names in current_out.items():
+                    combined.setdefault(team, set()).update(out_names)
             by_week[week] = {t: frozenset(names) for t, names in combined.items()}
         joint = JointInputs(
             units=units,

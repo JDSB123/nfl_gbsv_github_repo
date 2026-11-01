@@ -504,7 +504,7 @@ def test_feature_health_alerts_when_qb_unavailable() -> None:
 def test_board_blocks_unresolved_qb_without_removing_market_cells() -> None:
     from gbsv_nfl.pipeline.board import _apply_qb_integrity
 
-    entry = {
+    entry: dict[str, Any] = {
         "game": {"week": 8},
         "prediction": {
             "components": {
