@@ -1,0 +1,42 @@
+# One-time security lockfile repair. Registered pipeline is manually queued only.
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+    clean: true
+    fetchDepth: 0
+    persistCredentials: true
+
+  - task: UsePythonVersion@0
+    displayName: Use Python 3.14
+    inputs:
+      versionSpec: '3.14'
+      architecture: x64
+
+  - bash: bash scripts/ado/bootstrap_python_tools.sh "0.13.4"
+    displayName: Bootstrap pinned uv
+
+  - bash: |
+      set -euo pipefail
+      git switch -C agent/nfl-code-only-release-fix-20261101
+      uv lock --upgrade-package pyasn1
+      bash scripts/ado/export_requirements.sh
+      bash scripts/ado/export_requirements.sh --check
+      uv sync --locked --all-groups
+      python -m pip install --disable-pip-version-check pip-audit==2.10.1
+      mkdir -p "$(Build.ArtifactStagingDirectory)"
+      bash scripts/ado/audit_runtime.sh "$(Build.ArtifactStagingDirectory)/pip-audit.json"
+      git config user.name "GBSV Azure Pipelines"
+      git config user.email "azure-pipelines@users.noreply.azuredevops.com"
+      git add uv.lock requirements.txt
+      if git diff --cached --quiet; then
+        echo "ERROR: no lockfile upgrade was generated" >&2
+        exit 1
+      fi
+      git commit -m "fix(security): upgrade pyasn1 to resolve four 2026 CVEs"
+      git push origin HEAD:refs/heads/agent/nfl-code-only-release-fix-20261101
+    displayName: Resolve pyasn1, verify frozen audit, and commit lockfiles
