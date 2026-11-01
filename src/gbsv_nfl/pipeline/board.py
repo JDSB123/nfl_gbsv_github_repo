@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -39,7 +40,7 @@ from gbsv_nfl.pipeline.board_preview_segments import (
 from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
-from gbsv_nfl.pipeline.forecast_weather import ForecastPick, load_snapshot, pick_forecast
+from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snapshot, pick_forecast
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -107,6 +108,81 @@ def _apply_qb_integrity(entry: dict[str, Any]) -> None:
         warnings = cell.get("warnings")
         if isinstance(warnings, list) and "QB_DATA_QUALITY_BLOCK" not in warnings:
             warnings.append("QB_DATA_QUALITY_BLOCK")
+
+
+def _apply_weather_integrity(
+    entry: dict[str, Any], roof: str | None, now_utc: datetime
+) -> None:
+    """Keep projected scores, but hide ungrounded research edges without weather.
+
+    An outdoor game inside the seven-day forecast horizon requires non-null
+    temperature and wind from a named source. Never substitute zero wind or
+    benign temperature and present the resulting discrepancy as a signal.
+    """
+    prediction = entry.get("prediction")
+    if not isinstance(prediction, dict):
+        return
+    weather = prediction.get("weather_input") or {}
+    game = entry.get("game") or {}
+    kickoff_raw = game.get("kickoff_utc")
+    try:
+        kickoff = datetime.fromisoformat(str(kickoff_raw)).astimezone(UTC)
+    except (ValueError, TypeError):
+        kickoff = None
+    in_window = (
+        kickoff is not None and now_utc < kickoff <= now_utc + MAX_LEAD
+    )
+    if (roof or "").strip().lower() in {"dome", "closed"}:
+        status, reasons = "NOT_APPLICABLE_INDOOR", []
+    elif not in_window:
+        status, reasons = "OUTSIDE_FORECAST_WINDOW", []
+    elif (
+        isinstance(weather, dict)
+        and weather.get("source")
+        and all(
+            isinstance(weather.get(field), (int, float))
+            and not isinstance(weather.get(field), bool)
+            and math.isfinite(float(weather[field]))
+            for field in ("temp", "wind")
+        )
+    ):
+        status, reasons = "AVAILABLE", []
+    else:
+        status = "BLOCKED"
+        reasons = ["WEATHER_DATA_QUALITY_BLOCK: outdoor kickoff weather unavailable or incomplete"]
+    prediction["weather_integrity"] = {"status": status, "reasons": reasons}
+    preview = entry.get("preview")
+    if not isinstance(preview, dict):
+        return
+    preview["weather_integrity_status"] = status
+    if status != "BLOCKED":
+        return
+    preview["weather_integrity_reasons"] = reasons
+    rows = [preview, *((preview.get("segments") or {}).values())]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in list(row):
+            if (
+                key.endswith("_edge_prob")
+                or key.endswith("_edge_pts")
+                or key.endswith("_fire_rating")
+                or key.endswith("_best_edge_side")
+                or key in {"best_edge_side", "best_edge_prob", "fire_rating", "edge_vs_fair"}
+            ):
+                row[key] = None
+        if row.get("qb_integrity_status") != "BLOCKED":
+            row["edge_status"] = "WEATHER_DATA_QUALITY_BLOCK"
+        row["weather_integrity_status"] = status
+        row["weather_integrity_reasons"] = reasons
+    for cell in entry.get("cells") or []:
+        if not isinstance(cell, dict):
+            continue
+        cell["edge"] = None
+        cell["expected_value"] = None
+        warnings = cell.get("warnings")
+        if isinstance(warnings, list) and "WEATHER_DATA_QUALITY_BLOCK" not in warnings:
+            warnings.append("WEATHER_DATA_QUALITY_BLOCK")
 
 
 def _injury_report_week(
@@ -287,6 +363,7 @@ def run_prediction_board(
     out_dir.mkdir(parents=True, exist_ok=True)
     games_payload = []
     obs_by_game: dict[str, list[Any]] = {}
+    roof_by_game = {record.game.game_id: _roof(record) for record in selected}
     for obs in observations:
         obs_by_game.setdefault(obs.game_id, []).append(obs)
     for game, cells in prediction_rows:
@@ -324,6 +401,7 @@ def run_prediction_board(
         suppress_stale_edges(entry["preview"], entry["cells"], now)
         publish_projection_sides(entry["preview"])
         _apply_qb_integrity(entry)
+        _apply_weather_integrity(entry, roof_by_game.get(game.game_id), now)
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),
@@ -346,7 +424,7 @@ def run_prediction_board(
     # Production guard: live stats-model feature coverage. Diagnostic only; never blocks.
     payload["feature_health"] = safe_feature_health(
         games_payload,
-        {record.game.game_id: _roof(record) for record in selected},
+        roof_by_game,
         board_family=STATS_MODEL_ID,
         run_id=run_id,
         generated_at_utc=now,
