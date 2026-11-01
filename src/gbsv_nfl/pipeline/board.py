@@ -132,6 +132,7 @@ def _apply_weather_integrity(
     in_window = (
         kickoff is not None and now_utc < kickoff <= now_utc + MAX_LEAD
     )
+    reasons: list[str] = []
     if (roof or "").strip().lower() in {"dome", "closed"}:
         status, reasons = "NOT_APPLICABLE_INDOOR", []
     elif not in_window:
