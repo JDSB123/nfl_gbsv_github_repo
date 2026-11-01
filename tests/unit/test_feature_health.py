@@ -507,7 +507,9 @@ def test_board_blocks_unresolved_qb_without_removing_market_cells() -> None:
     entry = {
         "game": {"week": 8},
         "prediction": {
-            "components": {"joint": {"qb_blockers": ["PHI: unavailable starter"], "qb_source_week": 8}}
+            "components": {
+                "joint": {"qb_blockers": ["PHI: unavailable starter"], "qb_source_week": 8}
+            }
         },
         "preview": {
             "best_edge_side": "over",
