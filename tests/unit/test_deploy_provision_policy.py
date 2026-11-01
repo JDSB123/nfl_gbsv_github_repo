@@ -21,8 +21,9 @@ def _gate(skip: str | None, branch: str) -> subprocess.CompletedProcess[str]:
         env.pop("AZD_SKIP_PROVISION", None)
     else:
         env["AZD_SKIP_PROVISION"] = skip
+    command = "set -euo pipefail\n" + source[start:end] + '\nprintf "%s" "$should_provision"'
     return subprocess.run(
-        ["bash", "-c", "set -euo pipefail\n" + source[start:end] + '\nprintf "%s" "$should_provision"'],
+        ["bash", "-c", command],
         capture_output=True,
         text=True,
         env=env,

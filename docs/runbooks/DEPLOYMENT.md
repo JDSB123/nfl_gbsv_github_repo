@@ -12,7 +12,12 @@ indicate a separate staging service. The pipeline display names identify product
 
 The existing service connection is `gbsv-dashboard-wif`. This workflow does not
 create or change service connections or resources for another application.
-The registered code pipeline sets `AZD_SKIP_PROVISION=true`, and the deployment script honors this on `main` and PRs. The code-only release uses the previously validated package. Infrastructure provisioning is a separate, operator-reviewed operation; do not opt in until the `infra/resources.bicep` app-settings self-reference is repaired without overwriting existing production configuration.
+The registered code pipeline sets `AZD_SKIP_PROVISION=true`, which the
+deployment script honors on `main` and PR branches. The code-only release
+uses the validated package. Infrastructure provisioning is a separate,
+operator-reviewed operation. Do not opt in until the app-settings
+self-reference in `infra/resources.bicep` is repaired without overwriting
+existing production configuration.
 
 ## Active Azure DevOps workflow
 
