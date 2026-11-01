@@ -134,6 +134,7 @@ def compute_feature_health(
     outdoor = outdoor_in_window = weather_missing = weather_excluded = 0
     inj_seen = inj_zero = inj_no_report = 0
     qb_unresolved = qb_blocked = elo_null = epa_null = joint_missing = 0
+    qb_block_reasons: dict[str, list[str]] = {}
     weather_sources: dict[str, int] = {}
     prediction_families: dict[str, int] = {}
     missing_sources: set[str] = set()
@@ -194,6 +195,9 @@ def compute_feature_health(
         if joint.get("qb_blockers"):
             qb_blocked += 1
             offenders["qb_blocked"].append(gid)
+            qb_block_reasons[gid] = [
+                str(reason)[:200] for reason in joint["qb_blockers"][:5]
+            ]
 
         names = joint.get("qb_names")
         if not (
@@ -265,6 +269,7 @@ def compute_feature_health(
         "weather_sources": dict(sorted(weather_sources.items())),
         "joint_missing_sources": sorted(missing_sources),
         "qb_name_check": "presence_only_not_confirmed_starter",
+        "qb_block_reasons": qb_block_reasons,
         "model_family": {
             "board_family": board_family,
             "card_family": card,
@@ -290,15 +295,22 @@ def log_feature_health(health: Mapping[str, Any], *, run_id: str = "") -> None:
             health.get("rates"),
         )
         return
+    offenders = _dict(health.get("offending_game_ids"))
+    qb_reasons = _dict(health.get("qb_block_reasons"))
     for alert in alerts:
+        check = str(alert.get("check") or "")
+        ids = offenders.get(check.removesuffix("_rate"), [])
         logger.error(
-            "%s: run_id=%s model=%s check=%s detail=%s games=%s",
+            "%s: run_id=%s model=%s check=%s detail=%s games=%s "
+            "affected_game_ids=%s qb_reasons=%s",
             ALERT_LOG_TAG,
             run_id,
             health.get("model_id"),
-            alert.get("check"),
+            check,
             {k: v for k, v in alert.items() if k != "check"},
             health.get("game_count"),
+            ids,
+            {gid: qb_reasons.get(gid) for gid in ids} if check == "qb_blocked_rate" else {},
         )
 
 
