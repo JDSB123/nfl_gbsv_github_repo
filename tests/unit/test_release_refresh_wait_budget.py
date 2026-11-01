@@ -280,9 +280,12 @@ def test_pipeline_job_budget_exceeds_the_refresh_budget() -> None:
     wait_seconds = int(match.group(1))
     assert wait_seconds == 5400
     pipeline = (ROOT / "azure-pipelines.yml").read_text()
-    # Inspect only this job's stanza, without adding a YAML package dependency.
+    # Inspect the guarded deployment job without a YAML parser dependency.
     stage = pipeline.split("  - stage: verify_production\n", 1)[1].split("\n  - stage:", 1)[0]
-    job = stage.split("      - job: verify_production\n", 1)[1]
+    job = stage.split("      - deployment: verify_production\n", 1)[1]
+    assert "environment: nfl-gbsv-dev" in job
+    assert "strategy:" in job
+    assert "runOnce:" in job
     budget = re.search(r"^        timeoutInMinutes: (\d+)$", job, re.MULTILINE)
     assert budget is not None
     assert int(budget.group(1)) * 60 >= wait_seconds + 1800
