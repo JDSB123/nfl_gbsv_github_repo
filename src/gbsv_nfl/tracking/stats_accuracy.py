@@ -14,8 +14,8 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
-from itertools import pairwise
+from datetime import UTC, datetime, timedelta
+from itertools import islice, pairwise
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ RUN_RE = re.compile(r"run=(\d{8}T\d{6}Z)/board\.json$")
 CACHE_BLOB = "tracking/stats_accuracy/season={season}/pregame_predictions.json"
 REPORT_BLOB = "tracking/stats_accuracy/season={season}/summary.json"
 BINS = (0.5, 0.55, 0.6, 0.65, 0.7, 0.8, 1.0001)
+ARCHIVE_LOOKBACK = timedelta(days=7)
+MAX_ARCHIVE_CANDIDATES = 24
 
 
 def run_time(name: str) -> datetime | None:
@@ -138,17 +140,36 @@ def update_tracker(
     pending = [f for f in finals if f["game_id"] not in cache]
     loaded: dict[str, dict[str, dict[str, Any]]] = {}
     if pending:
-        runs = [(ts, n) for n in list_names(BOARD_PREFIX) if (ts := run_time(n)) is not None]
+        # The nearest pre-kickoff board might no longer contain the matchup.
+        # Search actual archived boards newest first; never invent past forecasts.
+        runs = sorted(
+            ((ts, n) for n in list_names(BOARD_PREFIX) if (ts := run_time(n)) is not None),
+            reverse=True,
+        )
         for final in pending:
-            name = last_run_before(runs, final["kickoff_utc"])
-            if name is None:
-                continue
-            if name not in loaded:
-                body = download(name)
-                loaded[name] = preview_rows(json.loads(body), name) if body else {}
-            row = loaded[name].get(final["game_id"])
-            if row is not None:
-                cache[final["game_id"]] = row
+            kickoff = final["kickoff_utc"]
+            earliest = kickoff - ARCHIVE_LOOKBACK
+            names = (name for ts, name in runs if earliest <= ts < kickoff)
+            for name in islice(names, MAX_ARCHIVE_CANDIDATES):
+                if name not in loaded:
+                    body = download(name)
+                    if not body:
+                        loaded[name] = {}
+                    else:
+                        try:
+                            parsed = json.loads(body)
+                            loaded[name] = (
+                                preview_rows(parsed, name) if isinstance(parsed, dict) else {}
+                            )
+                        except (TypeError, ValueError, UnicodeError) as error:
+                            logger.warning(
+                                "Invalid archived board %s: %s", name, type(error).__name__
+                            )
+                            loaded[name] = {}
+                row = loaded[name].get(final["game_id"])
+                if row is not None:
+                    cache[final["game_id"]] = row
+                    break
         upload(cache_name, json.dumps(cache, indent=1, sort_keys=True).encode("utf-8"))
     by_id = {f["game_id"]: f for f in finals}
     rows = [
@@ -170,6 +191,16 @@ def update_tracker(
         "generated_at_utc": now.isoformat(),
         "scope": "stats-only pregame predictions (last board run before kickoff); markets not read",
         "overall": overall,
+        "coverage": {
+            "completed_games": len(by_id),
+            "scored_games": int(overall.get("games", 0)),
+            "missing_games": len(missing),
+            "coverage_fraction": round((len(by_id) - len(missing)) / len(by_id), 4)
+            if by_id
+            else None,
+            "archive_lookback_days": ARCHIVE_LOOKBACK.days,
+            "max_archive_candidates_per_game": MAX_ARCHIVE_CANDIDATES,
+        },
         "by_week": {str(w): score([r for r in rows if r["week"] == w]) for w in weeks},
         "games_without_pregame_prediction": missing,
     }
