@@ -1,6 +1,6 @@
 # NFL production deployment
 
-Updated: 2026-10-19 UTC
+Updated: 2026-11-01 UTC
 
 ## Target and ownership
 
@@ -12,7 +12,7 @@ indicate a separate staging service. The pipeline display names identify product
 
 The existing service connection is `gbsv-dashboard-wif`. This workflow does not
 create or change service connections or resources for another application.
-Infrastructure provisioning is skipped by the active code pipeline.
+The registered code pipeline sets `AZD_SKIP_PROVISION=true`, and the deployment script honors this on `main` and PRs. The code-only release uses the previously validated package. Infrastructure provisioning is a separate, operator-reviewed operation; do not opt in until the `infra/resources.bicep` app-settings self-reference is repaired without overwriting existing production configuration.
 
 ## Active Azure DevOps workflow
 
@@ -35,7 +35,7 @@ manual retry.
    source and runtime assets. The archive contains a `release_manifest.json` with
    the exact build source revision, dependency-file hashes, and runtime-file hashes.
 6. Download that validation artifact in the deployment job. Verify its manifest,
-   then pass the same ZIP to `azd deploy api --from-package`. The existing Flex
+   honor `AZD_SKIP_PROVISION=true` on `main`, then pass the same ZIP to `azd deploy api --from-package`. The existing Flex
    remote build installs the committed, hash-pinned requirements; it does not
    resolve the broad dependency ranges in `pyproject.toml`.
 7. Wait for the expected worker release, then explicitly rebuild and publish the

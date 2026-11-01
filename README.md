@@ -129,14 +129,19 @@ Bicep under [infra](infra). It targets only:
 - Resource group: `nfl_gbsv_v1.26_az_rg`
 - Hosting: Linux Flex Consumption `FC1`, Python 3.14
 
-After Azure authentication, select the existing environment and use the
-validated two-phase workflow:
+The registered Azure DevOps `nfl-gbsv-ci` pipeline is the authoritative
+production **code-only** release path. On merged `main`, it validates the
+source, verifies the immutable package, and executes `azd deploy api
+--from-package` with `AZD_SKIP_PROVISION=true`. PR validation never
+deploys. The pipeline then checks release identity and stored-odds freshness
+and enters its rollback decision gate on deployment or verification failure.
 
-1. `azd env select nfl-gbsv-v126-dev`
-2. `azd provision --preview --no-prompt`
-3. `azd provision --no-prompt`
-4. `azd deploy api --no-prompt`
-5. `azd show`
+Infrastructure changes are **separate and opt-in**. An operator may use
+`azd env select nfl-gbsv-v126-dev`, `azd provision --preview --no-prompt`,
+and `azd provision --no-prompt` after reviewing the infrastructure changes.
+Do not provision from the current `infra/resources.bicep` until its app-settings
+circular reference has been repaired without replacing live settings.
+See [the deployment runbook](docs/runbooks/DEPLOYMENT.md).
 
 Both production endpoints require a Function host or function key. Retrieve a
 key directly into a local shell variable with Azure CLI and send it in the
