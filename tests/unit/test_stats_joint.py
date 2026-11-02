@@ -400,3 +400,60 @@ def test_qb_reports_distinguish_future_week_from_current_out() -> None:
     names = {p["game_id"]: p["components"]["joint"]["qb_names"] for p in result}
     assert names["wk30"][0] == "Joe Backup"
     assert names["wk31"][0] == "AAA Qb"
+
+
+
+def test_current_week_depth_qb1_replaces_stale_schedule_for_projection() -> None:
+    """Test-only PHI-like discrepancy: score uses live depth QB1, edge stays blocked."""
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("stale_starter", 2026, 30, "AAA", "BBB",
+                home_qb="AAA Qb", away_qb="BBB Qb")
+    ]
+    result = predict(
+        targets,
+        hist,
+        sims=50,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=JointInputs(
+            units=units,
+            depth_qbs={"AAA": ("Current Starter", "AAA Qb")},
+            qb_out_by_week={30: {}},
+            qb_source_week=30,
+            qb_status_available=True,
+        ),
+    )
+    actual = result[0]["components"]["joint"]
+    assert actual["qb_names"][0] == "Current Starter"
+    assert actual["qb_blockers"] == [
+        "AAA: scheduled QB conflicts with current depth QB1"
+    ]
+    assert "schedule QB AAA Qb -> depth QB1 Current Starter" in actual["qb_overrides"][0]
+    assert "starter unconfirmed" in actual["qb_overrides"][0]
+    assert actual["qb_identity"][0]["method"] != "gsis_id"
+
+
+def test_unavailable_depth_qb1_cannot_be_used_to_replace_schedule() -> None:
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("unsafe_depth", 2026, 30, "AAA", "BBB",
+                home_qb="AAA Qb", away_qb="BBB Qb")
+    ]
+    result = predict(
+        targets,
+        hist,
+        sims=50,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=JointInputs(
+            units=units,
+            depth_qbs={"AAA": ("Unfit QB", "AAA Qb")},
+            qb_out_by_week={30: {"AAA": frozenset({"unfitqb"})}},
+            qb_source_week=30,
+        ),
+    )
+    actual = result[0]["components"]["joint"]
+    assert actual["qb_names"][0] == "AAA Qb"
+    assert actual["qb_overrides"] == []
+    assert actual["qb_blockers"]

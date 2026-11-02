@@ -361,25 +361,41 @@ def _joint_context(
             if not name and player_id:
                 name = identity.full_name_for_id(player_id)
             qb, replaced = stats_joint.resolve_qb(team, name, week_out, joint.depth_qbs)
+            depth = joint.depth_qbs.get(_t(team), ())
+            depth_conflict = bool(
+                qb is not None
+                and not replaced
+                and joint.qb_source_week == g.week
+                and depth
+                and stats_joint.qb_name_key(qb) != stats_joint.qb_name_key(depth[0])
+            )
+            if depth_conflict:
+                # Schedule QB fields can lag after a roster change or injured reserve.
+                # Use the current depth QB1 in the *score projection* only when that
+                # player is not themselves listed unavailable. A depth chart alone
+                # does not confirm a game-day starter: keep the research edge BLOCKED.
+                blockers.append(
+                    f"{_t(team)}: scheduled QB conflicts with current depth QB1"
+                )
+                depth_qb = depth[0]
+                if stats_joint.qb_name_key(depth_qb) not in week_out.get(
+                    _t(team), frozenset()
+                ):
+                    overrides.setdefault(g.game_id, []).append(
+                        f"{_t(team)}: schedule QB {qb} -> depth QB1 {depth_qb} "
+                        "(starter unconfirmed)"
+                    )
+                    qb, replaced = depth_qb, name
             pair.append(qb)
-            # An unavailable starter must never transfer its ID to the replacement.
+            # Never transfer an unavailable or stale scheduled QB's identity ID.
             pair_ids.append(None if replaced else player_id)
-            if replaced:
+            if replaced and not depth_conflict:
                 replacement = qb if qb is not None else "UNRESOLVED"
                 overrides.setdefault(g.game_id, []).append(
                     f"{_t(team)}: {replaced} OUT -> {replacement}"
                 )
                 if qb is None:
                     blockers.append(f"{_t(team)}: unavailable QB has no cleared replacement")
-            depth = joint.depth_qbs.get(_t(team), ())
-            if (
-                qb is not None
-                and not replaced
-                and joint.qb_source_week == g.week
-                and depth
-                and stats_joint.qb_name_key(qb) != stats_joint.qb_name_key(depth[0])
-            ):
-                blockers.append(f"{_t(team)}: projected QB conflicts with current depth QB1")
         if joint.qb_source_week == g.week and not joint.qb_status_available:
             blockers.append("current-week QB injury evidence unavailable")
         if blockers:
