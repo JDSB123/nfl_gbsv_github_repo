@@ -42,6 +42,11 @@ CHECKPOINT_PREFIX = "predictions-cache/v2"
 DEFAULT_TRAIN_BUDGET_MINUTES = 40.0
 TRAIN_BUDGET_ENV = "GBSV_NFL_TRAIN_BUDGET_MINUTES"
 MAX_CHECKPOINT_AGE = timedelta(hours=6)
+# Rows of games that were already final when a *completed* train built them are
+# reused by the next train with the same key (same model code, policy and window):
+# their pre-event features and outcomes do not change, and rebuilding all of them
+# took ~20 min of every 35-45 min train on 2026-11-02.
+MAX_COMPLETED_ROW_REUSE_AGE = timedelta(days=7)
 MAX_TRAIN_ATTEMPTS = 6
 ROW_FLUSH_INTERVAL_SECONDS = 60.0
 CHECKPOINT_SCHEMA_VERSION = 2
@@ -107,6 +112,7 @@ class TrainCheckpoint:
         now_utc: datetime,
         *,
         max_age: timedelta = MAX_CHECKPOINT_AGE,
+        final_game_ids: frozenset[str] | None = None,
     ) -> None:
         self._container = container
         self.season = season
@@ -119,6 +125,8 @@ class TrainCheckpoint:
         self.attempt = 1
         self.resumed = False
         self.created_utc = now_utc
+        self.final_game_ids = final_game_ids
+        self.reused_final_rows = 0
         self._load(now_utc, max_age)
 
     # -- state -------------------------------------------------------------------------
@@ -204,6 +212,8 @@ class TrainCheckpoint:
             logger.info(
                 "TRAIN_CHECKPOINT_NEW: season=%d key=%s reason=%s", self.season, self.key, reason
             )
+            if reason == "previous run completed":
+                self._carry_completed_final_rows(state, now_utc)
             state = {}
         self._state: dict[str, Any] = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
@@ -218,6 +228,52 @@ class TrainCheckpoint:
         if not self.resumed:
             self._rows_dirty = True
         self._save_state()
+
+    def _carry_completed_final_rows(self, state: dict[str, Any], now_utc: datetime) -> None:
+        """Seed a new generation with rows of games final in a completed same-key run."""
+        if not self.final_game_ids:
+            return
+        previous_final = state.get("final_game_ids")
+        generation = str(state.get("generation", ""))
+        if not isinstance(previous_final, list) or not _GENERATION.fullmatch(generation):
+            return
+        try:
+            completed = datetime.fromisoformat(
+                str(state.get("completed_utc") or state.get("updated_utc"))
+            )
+        except ValueError:
+            return
+        if completed.utcoffset() is None or not (
+            timedelta(0) <= now_utc - completed <= MAX_COMPLETED_ROW_REUSE_AGE
+        ):
+            return
+        reusable = set(previous_final) & set(self.final_game_ids)
+        if not reusable:
+            return
+        raw = self._download(f"generations/{generation}/rows.pkl.gz")
+        if not raw:
+            return
+        try:
+            loaded = pickle.loads(gzip.decompress(raw))  # own blob
+        except Exception:
+            logger.warning("train checkpoint: completed rows unreadable", exc_info=True)
+            return
+        if (
+            not isinstance(loaded, dict)
+            or loaded.get("generation") != generation
+            or loaded.get("key") != self.key
+            or not isinstance(loaded.get("rows"), dict)
+        ):
+            return
+        rows = {gid: row for gid, row in loaded["rows"].items() if gid in reusable}
+        self._rows = rows
+        self.reused_final_rows = len(rows)
+        logger.info(
+            "TRAIN_CHECKPOINT_REUSE_FINAL_ROWS: season=%d rows=%d from_generation=%s",
+            self.season,
+            len(rows),
+            generation,
+        )
 
     def _generation_path(self, name: str) -> str:
         """A new state can never reference payloads left by a previous run."""
@@ -299,7 +355,28 @@ class TrainCheckpoint:
             }
             self._save_state()
 
-    def mark_completed(self, run_id: str) -> None:
+    def mark_completed(self, run_id: str, *, input_signature: str | None = None) -> None:
         self._state["completed"] = True
         self._state["completed_run_id"] = run_id
+        self._state["completed_utc"] = datetime.now(UTC).isoformat()
+        if input_signature is not None:
+            self._state["input_signature"] = input_signature
+        if self.final_game_ids is not None:
+            self._state["final_game_ids"] = sorted(self.final_game_ids)
         self._save_state()
+
+
+def read_checkpoint_state(container: Any, season: int) -> dict[str, Any] | None:
+    """The season's train-checkpoint ``state.json`` (None when absent/unreadable)."""
+    try:
+        raw = container.download_blob(f"{_slot(season)}/state.json")
+    except Exception:
+        logger.warning("train checkpoint: state read failed", exc_info=True)
+        return None
+    if not raw:
+        return None
+    try:
+        state = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return state if isinstance(state, dict) else None

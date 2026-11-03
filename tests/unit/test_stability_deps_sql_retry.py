@@ -25,7 +25,8 @@ def test_requirements_txt_covers_runtime_deps_including_exporter() -> None:
         for x in (ROOT / "requirements.txt").read_text().splitlines()
         if x.strip() and not x.startswith("#")
     ]
-    assert "opencensus-ext-azure" in _names(req)
+    assert "azure-monitor-opentelemetry" in _names(req)
+    assert "opencensus-ext-azure" not in _names(req)
     assert _names(deps) <= _names(req)
 
 

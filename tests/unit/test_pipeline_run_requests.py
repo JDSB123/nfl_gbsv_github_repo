@@ -110,7 +110,9 @@ def _tick(
     return out, run, upload
 
 
-def test_quiet_tick_runs_queued_train_request() -> None:
+def test_quiet_tick_runs_queued_train_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Legacy coupled mode: the scoring timer drains train requests itself.
+    monkeypatch.setenv("GBSV_NFL_DECOUPLED_TRAINING", "false")
     c = FakeContainer()
     req = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
     out, run, upload = _tick(c)
@@ -199,3 +201,32 @@ def test_stale_running_request_is_reclaimed_then_abandoned() -> None:
     assert rr.claim_next_request(c, later + timedelta(hours=2, minutes=30)) is not None
     assert rr.claim_next_request(c, later + timedelta(hours=5)) is None
     assert _state(c, rid) == "failed"
+
+
+def test_decoupled_scoring_tick_leaves_train_request_for_train_timer() -> None:
+    c = FakeContainer()
+    req = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
+    _out, run, _upload = _tick(c)
+    run.assert_not_called()
+    assert _state(c, req["request_id"]) == "queued"
+
+
+def test_decoupled_scoring_tick_still_runs_predict_requests() -> None:
+    c = FakeContainer()
+    rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
+    predict = rr.enqueue_request(
+        c, mode="predict", season=2026, force=False, now=NOW + timedelta(seconds=1)
+    )
+    _out, run, _upload = _tick(c)
+    run.assert_called_once()
+    assert run.call_args.kwargs["window_key"].startswith("manual-predict:2026:")
+    assert _state(c, predict["request_id"]) == "completed"
+
+
+def test_claim_next_request_mode_filter() -> None:
+    c = FakeContainer()
+    train = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
+    assert rr.claim_next_request(c, NOW, modes=frozenset({"predict"})) is None
+    assert _state(c, train["request_id"]) == "queued"
+    claimed = rr.claim_next_request(c, NOW, modes=frozenset({"train"}))
+    assert claimed is not None and claimed["request_id"] == train["request_id"]

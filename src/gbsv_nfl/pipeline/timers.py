@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,7 +33,13 @@ from gbsv_nfl.pipeline.kickoff_windows import (
     is_daily_pipeline_window,
 )
 from gbsv_nfl.pipeline.model_artifacts import model_code_fingerprint
-from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline
+from gbsv_nfl.pipeline.model_pipeline import run_model_pipeline, train_checkpoint_key
+from gbsv_nfl.pipeline.training_schedule import (
+    SCORING_REQUEST_MODES,
+    TRAINING_REQUEST_MODES,
+    decoupled_training_enabled,
+    training_input_signature,
+)
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.settings import Settings
@@ -44,7 +51,11 @@ from gbsv_nfl.storage.blob_sync import (
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
-from gbsv_nfl.storage.train_checkpoint import MAX_TRAIN_ATTEMPTS, TrainDeferred
+from gbsv_nfl.storage.train_checkpoint import (
+    MAX_TRAIN_ATTEMPTS,
+    TrainDeferred,
+    read_checkpoint_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -819,7 +830,11 @@ def _superseded_by_newer_artifact(container: Any, season: int, requested_utc: st
 
 
 def _run_queued_manual_request(
-    settings: Settings, now: datetime, container: Any
+    settings: Settings,
+    now: datetime,
+    container: Any,
+    *,
+    modes: frozenset[str] | None = None,
 ) -> dict[str, Any] | None:
     """Claim and execute the oldest queued manual request (one per tick)."""
     from gbsv_nfl.pipeline.run_requests import claim_next_request, write_status
@@ -832,7 +847,11 @@ def _run_queued_manual_request(
     ):
         return None
     try:
-        request = claim_next_request(container, now)
+        request = (
+            claim_next_request(container, now)
+            if modes is None
+            else claim_next_request(container, now, modes=modes)
+        )
     except Exception as error:
         logger.warning("Manual request queue unavailable: %s", error)
         return None
@@ -1059,8 +1078,12 @@ def check_and_run_model_pipeline_windows(
                     }
                 )
 
-    # Check daily window
-    daily_window = get_daily_pipeline_window(now, season)
+    decoupled = decoupled_training_enabled()
+    if decoupled and container is not None:
+        _queue_train_if_artifact_stale(container, season, now)
+
+    # Check daily window (decoupled: model_train_timer owns training windows)
+    daily_window = None if decoupled else get_daily_pipeline_window(now, season)
     if daily_window:
         logger.info(
             "PIPELINE_WINDOW_DETECTED: type=daily, window=%s, season=%d, now=%s",
@@ -1205,7 +1228,9 @@ def check_and_run_model_pipeline_windows(
     # ~70 min run is not killed by the HTTP instance drain. Only in quiet ticks:
     # never alongside a daily/kickoff/pregame/stale-board run on this invocation.
     if container is not None and not executed_windows and not pregame_windows and not daily_window:
-        manual = _run_queued_manual_request(settings, now, container)
+        manual = _run_queued_manual_request(
+            settings, now, container, modes=SCORING_REQUEST_MODES if decoupled else None
+        )
         if manual is not None:
             executed_windows.append(manual)
 
@@ -1217,6 +1242,210 @@ def check_and_run_model_pipeline_windows(
         "pregame_board_lead_minutes": PREGAME_BOARD_LEAD_TIME_MINUTES,
         "windows": executed_windows,
     }
+
+
+def _queue_train_if_artifact_stale(
+    container: Any, season: int, now: datetime
+) -> dict[str, Any] | None:
+    """Scoring side of the split: request a train when the cached model is unusable.
+
+    The scoring timer then keeps serving the last-good artifact (flagged stale) and
+    ``model_train_timer`` retrains. No manifest at all is left to the bootstrap path.
+    Never raises.
+    """
+    from gbsv_nfl.pipeline.model_artifacts import MAX_ARTIFACT_AGE, latest_blob_manifest
+    from gbsv_nfl.pipeline.run_requests import enqueue_request, has_queued_request
+
+    try:
+        manifest = latest_blob_manifest(container, season)
+        if manifest is None:
+            return None
+        reason = None
+        if manifest.get("model_code_fingerprint") != model_code_fingerprint():
+            reason = "model code fingerprint mismatch"
+        else:
+            trained = datetime.fromisoformat(str(manifest.get("trained_at_utc")))
+            if trained.tzinfo is None or now - trained > MAX_ARTIFACT_AGE:
+                reason = "artifact too old"
+        if reason is None:
+            return None
+        if has_queued_request(container, mode="train", season=season):
+            return None
+        request = enqueue_request(container, mode="train", season=season, force=False, now=now)
+        logger.warning(
+            "TRAIN_REQUEST_QUEUED_STALE_ARTIFACT: season=%d reason=%s id=%s",
+            season,
+            reason,
+            request.get("request_id"),
+        )
+        return request
+    except Exception as error:
+        logger.warning("Stale-artifact train check failed: %s", safe_error_text(error))
+        return None
+
+
+SKIP_TRAIN_MAX_ARTIFACT_AGE = timedelta(hours=24)
+
+
+def train_inputs_unchanged(
+    container: Any, season: int, now: datetime, raw_store: RawObjectStore
+) -> bool:
+    """True when the last completed train used the same inputs and is still current.
+
+    Reuses ``predictions-cache/v2/season-<s>/train-checkpoint/state.json``: same
+    checkpoint key (model code fingerprint, input policy, train window), same set of
+    final scores, and a current-code artifact younger than 24 h. Never raises.
+    """
+    from gbsv_nfl.models.baseline import DEFAULT_TRAIN_MIN_SEASON
+    from gbsv_nfl.pipeline.model_artifacts import latest_blob_manifest
+
+    try:
+        state = read_checkpoint_state(container, season)
+        if not state or not state.get("completed") or not state.get("input_signature"):
+            return False
+        key = train_checkpoint_key(season, DEFAULT_TRAIN_MIN_SEASON, False)
+        if state.get("key") != key:
+            return False
+        manifest = latest_blob_manifest(container, season) or {}
+        if manifest.get("model_code_fingerprint") != model_code_fingerprint():
+            return False
+        trained = datetime.fromisoformat(str(manifest.get("trained_at_utc")))
+        if trained.tzinfo is None or not (
+            timedelta(0) <= now - trained <= SKIP_TRAIN_MAX_ARTIFACT_AGE
+        ):
+            return False
+        records = NflverseSchedules(raw_store).fetch(season).records
+        return bool(state["input_signature"] == training_input_signature(key, records))
+    except Exception as error:
+        logger.warning("Train input check failed (training anyway): %s", safe_error_text(error))
+        return False
+
+
+def check_and_run_model_training(
+    settings: Settings,
+    now: datetime,
+    container: Any,
+) -> dict[str, Any]:
+    """``model_train_timer`` body: daily train window, then one queued train request.
+
+    Runs under its own ``model-train`` lease so the 15-minute scoring timer is never
+    blocked by a 35-45 minute train. Deferred trains are re-queued and resume from the
+    blob train checkpoint on the next hourly tick.
+    """
+    season = get_current_nfl_season()
+    raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
+    executed: list[dict[str, Any]] = []
+    started = time.monotonic()
+
+    daily_window = get_daily_pipeline_window(now, season)
+    if daily_window is not None:
+        logger.info("PIPELINE_WINDOW_DETECTED: type=daily, window=%s", daily_window.window_key)
+        if train_inputs_unchanged(container, season, now, raw_store):
+            logger.info(
+                "TRAIN_SKIPPED_INPUTS_UNCHANGED: window=%s (checkpoint signature match)",
+                daily_window.window_key,
+            )
+            executed.append(
+                {
+                    "window_type": "daily",
+                    "window_key": daily_window.window_key,
+                    "status": "skipped_inputs_unchanged",
+                }
+            )
+        else:
+            try:
+                result = run_model_pipeline_with_idempotency(
+                    settings=settings,
+                    season=season,
+                    now=now,
+                    container=container,
+                    window_key=daily_window.window_key,
+                    force=False,
+                )
+                logger.info(
+                    "PIPELINE_WINDOW_COMPLETED: type=daily, window=%s, status=%s",
+                    daily_window.window_key,
+                    result.get("status"),
+                )
+                executed.append(
+                    {
+                        "window_type": "daily",
+                        "window_key": daily_window.window_key,
+                        "result": result,
+                    }
+                )
+                _schedule_train_resume(container, season, now, result)
+                _schedule_publication_retry(container, season, now, result)
+            except Exception as error:
+                logger.exception(
+                    "PIPELINE_WINDOW_FAILED: type=daily, window=%s", daily_window.window_key
+                )
+                executed.append(
+                    {
+                        "window_type": "daily",
+                        "window_key": daily_window.window_key,
+                        "error": safe_error_text(error, limit=500),
+                    }
+                )
+
+    if not executed:
+        _skip_unchanged_train_requests(container, season, now, raw_store)
+        manual = _run_queued_manual_request(
+            settings, now, container, modes=TRAINING_REQUEST_MODES
+        )
+        if manual is not None:
+            executed.append(manual)
+
+    return {
+        "checked_at_utc": now.isoformat(),
+        "season": season,
+        "windows_detected": len(executed),
+        "elapsed_s": round(time.monotonic() - started, 1),
+        "windows": executed,
+    }
+
+
+def _skip_unchanged_train_requests(
+    container: Any, season: int, now: datetime, raw_store: RawObjectStore
+) -> int:
+    """Complete queued non-forced, non-resume train requests whose inputs are unchanged."""
+    from gbsv_nfl.pipeline.run_requests import (
+        PENDING,
+        _list,
+        _read,
+        get_request_status,
+        write_status,
+    )
+
+    skipped = 0
+    try:
+        names = _list(container, PENDING)
+    except Exception:
+        return 0
+    unchanged: bool | None = None
+    for name in names:
+        request = _read(container, name)
+        if (
+            request is None
+            or request.get("mode") != "train"
+            or int(request.get("season", 0)) != season
+            or request.get("force")
+            or request.get("resume")
+            or request.get("publication_retry")
+        ):
+            continue
+        request_id = str(request["request_id"])
+        status = get_request_status(container, request_id) or {}
+        if status.get("state") not in (None, "queued"):
+            continue
+        if unchanged is None:
+            unchanged = train_inputs_unchanged(container, season, now, raw_store)
+        if not unchanged:
+            return skipped
+        write_status(container, request_id, "completed", run_status="skipped_inputs_unchanged")
+        logger.info("TRAIN_SKIPPED_INPUTS_UNCHANGED: request=%s", request_id)
+        skipped += 1
+    return skipped
 
 
 def try_acquire_distributed_lock(

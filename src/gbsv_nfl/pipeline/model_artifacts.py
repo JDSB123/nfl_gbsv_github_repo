@@ -24,30 +24,87 @@ MANIFEST_VERSION = "2.0"
 # kickoffs) is ~94h. Anything older means a daily run was missed: retrain.
 MAX_ARTIFACT_AGE = timedelta(hours=96)
 BLOB_CACHE_PREFIX = "predictions-cache/v2"
-# Source that determines predictions. Any edit here invalidates cached artifacts.
-_FINGERPRINT_PATHS = (
-    "models",
-    "features",
+# Source that determines the *trained* artifact. Any edit here invalidates cached
+# artifacts and forces a full retrain (~35-45 min on Flex).
+#
+# Only the import closure of the training entry points under ``models/`` and
+# ``features/`` is hashed. Until 2026-11-02 every file under ``models/`` was hashed,
+# so a board-time-only edit (PR 1146: ``models/stats_ensemble.py``, which runs in
+# ``pipeline/board.py`` and never touches the trained predictions) rejected the
+# cached artifact and made the 15-minute scoring timer retrain inline.
+_TRAINING_ROOTS = (
+    "models/baseline.py",
+    "models/bakeoff.py",
+    "models/quality.py",
+    "models/feature_policy.py",
+    "models/__init__.py",
+    "features/__init__.py",
+)
+_TRAINING_SCOPES = ("models", "features")
+_ALWAYS_FINGERPRINTED = (
     "pipeline/model_pipeline.py",
     "pipeline/model_artifacts.py",
 )
 _fingerprint_cache: str | None = None
 
 
+def _module_file(root: Path, module: str) -> Path | None:
+    parts = module.split(".")
+    if not parts or parts[0] != root.name:
+        return None
+    base = root.joinpath(*parts[1:])
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def training_fingerprint_files(root: Path | None = None) -> list[Path]:
+    """Sorted source files whose content determines the trained artifact.
+
+    Static (AST) import closure of ``_TRAINING_ROOTS`` restricted to
+    ``_TRAINING_SCOPES``, including imports made inside functions.
+    """
+    import ast
+
+    package = root or Path(__file__).resolve().parent.parent
+    seen: set[Path] = set()
+    pending = [package / rel for rel in _TRAINING_ROOTS]
+    while pending:
+        path = pending.pop()
+        if path in seen or not path.is_file():
+            continue
+        rel_top = path.relative_to(package).parts[0]
+        if rel_top not in _TRAINING_SCOPES:
+            continue
+        seen.add(path)
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                modules = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            for module in modules:
+                target = _module_file(package, module)
+                if target is not None and target not in seen:
+                    pending.append(target)
+    for rel in _ALWAYS_FINGERPRINTED:
+        seen.add(package / rel)
+    return sorted(seen)
+
+
 def model_code_fingerprint() -> str:
-    """Hash of the model/feature source shipped in this deployment."""
+    """Hash of the training source shipped in this deployment."""
     global _fingerprint_cache
     if _fingerprint_cache is None:
         root = Path(__file__).resolve().parent.parent
         digest = hashlib.sha256()
-        for rel in _FINGERPRINT_PATHS:
-            target = root / rel
-            files = sorted(target.rglob("*.py")) if target.is_dir() else [target]
-            for path in files:
-                if not path.is_file():
-                    continue
-                digest.update(str(path.relative_to(root)).encode())
-                digest.update(path.read_bytes())
+        for path in training_fingerprint_files(root):
+            if not path.is_file():
+                continue
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(path.read_bytes())
         _fingerprint_cache = digest.hexdigest()[:32]
     return _fingerprint_cache
 
@@ -372,4 +429,65 @@ def load_latest_prediction_artifact(
             artifact.training_data_hash[:16],
         )
         return artifact, predictions
+    return None
+
+
+# Reasons a cached artifact may still be *served* (flagged stale) by the scoring
+# timer while ``model_train_timer`` retrains. Policy, season, train window and
+# manifest-version mismatches are never served.
+STALE_SERVE_MAX_AGE = timedelta(days=14)
+
+
+def _stale_servable(reason: str) -> bool:
+    return reason.startswith("model code fingerprint mismatch") or reason.startswith(
+        "artifact age "
+    )
+
+
+def load_stale_prediction_artifact(
+    data_dir: Path,
+    season: int,
+    *,
+    now_utc: datetime | None = None,
+    model_input_policy_version: str | None = None,
+    train_min_season: int | None = None,
+    container: Any = None,
+) -> tuple[PredictionArtifact, list[dict[str, Any]], str] | None:
+    """Last-good artifact rejected only for code fingerprint or age.
+
+    Used when training is decoupled from scoring: the 15-minute timer keeps
+    serving the last trained predictions (and says why they are stale) instead of
+    retraining inline for 35-45 minutes. Returns ``(artifact, predictions, reason)``.
+    """
+    now = now_utc or datetime.now(UTC)
+    for source in ("local", "blob"):
+        loaded = (
+            _read_local(data_dir, season)
+            if source == "local"
+            else _hydrate_from_blob(data_dir, season, container)
+        )
+        if loaded is None:
+            continue
+        artifact, predictions = loaded
+        reason = artifact_rejection_reason(
+            artifact,
+            season=season,
+            now_utc=now,
+            model_input_policy_version=model_input_policy_version,
+            train_min_season=train_min_season,
+        )
+        if reason is None or len(predictions) != artifact.prediction_count:
+            continue
+        if not _stale_servable(reason):
+            continue
+        trained = artifact.trained_at_utc
+        if trained.tzinfo is None or now - trained > STALE_SERVE_MAX_AGE:
+            continue
+        logger.warning(
+            "MODEL_ARTIFACT_STALE_SERVED: source=%s trained_at=%s reason=%s",
+            source,
+            trained.isoformat(),
+            reason,
+        )
+        return artifact, predictions, reason
     return None

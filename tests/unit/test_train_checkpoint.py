@@ -201,7 +201,10 @@ def _quiet_tick(c: FakeContainer, run: MagicMock) -> dict[str, Any]:
         return timers.check_and_run_model_pipeline_windows(cast(Any, settings), NOW, c)
 
 
-def test_deferred_manual_request_is_requeued_then_completes() -> None:
+def test_deferred_manual_request_is_requeued_then_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GBSV_NFL_DECOUPLED_TRAINING", "false")
     c = FakeContainer()
     req = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
     rid = req["request_id"]
@@ -213,7 +216,10 @@ def test_deferred_manual_request_is_requeued_then_completes() -> None:
     assert status is not None and status["state"] == "completed" and status["run_id"] == "r2"
 
 
-def test_resume_request_is_skipped_when_a_newer_train_landed() -> None:
+def test_resume_request_is_skipped_when_a_newer_train_landed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GBSV_NFL_DECOUPLED_TRAINING", "false")
     c = FakeContainer()
     req = rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW, resume=True)
     run = MagicMock()

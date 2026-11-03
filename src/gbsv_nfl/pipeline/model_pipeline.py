@@ -46,8 +46,14 @@ from gbsv_nfl.pipeline.model_artifacts import (
     _open_blob_container,
     compute_training_data_hash,
     load_latest_prediction_artifact,
+    load_stale_prediction_artifact,
     model_code_fingerprint,
     save_prediction_artifact,
+)
+from gbsv_nfl.pipeline.training_schedule import (
+    decoupled_training_enabled,
+    final_game_ids,
+    training_input_signature,
 )
 from gbsv_nfl.providers.nflverse import NflverseSchedules
 from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
@@ -60,19 +66,28 @@ from gbsv_nfl.storage.weather import WeatherStore
 logger = logging.getLogger(__name__)
 
 
+def train_checkpoint_key(season: int, train_min_season: int, use_historical_store: bool) -> str:
+    """Train-checkpoint slot key: model code fingerprint, input policy, train window."""
+    return (
+        f"{model_code_fingerprint()}|{MODEL_INPUT_POLICY_VERSION}|"
+        f"min={train_min_season}|season={season}|hist={use_historical_store}"
+    )
+
+
 def _open_train_checkpoint(
-    season: int, train_min_season: int, use_historical_store: bool, now_utc: datetime
+    season: int,
+    train_min_season: int,
+    use_historical_store: bool,
+    now_utc: datetime,
+    final_ids: frozenset[str] | None = None,
 ) -> TrainCheckpoint | None:
     """Blob checkpoint for this season's train, or None when blob storage is absent."""
     container = _open_blob_container()
     if container is None:
         return None
-    key = (
-        f"{model_code_fingerprint()}|{MODEL_INPUT_POLICY_VERSION}|"
-        f"min={train_min_season}|season={season}|hist={use_historical_store}"
-    )
+    key = train_checkpoint_key(season, train_min_season, use_historical_store)
     try:
-        return TrainCheckpoint(container, season, key, now_utc)
+        return TrainCheckpoint(container, season, key, now_utc, final_game_ids=final_ids)
     except Exception:
         logger.warning("train checkpoint unavailable; training without resume", exc_info=True)
         return None
@@ -371,13 +386,18 @@ def run_model_pipeline(
     training_data_hash = ""
     
     checkpoint: TrainCheckpoint | None = None
+    stale_reason: str | None = None
     if train_models:
         # TRAINING MODE: Build dataset, train all models, save artifact
         logger.info("Training mode: building dataset and training %d targets", len(target_columns))
         stage_started = time.monotonic()
         checkpoint = (
             _open_train_checkpoint(
-                season, effective_train_min_season, use_historical_store, now_utc
+                season,
+                effective_train_min_season,
+                use_historical_store,
+                now_utc,
+                final_game_ids(schedule.records),
             )
             if budget is not None and budget.enabled
             else None
@@ -503,6 +523,20 @@ def run_model_pipeline(
             train_min_season=effective_train_min_season,
         )
         
+        if result is None and decoupled_training_enabled():
+            # Decoupled: keep scoring on the last-good artifact; model_train_timer
+            # retrains (queued by the scoring timer). Never a 35-45 min inline train.
+            stale = load_stale_prediction_artifact(
+                settings.gbsv_nfl_data_dir,
+                season,
+                now_utc=now_utc,
+                model_input_policy_version=MODEL_INPUT_POLICY_VERSION,
+                train_min_season=effective_train_min_season,
+            )
+            if stale is not None:
+                stale_artifact, stale_predictions, stale_reason = stale
+                result = (stale_artifact, stale_predictions)
+
         if result is None:
             # BOOTSTRAP: No artifact, train models now (first run or model version change)
             logger.warning(
@@ -608,7 +642,10 @@ def run_model_pipeline(
         )
         logger.info("Prediction artifact saved (local + blob model cache)")
         if checkpoint is not None:
-            checkpoint.mark_completed(now_utc.strftime("%Y%m%dT%H%M%SZ"))
+            checkpoint.mark_completed(
+                now_utc.strftime("%Y%m%dT%H%M%SZ"),
+                input_signature=training_input_signature(checkpoint.key, schedule.records),
+            )
 
     fg_quality = quality_by_target.get("home_win", {})
     model_quality_summary = str(fg_quality.get("model_quality", "unknown"))
@@ -745,4 +782,5 @@ def run_model_pipeline(
         "odds_fresh": odds_fresh,
         "board_status": board_status,
         "board_refresh": board_refresh,
+        "stale_artifact_reason": stale_reason,
     }

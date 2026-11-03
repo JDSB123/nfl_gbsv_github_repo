@@ -57,6 +57,7 @@ from gbsv_nfl.storage.blob_sync import (
     persist_data_dir,
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
+from gbsv_nfl.telemetry import configure_telemetry, record_model_run_duration
 
 install_log_redaction()
 
@@ -64,43 +65,14 @@ install_log_redaction()
 # refresh. Window-specific idempotency keys remain independent of this lock.
 MODEL_PIPELINE_LOCK_SCOPE = "model-pipeline"
 
-# Configure OpenCensus telemetry for dependency tracking
-# Azure Functions auto-configures APPLICATIONINSIGHTS_CONNECTION_STRING
-if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
-    try:
-        from opencensus.ext.azure.log_exporter import AzureLogHandler
-        from opencensus.ext.azure.trace_exporter import AzureExporter
-        from opencensus.trace import config_integration
-        from opencensus.trace.samplers import ProbabilitySampler
-        from opencensus.trace.tracer import Tracer
+# Azure Monitor OpenTelemetry (replaces the retired OpenCensus exporter, whose
+# transport.py raised a SyntaxWarning on every cold start under Python 3.12+).
+# Functions already ships worker logs to Application Insights, so OpenTelemetry
+# exports only traces/dependencies/metrics plus the dedicated ``gbsv_nfl.otel``
+# logger (no duplicate trace rows). See gbsv_nfl.telemetry.configure_telemetry.
+configure_telemetry()
 
-        # Enable dependency tracking for Azure SDK calls
-        config_integration.trace_integrations(["azure_sdk"])
-
-        # Configure tracer with Azure exporter
-        tracer = Tracer(
-            exporter=AzureExporter(
-                connection_string=os.environ["APPLICATIONINSIGHTS_CONNECTION_STRING"]
-            ),
-            sampler=ProbabilitySampler(1.0),  # Sample 100% in production
-        )
-
-        # Configure logging handler for App Insights
-        logging.basicConfig(
-            handlers=[
-                AzureLogHandler(
-                    connection_string=os.environ["APPLICATIONINSIGHTS_CONNECTION_STRING"]
-                )
-            ],
-            level=logging.INFO,
-        )
-    except Exception as telemetry_error:
-        # Don't fail startup if telemetry config fails
-        logging.getLogger(__name__).warning(
-            "Failed to configure OpenCensus telemetry: %s", safe_error_text(telemetry_error)
-        )
-
-install_log_redaction()  # Include handlers installed by OpenCensus above.
+install_log_redaction()  # Include handlers installed by telemetry above.
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
@@ -1924,43 +1896,16 @@ def _capture_odds_before_pregame_refresh(settings: Settings, now: datetime) -> N
         logger.warning("Pregame odds capture failed (board refresh continues): %s", error)
 
 
-@app.timer_trigger(
-    schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
-)
-def model_pipeline_timer(timer: func.TimerRequest) -> None:
-    """Model pipeline timer: check for kickoff windows and daily slot every 15 minutes.
-
-    Detects:
-    1. Daily pipeline window (Tue/Sat 3 AM UTC ±30 min)
-    2. Kickoff windows (90 min before game kickoffs)
-
-    Uses idempotency per window to ensure each window runs exactly once.
-    Runs under distributed lock to prevent concurrent executions.
-    """
+def _acquire_model_lock(settings: Settings, lock_scope: str, label: str) -> Any:
+    """Renewable blob lease for a model timer, or None when held/unavailable."""
     from gbsv_nfl.concurrency.locks import (
         DistributedLock,
         LockAcquisitionError,
         lock_blob_name,
     )
-    from gbsv_nfl.pipeline.timers import check_and_run_model_pipeline_windows
 
-    settings = Settings()
-    now = datetime.now(UTC)
-
-    logger.info("Model pipeline timer fired: %s", now.isoformat())
-
-    container = open_container()
-    if container is None:
-        logger.warning("Model pipeline timer skipped: blob persistence not configured")
-        return
-
-    # Distributed lock: prevent concurrent timer runs
-    lock_scope = MODEL_PIPELINE_LOCK_SCOPE
     lock_blob = lock_blob_name(lock_scope)
-
     try:
-        import os
-
         from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
 
@@ -1981,16 +1926,55 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
 
         lock = DistributedLock(blob_client, lock_scope, duration_seconds=900)
         lock.acquire(wait=False)
+        return lock
     except LockAcquisitionError as error:
-        logger.info("Model pipeline timer skipped: lock held: %s", error)
-        return
+        logger.info("%s skipped: lock held: %s", label, error)
+        return None
     except Exception as error:
-        logger.exception("Model pipeline timer failed to acquire lock: %s", error)
+        logger.exception("%s failed to acquire lock: %s", label, error)
+        return None
+
+
+@app.timer_trigger(
+    schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def model_pipeline_timer(timer: func.TimerRequest) -> None:
+    """Scoring timer: kickoff/pregame/refresh windows every 15 minutes.
+
+    With decoupled training (default, ``GBSV_NFL_DECOUPLED_TRAINING``) this timer
+    never trains: the daily window and queued train requests run on
+    ``model_train_timer``; a stale cached model is served and a train is queued.
+
+    Uses idempotency per window to ensure each window runs exactly once.
+    Runs under distributed lock to prevent concurrent executions.
+    """
+    from gbsv_nfl.pipeline.timers import check_and_run_model_pipeline_windows
+
+    settings = Settings()
+    now = datetime.now(UTC)
+    started = time.monotonic()
+
+    logger.info("Model pipeline timer fired: %s", now.isoformat())
+
+    container = open_container()
+    if container is None:
+        logger.warning("Model pipeline timer skipped: blob persistence not configured")
         return
 
+    lock = _acquire_model_lock(settings, MODEL_PIPELINE_LOCK_SCOPE, "Model pipeline timer")
+    if lock is None:
+        record_model_run_duration(
+            "model_pipeline_timer", time.monotonic() - started, status="lock_held"
+        )
+        return
+
+    status = "failed"
+    windows: int | None = None
     try:
         _capture_odds_before_pregame_refresh(settings, now)
         result = check_and_run_model_pipeline_windows(settings, now, container, force=False)
+        windows = int(result["windows_detected"])
+        status = "succeeded"
         logger.info(
             "Model pipeline timer complete: windows_detected=%d",
             result["windows_detected"],
@@ -2011,6 +1995,60 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
         raise  # Re-raise to trigger App Insights alert
     finally:
         lock.release()
+        record_model_run_duration(
+            "model_pipeline_timer", time.monotonic() - started, status=status, windows=windows
+        )
+
+
+@app.timer_trigger(
+    schedule="0 20 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def model_train_timer(timer: func.TimerRequest) -> None:
+    """Training timer (hourly at :20): daily train window and queued train requests.
+
+    Separate ``model-train`` lease, so a 35-45 min train never blocks the 15-minute
+    scoring timer. Skips the train when the checkpoint's input signature is
+    unchanged; deferred trains resume from the blob train checkpoint next hour.
+    """
+    from gbsv_nfl.pipeline.timers import check_and_run_model_training
+    from gbsv_nfl.pipeline.training_schedule import (
+        MODEL_TRAIN_LOCK_SCOPE,
+        decoupled_training_enabled,
+    )
+
+    if not decoupled_training_enabled():
+        logger.info("Model train timer skipped: decoupled training disabled")
+        return
+    settings = Settings()
+    now = datetime.now(UTC)
+    started = time.monotonic()
+    container = open_container()
+    if container is None:
+        logger.warning("Model train timer skipped: blob persistence not configured")
+        return
+    lock = _acquire_model_lock(settings, MODEL_TRAIN_LOCK_SCOPE, "Model train timer")
+    if lock is None:
+        return
+    status = "failed"
+    windows: int | None = None
+    try:
+        result = check_and_run_model_training(settings, now, container)
+        windows = int(result["windows_detected"])
+        status = "succeeded"
+        logger.info("Model train timer complete: windows_detected=%d", windows)
+    except Exception as error:
+        logger.error(
+            "PIPELINE_TRAIN_TIMER_FAILED: error=%s",
+            safe_error_text(error),
+            exc_info=True,
+            extra={"custom_dimensions": {"alert": "pipeline_timer_failure"}},
+        )
+        raise
+    finally:
+        lock.release()
+        record_model_run_duration(
+            "model_train_timer", time.monotonic() - started, status=status, windows=windows
+        )
 
 
 # ============================================================================

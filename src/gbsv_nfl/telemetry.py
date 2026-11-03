@@ -6,6 +6,7 @@ Provides:
 - Structured logging integration
 """
 
+import contextlib
 import logging
 import os
 import time
@@ -17,6 +18,118 @@ logger = logging.getLogger(__name__)
 
 # Azure Monitor environment variable that signals App Insights is available
 APPINSIGHTS_CONNECTION_STRING_VAR = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+APPINSIGHTS_AUTH_STRING_VAR = "APPLICATIONINSIGHTS_AUTHENTICATION_STRING"
+OTEL_LOGGER_NAME = "gbsv_nfl.otel"
+# Scoring ticks take 20-160 s; a train on the scoring timer took 35-44 min on
+# 2026-11-02. Above this a model run is logged MODEL_RUN_SLOW (alerted in Bicep).
+MODEL_RUN_SLOW_SECONDS = {"model_pipeline_timer": 600.0, "model_train_timer": 3300.0}
+_telemetry_configured = False
+_duration_histogram: Any = None
+
+
+def _aad_credential() -> Any:
+    """Managed identity credential from ``ClientId=<id>;Authorization=AAD`` (or None)."""
+    raw = os.environ.get(APPINSIGHTS_AUTH_STRING_VAR, "")
+    parts = dict(
+        item.split("=", 1) for item in raw.split(";") if "=" in item
+    )
+    if parts.get("Authorization", "").upper() != "AAD":
+        return None
+    from azure.identity import ManagedIdentityCredential
+
+    client_id = parts.get("ClientId", "").strip()
+    return ManagedIdentityCredential(client_id=client_id) if client_id else (
+        ManagedIdentityCredential()
+    )
+
+
+def configure_telemetry() -> bool:
+    """Configure Azure Monitor OpenTelemetry once per worker. Never raises.
+
+    Returns True when the exporter was configured.
+    """
+    global _telemetry_configured
+    if _telemetry_configured or not is_appinsights_enabled():
+        return _telemetry_configured
+    try:
+        from azure.monitor.opentelemetry import configure_azure_monitor
+
+        kwargs: dict[str, Any] = {
+            "connection_string": os.environ[APPINSIGHTS_CONNECTION_STRING_VAR],
+            # Worker logs already reach App Insights through the Functions host.
+            "logger_name": OTEL_LOGGER_NAME,
+            "enable_live_metrics": False,
+        }
+        credential = _aad_credential()
+        if credential is not None:
+            kwargs["credential"] = credential
+        configure_azure_monitor(**kwargs)
+        _telemetry_configured = True
+    except Exception as error:  # telemetry must never block startup
+        logger.warning("Failed to configure Azure Monitor OpenTelemetry: %s", type(error).__name__)
+    return _telemetry_configured
+
+
+def _histogram() -> Any:
+    global _duration_histogram
+    if _duration_histogram is None:
+        try:
+            from opentelemetry import metrics
+
+            _duration_histogram = metrics.get_meter("gbsv_nfl.pipeline").create_histogram(
+                "gbsv_nfl.model_run.duration",
+                unit="s",
+                description="Wall-clock duration of model timer runs",
+            )
+        except Exception:
+            _duration_histogram = False
+    return _duration_histogram or None
+
+
+def record_model_run_duration(
+    function_name: str,
+    elapsed_s: float,
+    *,
+    status: str,
+    windows: int | None = None,
+) -> bool:
+    """Emit run-duration telemetry for a model timer. Returns True when slow.
+
+    Always writes one ``MODEL_RUN_DURATION`` trace (queryable as
+    ``customDimensions.elapsed_s``) and, when OpenTelemetry is configured, records
+    the ``gbsv_nfl.model_run.duration`` histogram. Runs over the function's budget
+    also log ``MODEL_RUN_SLOW`` at WARNING for the scheduled-query alert.
+    """
+    threshold = MODEL_RUN_SLOW_SECONDS.get(function_name, 600.0)
+    slow = elapsed_s >= threshold
+    dims = {
+        "function": function_name,
+        "elapsed_s": round(elapsed_s, 1),
+        "status": status,
+        "windows": windows,
+        "slow_threshold_s": threshold,
+    }
+    logger.info(
+        "MODEL_RUN_DURATION: function=%s elapsed_s=%.1f status=%s windows=%s",
+        function_name,
+        elapsed_s,
+        status,
+        windows,
+        extra={"custom_dimensions": dims},
+    )
+    if slow:
+        logger.warning(
+            "MODEL_RUN_SLOW: function=%s elapsed_s=%.1f threshold_s=%.0f",
+            function_name,
+            elapsed_s,
+            threshold,
+            extra={"custom_dimensions": dims},
+        )
+    histogram = _histogram()
+    if histogram is not None:
+        with contextlib.suppress(Exception):
+            histogram.record(elapsed_s, {"function": function_name, "status": status})
+    return slow
 
 
 def is_appinsights_enabled() -> bool:
@@ -37,28 +150,14 @@ class DependencyTrackingTransport(httpx.BaseTransport):
     def __init__(self, wrapped: httpx.BaseTransport) -> None:
         self._wrapped = wrapped
         self._appinsights_available = is_appinsights_enabled()
-        self._tracer: Any = None
-        self._azure_handler: Any = None
         if self._appinsights_available:
+            # Spans for httpx come from azure-monitor-opentelemetry's httpx
+            # instrumentation (configure_telemetry); this wrapper only logs.
             try:
-                # Import opencensus only when App Insights is configured
-                from opencensus.ext.azure.log_exporter import (
-                    AzureLogHandler,  # type: ignore[import-untyped,unused-ignore]
-                )
-                from opencensus.trace.samplers import (
-                    AlwaysOnSampler,  # type: ignore[import-untyped,unused-ignore]
-                )
-                from opencensus.trace.tracer import (
-                    Tracer,  # type: ignore[import-untyped,unused-ignore]
-                )
-
-                # opencensus-ext-logging/-requests are not installed (app uses httpx); integrating
-                # them only logged two errors per invocation. Logs export via AzureLogHandler.
-                self._tracer = Tracer(sampler=AlwaysOnSampler())
-                self._azure_handler = AzureLogHandler()
+                import opentelemetry  # noqa: F401
             except ImportError:
                 logger.warning(
-                    "App Insights enabled but opencensus-ext-azure not available; "
+                    "App Insights enabled but opentelemetry not available; "
                     "dependency tracking will be logged but not exported"
                 )
                 self._appinsights_available = False

@@ -135,10 +135,20 @@ def _stale_running(status: dict[str, Any], now: datetime) -> bool:
     return now - started > STALE_RUNNING_AFTER
 
 
-def claim_next_request(container: Any, now: datetime) -> dict[str, Any] | None:
-    """Oldest queued request, marked ``running``. Requests past the TTL expire."""
+def claim_next_request(
+    container: Any, now: datetime, *, modes: frozenset[str] | None = None
+) -> dict[str, Any] | None:
+    """Oldest queued request, marked ``running``. Requests past the TTL expire.
+
+    ``modes`` restricts the claim to those request modes (e.g. the scoring timer
+    claims only ``predict`` requests; ``model_train_timer`` claims ``train``).
+    """
     for name in _list(container, PENDING):
         request_id = name.removeprefix(PENDING).removesuffix(".json")
+        if modes is not None:
+            peek = _read(container, name)
+            if peek is None or str(peek.get("mode")) not in modes:
+                continue
         status = get_request_status(container, request_id)
         reclaims = int((status or {}).get("reclaims", 0))
         if status is not None and status.get("state") != "queued":

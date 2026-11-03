@@ -45,6 +45,14 @@ var rules = [
     description: 'Worker killed with exit 137 / OOM'
     query: 'union AppExceptions, AppTraces | extend m = coalesce(OuterMessage, Message) | where m has \'exited with code 137\' or m has \'OOMKilled\' or m has \'MemoryError\' or m has \'out of memory\''
   }
+  {
+    // 2026-11-02: scoring ticks went from 18-157 s to 35-44 min (inline retrain) and
+    // the singleton timer silently skipped ticks before MNF. Alert on either signal.
+    name: 'nfl-gbsv-model-run-slow'
+    severity: 2
+    description: 'Model timer run exceeded its duration budget (scoring > 10 min or train > 55 min)'
+    query: 'union (AppTraces | where Message has \'MODEL_RUN_SLOW\'), (AppRequests | where (Name == \'model_pipeline_timer\' and DurationMs > 600000) or (Name == \'model_train_timer\' and DurationMs > 3300000))'
+  }
 ]
 
 resource logAlerts 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = [for r in rules: {
