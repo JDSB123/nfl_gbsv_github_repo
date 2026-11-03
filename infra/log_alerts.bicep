@@ -7,7 +7,13 @@
 param location string = resourceGroup().location
 param workspaceName string = 'azlogw4mvyt43ca5us'
 param alertEmail string = 'jb@greenbiercapital.com'
-param tags object = { app: 'gbsv-nfl' }
+param tags object = {
+  app: 'gbsv-nfl'
+  costCenter: 'gbsv'
+  environment: 'dev'
+  owner: 'jb@greenbiercapital.com'
+  workload: 'nfl-predictions'
+}
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' existing = {
   name: workspaceName
@@ -21,7 +27,7 @@ resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
     groupShortName: 'nflgbsv'
     enabled: true
     emailReceivers: [
-      { name: 'jb-email', emailAddress: alertEmail, useCommonAlertSchema: true }
+      { name: 'jb-email', emailAddress: alertEmail, useCommonAlertSchema: false }
     ]
   }
 }
@@ -36,7 +42,7 @@ var rules = [
   {
     name: 'nfl-gbsv-timer-failures'
     severity: 1
-    description: 'A timer-triggered function execution failed'
+    description: 'A timer-triggered function execution failed (model_pipeline_timer, picks_snapshot_timer, scheduled_odds_ingestion)'
     query: 'AppRequests | where Name endswith \'_timer\' or Name == \'scheduled_odds_ingestion\' | where Success == false'
   }
   {
@@ -64,6 +70,8 @@ resource logAlerts 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' =
     severity: r.severity
     enabled: true
     autoMitigate: false
+    checkWorkspaceAlertsStorageConfigured: false
+    skipQueryValidation: false
     evaluationFrequency: 'PT15M'
     windowSize: 'PT15M'
     scopes: [ workspace.id ]
