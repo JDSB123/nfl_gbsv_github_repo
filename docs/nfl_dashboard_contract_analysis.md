@@ -1,5 +1,7 @@
 # NFL Dashboard Contract Analysis
 
+> **2026-11-05 board public projection:** scores/margin/total/model_spread are one coherent projection (`board_projection`); display/fire use Normal cover/over probs; Platt values live under `platt_diagnostics` (alias `calibrated`). Dashboard fields `predicted_*` / `home_cover_prob` / `calibrated` remain. See `docs/data_contracts/MODEL_OUTPUTS.md`.
+
 ## Executive Summary
 
 The dashboard's `gbsv-orchestrator` and weekly lineup views expect a specific JSON schema per sport. MLB is the working reference. This document identifies every mismatch between the current NFL output and dashboard expectations.

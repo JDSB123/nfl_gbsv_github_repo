@@ -748,6 +748,9 @@ def _stats_ensemble_predictions(
         ):
             _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries)
             _apply_rz_total_residual(pred, targets, units)
+            from gbsv_nfl.pipeline.board_projection import publish_public_projection
+
+            publish_public_projection(pred)
             home_spread = -rec.spread_line if rec.spread_line is not None else None
             pred = attach_market_comparison(pred, home_spread, rec.total_line)
             pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
@@ -863,13 +866,18 @@ def _align_market_comparison(pred: dict[str, Any] | None, cells: list[dict[str, 
 
 
 def _recal(cmp: dict[str, Any], key: str, edge: float | None, coef: str) -> None:
-    cal = cmp.get("calibrated")
-    if not isinstance(cal, dict) or edge is None:
+    platt = cmp.get("platt_diagnostics")
+    if not isinstance(platt, dict):
+        platt = cmp.get("calibrated")
+    if not isinstance(platt, dict) or edge is None:
         return
     from gbsv_nfl.models import stats_joint_coefs
     from gbsv_nfl.models.stats_ensemble import _platt
 
-    cal[key] = round(_platt(edge, getattr(stats_joint_coefs, coef)), 4)
+    platt[key] = round(_platt(edge, getattr(stats_joint_coefs, coef)), 4)
+    platt.setdefault("role", "diagnostics_only")
+    cmp["platt_diagnostics"] = platt
+    cmp["calibrated"] = platt  # alias
 
 
 def grade_prediction_board(

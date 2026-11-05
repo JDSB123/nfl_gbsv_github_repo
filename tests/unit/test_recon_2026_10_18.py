@@ -8,11 +8,13 @@ from gbsv_nfl.pipeline.board_preview_segments import coherent_points
 
 def test_coherent_points_sum_to_total_and_margin() -> None:
     # WAS@SF 2026-10-18: MC means 30.4/19.2 (sum 49.6) vs analytic total 49.3.
+    # Public contract rounds to one decimal and forces score/margin/total consistency.
     ens = {"home_points": 30.4, "away_points": 19.2, "home_margin": 11.24, "total": 49.3}
     h, a = coherent_points(ens)
     assert h is not None and a is not None
+    assert h == 30.2 and a == 19.1
     assert abs((h + a) - 49.3) < 1e-9
-    assert abs((h - a) - 11.24) < 1e-9
+    assert abs((h - a) - 11.1) < 1e-9
 
 
 def test_coherent_points_falls_back_to_mc_means() -> None:

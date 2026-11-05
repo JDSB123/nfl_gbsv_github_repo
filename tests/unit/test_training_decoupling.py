@@ -294,7 +294,7 @@ def test_completed_checkpoint_rows_for_final_games_are_reused() -> None:
     first.put_row("b", {"x": 2})
     first.put_row("c", {"x": 3})  # not final then
     first.flush()
-    first.mark_completed("r1", input_signature="sig")
+    first.mark_completed("r1", input_signature="sig", now_utc=NOW)
     state = read_checkpoint_state(c, 2026)
     assert state is not None and state["input_signature"] == "sig"
     assert state["final_game_ids"] == ["a", "b"]

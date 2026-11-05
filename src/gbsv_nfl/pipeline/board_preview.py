@@ -10,6 +10,11 @@ Market probability is a two-way no-vig: p_a / (p_a + p_b) from both break-even
 probabilities. If the matching opposite price is unavailable, no-vig probability
 and price edge remain unavailable; a single quote does not establish the vig.
 
+Scores, margin, total and model spread share one public projection
+(``board_projection.public_projection``): ``home_spread = -(home - away)`` at one
+precision. Platt-shrunk cover/over probs are diagnostics only; display and fire use
+the Normal projection below.
+
 Model probabilities come from the projection: P(side | no push) = normal(projection -
 line, sigma) with the 2018-2022 residual SDs (``board_pricing``). The former Platt map
 (over slope ~0.03) flattened every total to ~0.50, so a projection under the line could
@@ -32,13 +37,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from gbsv_nfl.pipeline.board_preview_segments import coherent_points
 from gbsv_nfl.pipeline.board_pricing import (
     FG_SIGMA_MARGIN,
     FG_SIGMA_TOTAL,
     cover_probs,
     fire,
 )
+from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
 
 FIRE_THRESHOLDS: tuple[tuple[float, int], ...] = ((0.037, 5), (0.025, 4), (0.016, 3), (0.009, 2))
 
@@ -79,21 +84,33 @@ def build_game_preview(
     total_cell = fg.get("total") or {}
     ml_cell = fg.get("moneyline") or {}
     pred = prediction or {}
+    publish_public_projection(pred)
     ens = pred.get("ensemble") or {}
     cmp = pred.get("market_comparison") or {}
+    proj = public_projection(ens) or {}
+    _diag = ens.get("diagnostics")
+    diag_ens: dict[str, Any] = _diag if isinstance(_diag, dict) else {}
+    _platt = cmp.get("platt_diagnostics")
+    if not isinstance(_platt, dict):
+        _platt = cmp.get("calibrated")
+    platt: dict[str, Any] = _platt if isinstance(_platt, dict) else {}
 
     # Price against the exact line shown (the board cell's book), never the schedule line.
-    home_spread = spread_cell.get("line")
-    if home_spread is None:
-        home_spread = cmp.get("home_spread")
+    market_home_spread = spread_cell.get("line")
+    if market_home_spread is None:
+        market_home_spread = cmp.get("home_spread")
     total_line = total_cell.get("line")
     if total_line is None:
         total_line = cmp.get("total")
-    margin, total = ens.get("home_margin"), ens.get("total")
-    pts = coherent_points(ens)
+    margin = proj.get("home_margin")
+    total = proj.get("total")
+    model_spread = proj.get("home_spread")
+    pts = (proj.get("home_points"), proj.get("away_points"))
 
     spread_edge = (
-        round(margin + home_spread, 2) if margin is not None and home_spread is not None else None
+        round(margin + market_home_spread, 2)
+        if margin is not None and market_home_spread is not None
+        else None
     )
     total_edge = (
         round(total - total_line, 2) if total is not None and total_line is not None else None
@@ -104,14 +121,14 @@ def build_game_preview(
     q_over: float | None = None
     push = push_t = 0.0
     if spread_edge is not None:
-        p_home, push = cover_probs(spread_edge, FG_SIGMA_MARGIN, home_spread)
+        p_home, push = cover_probs(spread_edge, FG_SIGMA_MARGIN, market_home_spread)
     if total_edge is not None:
         q_over, push_t = cover_probs(total_edge, FG_SIGMA_TOTAL, total_line)
     calibrated = p_home is not None or q_over is not None
 
     mkt_home, spread_method = (
         no_vig(spread_cell.get("american_price"), spread_cell.get("opposite_american_price"))
-        if home_spread is not None
+        if market_home_spread is not None
         else (None, None)
     )
     mkt_over, total_method = (
@@ -150,6 +167,7 @@ def build_game_preview(
     hwp = ens.get("home_win_prob")
     methods = {m for m in (spread_method, total_method) if m}
 
+    lean_side = projected[0] if projected and projected[0].endswith("cover") else None
     return {
         "status": "preview",
         "game_id": game.get("game_id"),
@@ -158,17 +176,23 @@ def build_game_preview(
         "home_team_id": game.get("home_team_id"),
         "away_team_id": game.get("away_team_id"),
         "model_id": pred.get("model_id"),
-        "predicted_home_score": None if pts[0] is None else round(pts[0], 1),
-        "predicted_away_score": None if pts[1] is None else round(pts[1], 1),
+        "predicted_home_score": pts[0],
+        "predicted_away_score": pts[1],
         "predicted_margin": margin,
         "predicted_total": total,
+        # Explicit labels (aliases of the coherent projection / market line).
+        "model_margin": margin,
+        "model_spread": model_spread,
+        "model_total": total,
+        "lean_vs_market_spread": market_home_spread,
+        "lean_vs_market_side": lean_side,
         "home_win_prob": hwp,
-        "market_home_spread": home_spread,
+        "market_home_spread": market_home_spread,
         "market_home_spread_price": (
-            spread_cell.get("american_price") if home_spread is not None else None
+            spread_cell.get("american_price") if market_home_spread is not None else None
         ),
         "market_away_spread_price": (
-            spread_cell.get("opposite_american_price") if home_spread is not None else None
+            spread_cell.get("opposite_american_price") if market_home_spread is not None else None
         ),
         "market_total": total_line,
         "market_over_price": total_cell.get("american_price") if total_line is not None else None,
@@ -208,8 +232,16 @@ def build_game_preview(
         "best_edge_prob": _r(best),
         "fire_rating": fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
-        "projected_spread_side": projected[0]
-        if projected and projected[0].endswith("cover")
-        else None,
+        "projected_spread_side": lean_side,
         "staking_policy": pred.get("staking_policy", "PASS"),
+        "probability_source": "normal_projection_sigma_2018_2022" if calibrated else None,
+        "diagnostics": {
+            "monte_carlo_home_points": diag_ens.get("monte_carlo_home_points"),
+            "monte_carlo_away_points": diag_ens.get("monte_carlo_away_points"),
+            "analytic_home_margin": diag_ens.get("analytic_home_margin"),
+            "analytic_total": diag_ens.get("analytic_total"),
+            "platt_home_cover_prob": platt.get("home_cover_prob"),
+            "platt_over_prob": platt.get("over_prob"),
+            "platt_method": platt.get("method"),
+        },
     }

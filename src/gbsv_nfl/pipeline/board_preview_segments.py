@@ -396,19 +396,13 @@ def _block(
 
 
 def coherent_points(ens: dict[str, Any]) -> tuple[float | None, float | None]:
-    """Home/away points that sum to the projected total and differ by the projected margin.
+    """Public home/away scores (same contract as ``board_projection.public_projection``)."""
+    from gbsv_nfl.pipeline.board_projection import public_projection
 
-    The ensemble's ``home_points``/``away_points`` are Monte Carlo means of rounded,
-    zero-clamped integer scores, so they drift 0.1-0.3 pts from the analytic margin and
-    total. Every displayed score, team total and segment is derived from these instead.
-    """
-    margin, total = ens.get("home_margin"), ens.get("total")
-    if isinstance(margin, (int, float)) and isinstance(total, (int, float)):
-        return (total + margin) / 2, (total - margin) / 2
-    hp, ap = ens.get("home_points"), ens.get("away_points")
-    if isinstance(hp, (int, float)) and isinstance(ap, (int, float)):
-        return float(hp), float(ap)
-    return None, None
+    proj = public_projection(ens)
+    if proj is None:
+        return None, None
+    return proj["home_points"], proj["away_points"]
 
 
 def build_preview_segments(

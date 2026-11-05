@@ -355,10 +355,17 @@ class TrainCheckpoint:
             }
             self._save_state()
 
-    def mark_completed(self, run_id: str, *, input_signature: str | None = None) -> None:
+    def mark_completed(
+        self,
+        run_id: str,
+        *,
+        input_signature: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> None:
         self._state["completed"] = True
         self._state["completed_run_id"] = run_id
-        self._state["completed_utc"] = datetime.now(UTC).isoformat()
+        # Prefer an injected clock so reuse-age checks stay deterministic under tests.
+        self._state["completed_utc"] = (now_utc or datetime.now(UTC)).isoformat()
         if input_signature is not None:
             self._state["input_signature"] = input_signature
         if self.final_game_ids is not None:

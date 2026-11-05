@@ -192,6 +192,32 @@ The active current-policy routes are independent curated estimators, so the curr
 surface correctly reports score projections as unavailable. Evaluation-only joint or PBP values
 cannot change this state.
 
+### Board public projection contract (`predictions/latest.json` / `board.json`)
+
+The served board publishes **one** coherent FG projection per game. After residuals,
+`publish_public_projection` overwrites `ensemble` score fields from analytic
+`home_margin` + `total` at a single precision (1 decimal):
+
+- `ensemble.home_points` / `away_points` / `home_margin` / `total` / `home_spread`
+- Invariant: `home_spread == -(home_points - away_points)` and
+  `home_points + away_points == total`, `home_points - away_points == home_margin`
+- Raw Monte Carlo score means (and the pre-round analytic values) are stashed under
+  `ensemble.diagnostics` (`monte_carlo_*`, `analytic_*`) — not public board fields
+
+`games[].preview` mirrors that projection and labels the market lean separately:
+
+| Field | Meaning |
+| --- | --- |
+| `predicted_*` / `model_margin` / `model_total` / `model_spread` | Coherent model projection |
+| `lean_vs_market_spread` / `market_home_spread` | Posted market home spread |
+| `lean_vs_market_side` / `projected_spread_side` | Cover side vs the market line |
+| `home_cover_prob` / `over_prob` / `fire_rating` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs) |
+| `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
+| `market_comparison.platt_diagnostics` | Same Platt block; `calibrated` is a backward-compatible alias |
+
+Pick-side logic (projected score vs displayed market line) and upstream model math are unchanged.
+Dashboard consumers that already read `predicted_*`, `home_cover_prob`, and `calibrated` keep working.
+
 ### PBP efficiency challenger status
 
 `pbp_augmented_ridge` is a narrowly registered challenger. It adds the prior-five completed-game

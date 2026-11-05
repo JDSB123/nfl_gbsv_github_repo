@@ -831,10 +831,12 @@ def market_inputs_used(features: dict[str, Any]) -> bool:
 def attach_market_comparison(
     pred: dict[str, Any], home_spread: float | None, total: float | None
 ) -> dict[str, Any]:
-    """Compare a stats-only prediction to posted lines; publish only calibrated probabilities.
-    
-    Raw Monte Carlo probabilities are computed internally for lean determination but NOT published.
-    Only Platt-calibrated probabilities appear in the output under the 'calibrated' key.
+    """Compare a stats-only prediction to posted lines.
+
+    Raw Monte Carlo probabilities are used only for lean determination (not published).
+    Platt-shrunk probabilities are diagnostics only (``platt_diagnostics``); the board
+    preview's Normal projection probabilities feed display and fire. The legacy
+    ``calibrated`` key aliases ``platt_diagnostics`` for older consumers.
     """
     margins = pred.pop("_margins", [])
     totals = pred.pop("_totals", [])
@@ -857,13 +859,19 @@ def attach_market_comparison(
             total_lean="OVER" if over > under else "UNDER",
         )
     if pred.get("components", {}).get("joint") is not None:
-        cal = cmp.setdefault("calibrated", {"method": "platt_2018_2022_walk_forward_b0"})
+        platt: dict[str, Any] = {
+            "method": "platt_2018_2022_walk_forward_b0",
+            "role": "diagnostics_only",
+            "note": "Shrunk cover/over probs; board display/fire use Normal projection.",
+        }
         if "spread_edge_pts" in cmp:
-            cal["home_cover_prob"] = round(
+            platt["home_cover_prob"] = round(
                 _platt(cmp["spread_edge_pts"], stats_joint_coefs.CAL_COVER), 4
             )
         if "total_edge_pts" in cmp:
-            cal["over_prob"] = round(_platt(cmp["total_edge_pts"], stats_joint_coefs.CAL_OVER), 4)
+            platt["over_prob"] = round(_platt(cmp["total_edge_pts"], stats_joint_coefs.CAL_OVER), 4)
+        cmp["platt_diagnostics"] = platt
+        cmp["calibrated"] = platt  # backward-compatible alias
     pred["market_comparison"] = cmp
     pred["staking_policy"] = "PASS_GATE_NOT_MET"
     return pred

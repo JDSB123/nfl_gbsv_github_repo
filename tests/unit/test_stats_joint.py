@@ -294,8 +294,10 @@ def test_calibrated_probabilities_are_shrunk() -> None:
     assert "home_cover_prob" not in c, "Raw probability should not be published"
     assert "over_prob" not in c, "Raw probability should not be published"
     
-    # But calibrated probabilities are published and shrunk toward 50%
-    assert "calibrated" in c, f"calibrated not in c; keys: {list(c.keys())}"
+    # Platt probs are diagnostics only; calibrated aliases platt_diagnostics for older readers.
+    assert "platt_diagnostics" in c, f"platt_diagnostics not in c; keys: {list(c.keys())}"
+    assert c["calibrated"] is c["platt_diagnostics"]
+    assert c["platt_diagnostics"].get("role") == "diagnostics_only"
     assert "home_cover_prob" in c["calibrated"], (
         f"home_cover_prob not in calibrated; keys: {list(c['calibrated'].keys())}"
     )
