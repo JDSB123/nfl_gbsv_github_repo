@@ -35,6 +35,7 @@ historical prices are not stored):
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from gbsv_nfl.pipeline.board_pricing import (
@@ -164,7 +165,13 @@ def build_game_preview(
     known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
-    hwp = ens.get("home_win_prob")
+    # Full-game moneyline uses the same Normal public projection as spread/total.
+    # Keep the ensemble Platt estimate as diagnostics only.
+    hwp = (
+        None
+        if margin is None
+        else _r(0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0)))))
+    )
     methods = {m for m in (spread_method, total_method) if m}
 
     lean_side = projected[0] if projected and projected[0].endswith("cover") else None
@@ -187,6 +194,8 @@ def build_game_preview(
         "lean_vs_market_spread": market_home_spread,
         "lean_vs_market_side": lean_side,
         "home_win_prob": hwp,
+        "home_win_prob_method": "normal_public_margin" if hwp is not None else None,
+        "platt_home_win_prob_diagnostic": ens.get("home_win_prob"),
         "market_home_spread": market_home_spread,
         "market_home_spread_price": (
             spread_cell.get("american_price") if market_home_spread is not None else None

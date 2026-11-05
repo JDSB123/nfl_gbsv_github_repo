@@ -133,3 +133,16 @@ def test_fire_monotone_in_edge() -> None:
     edges = [i / 1000 for i in range(0, 200)]
     ratings = [fire(e) for e in edges]
     assert ratings == sorted(ratings) and fire(0.5, consistent=False) == 1
+
+
+def test_moneyline_uses_normal_public_margin_and_keeps_platt_diagnostic() -> None:
+    import math
+
+    from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN
+
+    pred = _pred()
+    row = build_game_preview(GAME, CELLS, pred)
+    expected = 0.5 * (1 + math.erf(row["predicted_margin"] / (FG_SIGMA_MARGIN * math.sqrt(2))))
+    assert row["home_win_prob"] == pytest.approx(expected, abs=0.00005)
+    assert row["home_win_prob_method"] == "normal_public_margin"
+    assert row["platt_home_win_prob_diagnostic"] == 0.4689

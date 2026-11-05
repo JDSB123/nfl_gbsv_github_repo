@@ -131,23 +131,28 @@ def test_moneyline_side_is_projection_vs_displayed_price_not_projected_winner() 
     publish_projection_sides(row)
     assert row["moneyline_side"] == "away_ml"
     assert row["moneyline_best_edge_side"] == "away_ml"
-    row2 = dict(row, home_win_prob=0.80, moneyline_best_edge_side=None)
+    # A stale or separately calibrated probability cannot override the public margin.
+    row2 = dict(row, home_win_prob=0.20, moneyline_best_edge_side=None)
     publish_projection_sides(row2)
-    assert row2["moneyline_side"] == "home_ml"
+    assert row2["moneyline_side"] == "away_ml"
 
 
-def test_moneyline_side_matches_card_rule() -> None:
+def test_moneyline_side_matches_normal_margin_rule() -> None:
+    import math
+
+    from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN
     from gbsv_nfl.pipeline.board_sides import projection_sides
 
-    for p_model, p_market in ((0.55, 0.60), (0.62, 0.58), (0.30, 0.37), (0.45, 0.40)):
+    for margin, p_market in ((3.0, 0.60), (3.0, 0.58), (-3.0, 0.37), (-3.0, 0.40)):
         side = projection_sides(
             {
-                "predicted_margin": 3.0,
-                "home_win_prob": p_model,
+                "predicted_margin": margin,
+                # Deliberately wrong: this input must not affect the public side.
+                "home_win_prob": 0.99,
                 "market_home_ml": -150,
                 "market_away_ml": 130,
                 "market_home_ml_prob": p_market,
             }
         )["moneyline_side"]
-        home_edge, away_edge = p_model - p_market, (1 - p_model) - (1 - p_market)
-        assert side == ("home_ml" if home_edge >= away_edge else "away_ml")
+        p_model = 0.5 * (1 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2))))
+        assert side == ("home_ml" if p_model >= p_market else "away_ml")
