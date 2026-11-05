@@ -592,7 +592,7 @@ def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) 
 
 
 def align_fg_win_probs(preview: dict[str, Any]) -> None:
-    """One FG win probability: the calibrated ``home_win_prob`` (stats ensemble).
+    """One FG win probability: the Normal public-margin ``home_win_prob``.
 
     Away win prob is its complement and both moneyline edges derive from it, so the
     board and pick card can never show different FG win numbers.
@@ -615,7 +615,7 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
         preview["market_away_ml_prob"] = _r(m_away)
     preview["home_ml_edge_prob"] = _r(None if m_home is None else hwp - m_home)
     preview["away_ml_edge_prob"] = _r(None if m_away is None else (1 - hwp) - m_away)
-    # FG moneyline pick/fire from the same calibrated probability (the 1H/1Q segment
+    # FG moneyline pick/fire from the same Normal probability (the 1H/1Q segment
     # rows already carry these; the dashboard reads them for the FG moneyline cell).
     ml_edges = {
         side: e

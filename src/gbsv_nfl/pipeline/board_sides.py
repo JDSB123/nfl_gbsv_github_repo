@@ -68,13 +68,12 @@ def _ml_value_diff(row: dict[str, Any]) -> float | None:
     board and card always agree. Picking the projected winner instead disagreed with the
     card whenever a favourite was priced above its projected win probability.
     """
-    p_model = _num(row.get("home_win_prob"))
-    if p_model is None:
-        # Same fallback as the card (``normal_cdf_of_predicted_margin``).
-        margin = _margin(row)
-        if margin is None:
-            return None
-        p_model = 0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0))))
+    # Always derive the public ML probability from the public margin, never a
+    # separately calibrated value supplied by a caller.
+    margin = _margin(row)
+    if margin is None:
+        return None
+    p_model = 0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0))))
     p_market = _num(row.get("market_home_ml_prob"))
     if p_market is None:
         home, away = _num(row.get("market_home_ml")), _num(row.get("market_away_ml"))
