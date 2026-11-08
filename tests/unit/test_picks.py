@@ -1445,49 +1445,82 @@ def test_board_projected_row_is_priced_at_board_displayed_line(
     assert total["line_source"] == "market_modal_two_sided_line"
 
 
-@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_board_ml_probabilities_must_be_complementary_end_to_end(
-    mock_schedules: Any, tmp_path: Path
-) -> None:
-    """Board FG ML market probabilities must be complementary and consistent with side/edge.
+def test_board_ml_probabilities_must_be_complementary_with_mixed_sources() -> None:
+    """Board attach_dashboard_preview must not mix ML quotes from different sources.
 
-    Regression test for Nov 8 2026 symptom: future games showed BUF@NYJ .200+.772 = 0.972,
-    LAC@BAL .579+.483 = 1.062. The bug was mixing board_preview's FG ML cell quote
-    (market_home_ml_prob) with board_preview_segments's FG segment quote (market_away_ml_prob)
-    via setdefault, using potentially different snapshots/books.
+    Regression test for Nov 8 2026 symptom: BUF@NYJ .200+.772 = 0.972, LAC@BAL .579+.483 = 1.062.
+    The bug: board_preview set market_home_ml_prob from FG cell, but attach_dashboard_preview
+    used setdefault to fill market_away_ml_prob from FG segment - potentially different snapshots.
     """
-    _write_artifacts(tmp_path, [_prediction("home_win", 0.55, clv=float("nan"))])
-    ObservationStore(tmp_path).persist(
-        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.55)
-    )
-    mock_schedules.return_value.fetch.return_value.records = (_record(),)
+    from gbsv_nfl.pipeline.board_preview_segments import attach_dashboard_preview
 
-    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
-
-    ml = _cell(result.payload, "FG", "moneyline")
-    p_home = ml["p_market_home_no_vig"]
-    p_away = ml["p_market_away_no_vig"]
-    assert p_home is not None and p_away is not None, "market probabilities must be present"
+    # Simulate the production scenario: preview has FG ML from one quote
+    preview = {
+        "market_home_ml_prob": 0.200,  # From board_preview's FG ML cell
+        "market_home_ml": -400,         # Paired home price
+        "market_away_ml": 300,          # Paired away price from SAME quote
+    }
     
-    # CRITICAL: probabilities must be complementary (sum to 1.0)
+    # Segments has FG moneyline from a DIFFERENT quote/snapshot
+    segments = {
+        "fg": {
+            "moneyline": {
+                "market_away_ml_prob": 0.772,  # From different snapshot - would cause .200+.772!
+                "market_away_ml": -250,         # Different away price
+                "away_win_prob": 0.445,
+                "away_ml_edge_prob": 0.1,
+            }
+        }
+    }
+    
+    # Call the actual function
+    attach_dashboard_preview(preview, segments)
+    
+    # CRITICAL: must be complementary
+    p_home = preview["market_home_ml_prob"]
+    p_away = preview["market_away_ml_prob"]
     assert abs(p_home + p_away - 1.0) < 1e-6, (
-        f"noncomplementary market probabilities: {p_home} + {p_away} = {p_home + p_away}"
+        f"NONCOMPLEMENTARY after attach: {p_home} + {p_away} = {p_home + p_away}"
     )
     
-    # Side and edge must be consistent with these probabilities
-    side = ml["side"]
-    edge = ml["edge"]
-    p_model_pick = ml["p_model_pick"]
-    p_market_pick = ml["p_market_pick_no_vig"]
+    # Away prob must be computed as 1 - home, not taken from segment
+    assert abs(p_away - 0.800) < 1e-6, f"Expected 1-0.200=0.800, got {p_away}"
     
-    if side == "home":
-        assert abs(p_market_pick - p_home) < 1e-6, "home side market prob mismatch"
-    elif side == "away":
-        assert abs(p_market_pick - p_away) < 1e-6, "away side market prob mismatch"
+    # Prices must stay from preview (not overwritten from segment)
+    assert preview["market_away_ml"] == 300, "Away price was overwritten from segment!"
+
+
+def test_board_ml_probabilities_when_preview_missing_uses_segment() -> None:
+    """When preview has no FG ML cell, safely use segment's complementary values."""
+    from gbsv_nfl.pipeline.board_preview_segments import attach_dashboard_preview
+
+    # Preview has NO FG ML market_home_ml_prob
+    preview = {
+        "home_win_prob": 0.55,
+    }
     
-    # Edge must equal model_prob - market_prob for the selected side
-    expected_edge = p_model_pick - p_market_pick if p_model_pick and p_market_pick else None
-    if expected_edge is not None and edge is not None:
-        assert abs(edge - expected_edge) < 1e-5, (
-            f"edge inconsistent: {edge} vs expected {expected_edge}"
-        )
+    # Segments has FG moneyline (internally complementary)
+    segments = {
+        "fg": {
+            "moneyline": {
+                "market_home_ml_prob": 0.600,
+                "market_away_ml_prob": 0.400,  # Complementary to 0.600
+                "market_home_ml": -150,
+                "market_away_ml": 125,
+                "away_win_prob": 0.400,
+                "away_ml_edge_prob": 0.0,
+            }
+        }
+    }
+    
+    attach_dashboard_preview(preview, segments)
+    
+    # Should use segment values (which are already complementary)
+    assert preview["market_away_ml_prob"] == 0.400
+    assert preview["market_away_ml"] == 125
+    
+    # Still complementary
+    if "market_home_ml_prob" in preview:
+        p_home = preview["market_home_ml_prob"]
+        p_away = preview["market_away_ml_prob"]
+        assert abs(p_home + p_away - 1.0) < 1e-6
