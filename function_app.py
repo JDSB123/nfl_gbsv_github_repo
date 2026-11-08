@@ -981,6 +981,7 @@ def _served_picks_response(response: func.HttpResponse) -> func.HttpResponse:
 
 
 def _hydrate_cloud_data_cached(settings: Settings) -> str | None:
+    """Cached hydration for dashboard pick cards."""
     global _last_hydrate_monotonic
     with _hydrate_lock:
         now = time.monotonic()
@@ -995,14 +996,22 @@ def _hydrate_cloud_data_cached(settings: Settings) -> str | None:
         return error
 
 
-def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
+def _picks_response_uncached(
+    req: func.HttpRequest,
+    *,
+    dashboard_safe: bool,
+    ledger_records: tuple[Any, ...] | None = None,
+    season: int | None = None,
+) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)
     try:
-        season = _season_from_request(req)
+        if season is None:
+            season = _season_from_request(req)
         lookahead_hours = _int_param(req, "lookahead_hours", DEFAULT_LOOKAHEAD_HOURS)
     except ValueError as error:
         return _json_response({"error": safe_error_text(error)}, status_code=400)
+    
     hydration_error = (
         _hydrate_cloud_data_cached(settings)
         if dashboard_safe
@@ -1057,6 +1066,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
                     season=season,
                     lookahead_hours=lookahead_hours,
                     unlock_staking=False,
+                    ledger_records=ledger_records,
                 ).payload
             except Exception as error:
                 logger.exception(
@@ -1115,6 +1125,7 @@ def _picks_response_uncached(req: func.HttpRequest, *, dashboard_safe: bool) -> 
             season=season,
             lookahead_hours=lookahead_hours,
             unlock_staking=settings.gbsv_nfl_unlock_staking,
+            ledger_records=ledger_records,
         ).payload
     except Exception as error:
         logger.exception(
@@ -1481,7 +1492,12 @@ def _load_picks_snapshot(
 
 
 def build_picks_snapshot(key: tuple[str, str] = ("", "")) -> bytes | None:
-    """Compute one dashboard pick card and publish it to blob."""
+    """Compute one dashboard pick card and publish it to blob.
+    
+    DEPRECATED for timer use: Use _build_picks_snapshot_with_context from timer
+    to share hydration context across horizons. This function performs hydration
+    per call (used by non-timer callers).
+    """
     params = {"lookahead_hours": key[1]} if key[1] else {}
     request = func.HttpRequest(method="GET", url="/api/nfl/fetch", body=b"", params=params)
     response = _picks_response_uncached(request, dashboard_safe=True)
@@ -1496,16 +1512,93 @@ def build_picks_snapshot(key: tuple[str, str] = ("", "")) -> bytes | None:
     return body
 
 
+def _build_picks_snapshot_with_ledger_records(
+    key: tuple[str, str],
+    settings: Settings,
+    season: int,
+    ledger_records: tuple[Any, ...] | None,
+) -> bytes | None:
+    """Build snapshot with shared ledger records, preserving readiness gates (timer only)."""
+    from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS
+    
+    lookahead_hours = int(key[1]) if key[1] else DEFAULT_LOOKAHEAD_HOURS
+    
+    try:
+        params = {"lookahead_hours": str(lookahead_hours)} if key[1] else {}
+        request = func.HttpRequest(method="GET", url="/api/nfl/fetch", body=b"", params=params)
+        
+        # Use EXISTING readiness-and-response path (preserves all gates)
+        # Pass ledger_records and season explicitly (no globals)
+        response = _picks_response_uncached(
+            request, dashboard_safe=True, ledger_records=ledger_records, season=season
+        )
+        
+        if response.status_code != 200:
+            logger.warning(
+                "Snapshot build for key=%s failed with status %d",
+                key[1] or "default",
+                response.status_code,
+            )
+            return None
+        
+        doc = json.loads(response.get_body())
+        doc["snapshot_generated_at_utc"] = datetime.now(UTC).isoformat()
+        body = json.dumps(doc).encode("utf-8")
+        container = open_container()
+        if container is not None:
+            container.upload_blob(_picks_snapshot_blob(key), body)
+        return body
+    except Exception as error:
+        logger.exception(
+            "Snapshot build failed for key=%s: %s", key[1] or "default", safe_error_text(error)
+        )
+        return None
+
+
 @app.timer_trigger(
     schedule="0 10,40 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
 )
 def picks_snapshot_timer(timer: func.TimerRequest) -> None:
-    """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute."""
+    """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute.
+    
+    Syncs ledger once, shares immutable records across all 3 horizons.
+    """
     del timer
     started = time.monotonic()
+    settings = Settings()
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    
+    # Hydrate generic blobs once
+    hydration_error = _hydrate_cloud_data(settings, profile="picks")
+    if hydration_error is not None:
+        logger.warning("Snapshot timer hydration failed: %s", hydration_error)
+    
+    # Sync ledger ONCE via authoritative BetRecordStore, share records across horizons
+    from gbsv_nfl.tracking.ledger import BetRecordStore
+    
+    season = get_current_nfl_season()
+    ledger_records_for_horizons: tuple[Any, ...] | None = None
+    try:
+        store = BetRecordStore(settings.gbsv_nfl_data_dir)
+        ledger_records_for_horizons = store.for_season(season)
+        logger.info(
+            "Snapshot timer: ledger synced, %d records for season %d, sharing across 3 horizons",
+            len(ledger_records_for_horizons),
+            season,
+        )
+    except Exception as error:
+        logger.warning(
+            "Snapshot timer: ledger sync failed: %s, horizons will sync individually",
+            safe_error_text(error),
+        )
+        ledger_records_for_horizons = None
+    
+    # Build 3 horizons sharing ledger records
     for key in _PICKS_SNAPSHOT_KEYS:
         try:
-            body = build_picks_snapshot(key)
+            body = _build_picks_snapshot_with_ledger_records(
+                key, settings, season, ledger_records_for_horizons
+            )
             logger.info(
                 "picks snapshot key=%s published=%s bytes=%d elapsed_s=%.1f",
                 key[1] or "default",

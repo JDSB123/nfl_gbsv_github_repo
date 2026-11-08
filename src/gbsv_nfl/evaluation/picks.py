@@ -148,6 +148,7 @@ def build_today_pick_card(
     max_prediction_age_hours: int = DEFAULT_MAX_PREDICTION_AGE_HOURS,
     observations: tuple[OddsObservation, ...] | None = None,
     observation_store: ObservationStoreProtocol | None = None,
+    ledger_records: tuple[Any, ...] | None = None,
 ) -> PickCardResult:
     if lookahead_hours <= 0:
         raise ValueError("lookahead_hours must be positive")
@@ -239,8 +240,13 @@ def build_today_pick_card(
 
     clv_summary_dict: dict[str, Any] = {}
     try:
-        ledger_store = BetRecordStore(data_dir)
-        all_records = ledger_store.for_season(season)
+        # Snapshot timer passes immutable ledger_records from single store sync.
+        # Normal callers leave it None (standard blob sync per call).
+        if ledger_records is not None:
+            all_records = ledger_records
+        else:
+            ledger_store = BetRecordStore(data_dir)
+            all_records = ledger_store.for_season(season)
         clv_summary = compute_clv_summary(all_records)
         clv_summary_dict = {
             "total_bets": clv_summary.total_bets,
