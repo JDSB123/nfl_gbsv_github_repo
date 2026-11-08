@@ -1595,6 +1595,115 @@ def _run_board_only_refresh(
         lock.release()
 
 
+@app.route(route="api/pipeline/quality-refresh", methods=["POST"])
+def pipeline_quality_refresh(req: func.HttpRequest) -> func.HttpResponse:
+    """Read-only model quality refresh from stored artifacts (no training, no paid odds).
+    
+    Query parameters:
+        season: NFL season (default current)
+        
+    Returns:
+        200: Quality refreshed successfully from artifact
+        409: Another pipeline already running (lock held)
+        503: No valid prediction artifact exists
+        
+    Safe for production: uses existing artifacts, never trains, never captures paid odds.
+    """
+    from gbsv_nfl.concurrency.locks import (
+        DistributedLock,
+        LockAcquisitionError,
+        lock_blob_name,
+    )
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.pipeline.quality_refresh import refresh_model_quality_from_artifact
+    
+    settings = Settings()
+    now = datetime.now(UTC)
+    
+    # Parse parameters
+    season_param = req.params.get("season", "").strip()
+    season = int(season_param) if season_param else get_current_nfl_season()
+    
+    # Check prerequisites
+    container = open_container()
+    if container is None:
+        return _json_response(
+            {"error": "Blob persistence not configured"},
+            status_code=503,
+        )
+    
+    # Distributed lock: prevent concurrent pipeline runs
+    lock_scope = MODEL_PIPELINE_LOCK_SCOPE
+    lock_blob = lock_blob_name(lock_scope)
+    
+    try:
+        import os
+        
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobServiceClient
+        
+        account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112
+        container_name = settings.gbsv_nfl_blob_container or "gbsv-nfl-data"
+        client_id = os.environ.get("AzureWebJobsStorage__clientId", "").strip()  # noqa: SIM112
+        
+        credential = (
+            DefaultAzureCredential(managed_identity_client_id=client_id)
+            if client_id
+            else DefaultAzureCredential()
+        )
+        blob_service = BlobServiceClient(
+            account_url=f"https://{account}.blob.core.windows.net",
+            credential=credential,
+        )
+        blob_client = blob_service.get_blob_client(container_name, lock_blob)
+        
+        lock = DistributedLock(blob_client, lock_scope, duration_seconds=60)
+        lock.acquire(wait=False)
+    except LockAcquisitionError as error:
+        logger.warning("Quality refresh lock held: %s", error)
+        return _json_response(
+            {
+                "error": "Pipeline already running",
+                "message": "Another model pipeline is in progress",
+                "lock_scope": lock_scope,
+            },
+            status_code=409,
+        )
+    except Exception as error:
+        return _json_response(
+            {"error": "Lock unavailable", "detail": safe_error_text(error)},
+            status_code=503,
+        )
+    
+    try:
+        result = refresh_model_quality_from_artifact(settings, season, now)
+        
+        # Upload refreshed quality file to blob storage
+        from gbsv_nfl.storage.blob_sync import persist_data_dir
+        
+        try:
+            persisted = persist_data_dir(settings.gbsv_nfl_data_dir, container)
+            result["persisted_blob_count"] = persisted
+        except Exception as error:
+            logger.warning("Quality refresh blob upload failed: %s", error)
+            result["upload_warning"] = safe_error_text(error, limit=200)
+        
+        return _json_response(result)
+    except RuntimeError as error:
+        return _json_response(
+            {"error": "No prediction artifact available", "detail": safe_error_text(error)},
+            status_code=503,
+        )
+    except Exception as error:
+        logger.exception("Quality refresh failed: %s", error)
+        return _json_response(
+            {"error": "Quality refresh failed", "detail": safe_error_text(error)},
+            status_code=503,
+        )
+    finally:
+        lock.release()
+
+
 @app.route(route="api/pipeline/trigger", methods=["POST"])
 def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     """Manual model pipeline trigger with idempotency and lock.
