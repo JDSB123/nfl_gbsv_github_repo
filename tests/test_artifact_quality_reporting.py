@@ -1,5 +1,6 @@
 """Test artifact-reference quality reporting for predict-only runs."""
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.models.quality import (
@@ -12,7 +13,7 @@ from gbsv_nfl.pipeline.model_artifacts import (
 )
 
 
-def test_compatible_artifact_shows_source_metrics():
+def test_compatible_artifact_shows_source_metrics() -> None:
     """When artifact is compatible, quality shows source metrics from artifact predictions."""
     
     # Mock artifact with compatible versions
@@ -90,13 +91,15 @@ def test_compatible_artifact_shows_source_metrics():
     # Verify structure
     assert quality_entry["model_quality"] == "loaded_from_artifact_compatible"
     assert quality_entry["quality_blockers"] == []
-    assert quality_entry["source_artifact"]["compatible"] is True
-    assert quality_entry["source_artifact"]["stale_reason"] is None
-    assert "logloss_model" in quality_entry["metrics"]
-    assert quality_entry["metrics"]["logloss_model"] is not None
+    source_artifact: dict[str, Any] = quality_entry["source_artifact"]  # type: ignore[assignment]
+    assert source_artifact["compatible"] is True
+    assert source_artifact["stale_reason"] is None
+    metrics: dict[str, Any] = quality_entry["metrics"]  # type: ignore[assignment]
+    assert "logloss_model" in metrics
+    assert metrics["logloss_model"] is not None
 
 
-def test_stale_artifact_policy_version_changed():
+def test_stale_artifact_policy_version_changed() -> None:
     """When policy version changed, quality shows stale with reason."""
     
     now = datetime.now(UTC)
@@ -125,7 +128,7 @@ def test_stale_artifact_policy_version_changed():
     
     assert not artifact_compatible, "Old policy should be incompatible"
     
-    source_metrics = {}
+    source_metrics: dict[str, Any] = {}
     source_quality = "loaded_from_artifact_stale"
     source_blockers = ("feature_policy_version_changed",)
     
@@ -146,13 +149,15 @@ def test_stale_artifact_policy_version_changed():
     
     # Verify stale status
     assert quality_entry["model_quality"] == "loaded_from_artifact_stale"
-    assert "feature_policy_version_changed" in quality_entry["quality_blockers"]
-    assert quality_entry["source_artifact"]["compatible"] is False
-    assert quality_entry["source_artifact"]["stale_reason"] == "feature_policy_version_changed"
+    blockers: list[str] = quality_entry["quality_blockers"]  # type: ignore[assignment]
+    assert "feature_policy_version_changed" in blockers
+    source_artifact: dict[str, Any] = quality_entry["source_artifact"]  # type: ignore[assignment]
+    assert source_artifact["compatible"] is False
+    assert source_artifact["stale_reason"] == "feature_policy_version_changed"
     assert quality_entry["metrics"] == {}
 
 
-def test_stale_artifact_code_fingerprint_changed():
+def test_stale_artifact_code_fingerprint_changed() -> None:
     """When code fingerprint changed, quality shows stale with reason."""
     
     now = datetime.now(UTC)
@@ -200,12 +205,14 @@ def test_stale_artifact_code_fingerprint_changed():
     
     # Verify stale status
     assert quality_entry["model_quality"] == "loaded_from_artifact_stale"
-    assert "model_code_fingerprint_changed" in quality_entry["quality_blockers"]
-    assert quality_entry["source_artifact"]["compatible"] is False
-    assert quality_entry["source_artifact"]["stale_reason"] == "model_code_fingerprint_changed"
+    blockers: list[str] = quality_entry["quality_blockers"]  # type: ignore[assignment]
+    assert "model_code_fingerprint_changed" in blockers
+    source_artifact: dict[str, Any] = quality_entry["source_artifact"]  # type: ignore[assignment]
+    assert source_artifact["compatible"] is False
+    assert source_artifact["stale_reason"] == "model_code_fingerprint_changed"
 
 
-def test_compatible_artifact_preserves_source_blockers():
+def test_compatible_artifact_preserves_source_blockers() -> None:
     """Compatible deployment does NOT clear source validation blockers."""
     
     now = datetime.now(UTC)
@@ -240,7 +247,8 @@ def test_compatible_artifact_preserves_source_blockers():
     
     # Simulate what model_pipeline.py does
     source_quality = str(target_preds[0]["model_quality"])
-    source_blockers = list(target_preds[0].get("model_quality_blockers", []))
+    blockers_val: Any = target_preds[0].get("model_quality_blockers", [])
+    source_blockers = list(blockers_val)
     
     deployment_compatible = (
         artifact.model_input_policy_version == MODEL_INPUT_POLICY_VERSION
@@ -249,26 +257,28 @@ def test_compatible_artifact_preserves_source_blockers():
     
     assert deployment_compatible, "Artifact should be deployment-compatible"
     
-    compatibility_blockers: list[str] = []
-    combined_blockers = list(dict.fromkeys(source_blockers + compatibility_blockers))
+    compatibility_blockers_list: list[str] = []
+    combined_blockers = list(dict.fromkeys(source_blockers + compatibility_blockers_list))
     
     quality_entry = {
         "model_quality": source_quality,
         "quality_blockers": combined_blockers,
         "artifact_provenance": {
             "deployment_compatible": deployment_compatible,
-            "compatibility_issues": compatibility_blockers,
+            "compatibility_issues": compatibility_blockers_list,
         },
     }
     
     # CRITICAL: Source blockers PRESERVED despite deployment compatibility
     assert quality_entry["model_quality"] == "walk_forward_logistic_stub"
-    assert "insufficient labeled rows: 95 < 100" in quality_entry["quality_blockers"]
-    assert quality_entry["artifact_provenance"]["deployment_compatible"] is True
-    assert quality_entry["artifact_provenance"]["compatibility_issues"] == []
+    blockers: list[str] = quality_entry["quality_blockers"]  # type: ignore[assignment]
+    assert "insufficient labeled rows: 95 < 100" in blockers
+    provenance: dict[str, Any] = quality_entry["artifact_provenance"]  # type: ignore[assignment]
+    assert provenance["deployment_compatible"] is True
+    assert provenance["compatibility_issues"] == []
 
 
-def test_no_metrics_when_no_scored_rows():
+def test_no_metrics_when_no_scored_rows() -> None:
     """Empty metrics when artifact predictions have no scorable rows."""
     
     now = datetime.now(UTC)
@@ -306,7 +316,7 @@ def test_no_metrics_when_no_scored_rows():
     assert source_metrics["validation_status"] == "no_labeled_rows"
 
 
-def test_missing_fingerprint_blocks_deployment():
+def test_missing_fingerprint_blocks_deployment() -> None:
     """Missing model_code_fingerprint treated as incompatible."""
     
     now = datetime.now(UTC)
@@ -339,7 +349,7 @@ def test_missing_fingerprint_blocks_deployment():
     assert "model_code_fingerprint_changed" in compatibility_blockers
 
 
-def test_missing_model_quality_in_predictions():
+def test_missing_model_quality_in_predictions() -> None:
     """Handle predictions without model_quality field gracefully."""
     
     predictions = [
@@ -356,13 +366,14 @@ def test_missing_model_quality_in_predictions():
     source_blockers: list[str] = []
     if predictions and "model_quality" in predictions[0]:
         source_quality = str(predictions[0]["model_quality"])
-        source_blockers = list(predictions[0].get("model_quality_blockers", []))
+        blockers_val: Any = predictions[0].get("model_quality_blockers", [])
+        source_blockers = list(blockers_val)
     
     assert source_quality == "unknown"
     assert source_blockers == []
 
 
-def test_incompatible_artifact_combines_all_blockers():
+def test_incompatible_artifact_combines_all_blockers() -> None:
     """Incompatible artifact shows both source AND compatibility blockers."""
     
     now = datetime.now(UTC)
@@ -392,7 +403,8 @@ def test_incompatible_artifact_combines_all_blockers():
         },
     ]
     
-    source_blockers = list(predictions[0]["model_quality_blockers"])
+    blockers_obj: Any = predictions[0]["model_quality_blockers"]
+    source_blockers = list(blockers_obj)
     
     deployment_compatible = (
         artifact.model_input_policy_version == MODEL_INPUT_POLICY_VERSION
@@ -416,7 +428,7 @@ def test_incompatible_artifact_combines_all_blockers():
     assert len(combined_blockers) == 3
 
 
-def test_regression_target_compatible_artifact():
+def test_regression_target_compatible_artifact() -> None:
     """Regression targets also get source metrics when compatible."""
     
     now = datetime.now(UTC)
@@ -484,6 +496,8 @@ def test_regression_target_compatible_artifact():
     
     # Verify regression metrics present
     assert quality_entry["model_quality"] == "loaded_from_artifact_compatible"
-    assert quality_entry["source_artifact"]["compatible"] is True
-    assert "rmse_model" in quality_entry["metrics"]
-    assert quality_entry["metrics"]["rmse_model"] is not None
+    source_artifact: dict[str, Any] = quality_entry["source_artifact"]  # type: ignore[assignment]
+    assert source_artifact["compatible"] is True
+    metrics: dict[str, Any] = quality_entry["metrics"]  # type: ignore[assignment]
+    assert "rmse_model" in metrics
+    assert metrics["rmse_model"] is not None
