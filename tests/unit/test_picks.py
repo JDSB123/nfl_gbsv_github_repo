@@ -1443,3 +1443,51 @@ def test_board_projected_row_is_priced_at_board_displayed_line(
     total = _cell(result.payload, "1H", "total")  # not board-projected -> modal line
     assert total["line_used"] == 24.5
     assert total["line_source"] == "market_modal_two_sided_line"
+
+
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_board_ml_probabilities_must_be_complementary_end_to_end(
+    mock_schedules: Any, tmp_path: Path
+) -> None:
+    """Board FG ML market probabilities must be complementary and consistent with side/edge.
+
+    Regression test for Nov 8 2026 symptom: future games showed BUF@NYJ .200+.772 = 0.972,
+    LAC@BAL .579+.483 = 1.062. The bug was mixing board_preview's FG ML cell quote
+    (market_home_ml_prob) with board_preview_segments's FG segment quote (market_away_ml_prob)
+    via setdefault, using potentially different snapshots/books.
+    """
+    _write_artifacts(tmp_path, [_prediction("home_win", 0.55, clv=float("nan"))])
+    ObservationStore(tmp_path).persist(
+        _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.55)
+    )
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)
+
+    result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+
+    ml = _cell(result.payload, "FG", "moneyline")
+    p_home = ml["p_market_home_no_vig"]
+    p_away = ml["p_market_away_no_vig"]
+    assert p_home is not None and p_away is not None, "market probabilities must be present"
+    
+    # CRITICAL: probabilities must be complementary (sum to 1.0)
+    assert abs(p_home + p_away - 1.0) < 1e-6, (
+        f"noncomplementary market probabilities: {p_home} + {p_away} = {p_home + p_away}"
+    )
+    
+    # Side and edge must be consistent with these probabilities
+    side = ml["side"]
+    edge = ml["edge"]
+    p_model_pick = ml["p_model_pick"]
+    p_market_pick = ml["p_market_pick_no_vig"]
+    
+    if side == "home":
+        assert abs(p_market_pick - p_home) < 1e-6, "home side market prob mismatch"
+    elif side == "away":
+        assert abs(p_market_pick - p_away) < 1e-6, "away side market prob mismatch"
+    
+    # Edge must equal model_prob - market_prob for the selected side
+    expected_edge = p_model_pick - p_market_pick if p_model_pick and p_market_pick else None
+    if expected_edge is not None and edge is not None:
+        assert abs(edge - expected_edge) < 1e-5, (
+            f"edge inconsistent: {edge} vs expected {expected_edge}"
+        )

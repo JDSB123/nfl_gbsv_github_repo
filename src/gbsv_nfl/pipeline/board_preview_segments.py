@@ -582,8 +582,26 @@ def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) 
     fg = segments.get("fg") or {}
     preview.update(team_total_fields(fg))
     fml = fg.get("moneyline") or {}
-    for k in ("market_away_ml", "away_win_prob", "market_away_ml_prob", "away_ml_edge_prob"):
+    
+    # If preview already has FG ML market_home_ml_prob (from board_preview.py's ml_cell),
+    # then market_home_ml and market_away_ml are ALREADY set from the same quote pair.
+    # Computing market_away_ml_prob as 1 - market_home_ml_prob ensures complementarity.
+    # Do NOT mix away price/prob from segment, which may be from a different snapshot/book.
+    has_preview_ml = preview.get("market_home_ml_prob") is not None
+    
+    if has_preview_ml:
+        # Preview has the FG ML cell: use its complementary away prob, don't touch prices.
+        home_prob = float(preview["market_home_ml_prob"])
+        preview["market_away_ml_prob"] = _r(1.0 - home_prob)
+    else:
+        # Preview has no FG ML cell: use segment's values (already internally complementary).
+        for k in ("market_away_ml", "market_away_ml_prob"):
+            preview.setdefault(k, fml.get(k))
+    
+    # Win probs and edges use the unified home_win_prob, safe to default from segment.
+    for k in ("away_win_prob", "away_ml_edge_prob"):
         preview.setdefault(k, fml.get(k))
+    
     align_fg_win_probs(preview)
     preview["segments"] = {
         "1H": flat_segment_preview(segments.get("1h") or {}),

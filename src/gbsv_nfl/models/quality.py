@@ -39,25 +39,31 @@ def classification_quality_metrics(predictions: list[dict[str, Any]]) -> dict[st
         "market_rows": 0,
         "logloss_market": None,
         "skill_vs_market": None,
+        "validation_status": "no_labeled_rows" if not labeled else "computed",
     }
     if not labeled:
         return metrics
-    actual = [int(row["actual"]) for row in labeled]
-    model = [float(row["p_calibrated"]) for row in labeled]
-    constant = [float(row["train_positive_rate"]) for row in labeled]
-    model_logloss = float(skmetrics.log_loss(actual, model, labels=[0, 1]))
-    constant_logloss = float(skmetrics.log_loss(actual, constant, labels=[0, 1]))
-    metrics.update(
-        {
-            "logloss_model": model_logloss,
-            "logloss_constant": constant_logloss,
-            "skill_vs_constant": 1.0 - model_logloss / constant_logloss,
-            "brier_model": float(skmetrics.brier_score_loss(actual, model)),
-            "calibration_error": expected_calibration_error(
-                pd.Series(actual), pd.Series(model)
-            ),
-        }
-    )
+    try:
+        actual = [int(row["actual"]) for row in labeled]
+        model = [float(row["p_calibrated"]) for row in labeled]
+        constant = [float(row["train_positive_rate"]) for row in labeled]
+        model_logloss = float(skmetrics.log_loss(actual, model, labels=[0, 1]))
+        constant_logloss = float(skmetrics.log_loss(actual, constant, labels=[0, 1]))
+        metrics.update(
+            {
+                "logloss_model": model_logloss,
+                "logloss_constant": constant_logloss,
+                "skill_vs_constant": 1.0 - model_logloss / constant_logloss,
+                "brier_model": float(skmetrics.brier_score_loss(actual, model)),
+                "calibration_error": expected_calibration_error(
+                    pd.Series(actual), pd.Series(model)
+                ),
+                "validation_status": "computed",
+            }
+        )
+    except Exception as error:
+        metrics["validation_status"] = f"metric_computation_failed: {type(error).__name__}"
+        metrics["validation_error"] = str(error)
     market_rows = [
         row for row in labeled if _probability(row.get("market_home_prob_novig")) is not None
     ]
@@ -140,6 +146,7 @@ def regression_quality_metrics(predictions: list[dict[str, Any]]) -> dict[str, A
         "priced_market_rows": 0,
         "direct_market_line_rows": 0,
         "schedule_close_line_rows": 0,
+        "validation_status": "no_scored_rows" if not scored else "computed",
     }
     priced = [
         row
@@ -156,39 +163,44 @@ def regression_quality_metrics(predictions: list[dict[str, Any]]) -> dict[str, A
     )
     if not scored:
         return metrics
-    model_errors = [float(row["outcome_actual"]) - float(row["mu"]) for row in scored]
-    mean_errors = [
-        float(row["outcome_actual"]) - float(row["train_outcome_mean"])
-        for row in scored
-    ]
-    rmse_model = math.sqrt(sum(value * value for value in model_errors) / len(scored))
-    rmse_mean = math.sqrt(sum(value * value for value in mean_errors) / len(scored))
-    mse_gains = [
-        baseline * baseline - model * model
-        for baseline, model in zip(mean_errors, model_errors, strict=True)
-    ]
-    mean_gain = sum(mse_gains) / len(mse_gains)
-    gain_variance = sum((value - mean_gain) ** 2 for value in mse_gains) / max(
-        len(mse_gains) - 1, 1
-    )
-    gain_lower_95 = mean_gain - 1.96 * math.sqrt(gain_variance / len(mse_gains))
-    within = sum(
-        abs(float(row["outcome_actual"]) - float(row["mu"])) <= float(row["sigma"])
-        for row in scored
-    )
-    metrics.update(
-        {
-            "rmse_model": rmse_model,
-            "rmse_training_mean": rmse_mean,
-            "skill_vs_training_mean": (
-                1.0 - rmse_model / rmse_mean if rmse_mean > 0.0 else None
-            ),
-            "mae_model": sum(abs(value) for value in model_errors) / len(scored),
-            "coverage_1sigma": within / len(scored),
-            "mse_gain_mean": mean_gain,
-            "mse_gain_lower_95": gain_lower_95,
-        }
-    )
+    try:
+        model_errors = [float(row["outcome_actual"]) - float(row["mu"]) for row in scored]
+        mean_errors = [
+            float(row["outcome_actual"]) - float(row["train_outcome_mean"])
+            for row in scored
+        ]
+        rmse_model = math.sqrt(sum(value * value for value in model_errors) / len(scored))
+        rmse_mean = math.sqrt(sum(value * value for value in mean_errors) / len(scored))
+        mse_gains = [
+            baseline * baseline - model * model
+            for baseline, model in zip(mean_errors, model_errors, strict=True)
+        ]
+        mean_gain = sum(mse_gains) / len(mse_gains)
+        gain_variance = sum((value - mean_gain) ** 2 for value in mse_gains) / max(
+            len(mse_gains) - 1, 1
+        )
+        gain_lower_95 = mean_gain - 1.96 * math.sqrt(gain_variance / len(mse_gains))
+        within = sum(
+            abs(float(row["outcome_actual"]) - float(row["mu"])) <= float(row["sigma"])
+            for row in scored
+        )
+        metrics.update(
+            {
+                "rmse_model": rmse_model,
+                "rmse_training_mean": rmse_mean,
+                "skill_vs_training_mean": (
+                    1.0 - rmse_model / rmse_mean if rmse_mean > 0.0 else None
+                ),
+                "mae_model": sum(abs(value) for value in model_errors) / len(scored),
+                "coverage_1sigma": within / len(scored),
+                "mse_gain_mean": mean_gain,
+                "mse_gain_lower_95": gain_lower_95,
+                "validation_status": "computed",
+            }
+        )
+    except Exception as error:
+        metrics["validation_status"] = f"metric_computation_failed: {type(error).__name__}"
+        metrics["validation_error"] = str(error)
     return metrics
 
 
