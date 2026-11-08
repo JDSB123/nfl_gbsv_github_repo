@@ -5,9 +5,9 @@ Recompute pregame validation metrics with Nov 8 nflverse final outcomes.
 Join on season/week/home_team/away_team, verify timestamp < kickoff each row.
 Report 43 vs evaluated count and missing game IDs with reasons.
 """
-import json
-import gzip
 import csv
+import gzip
+import json
 from datetime import datetime
 from math import log
 
@@ -44,7 +44,8 @@ for row in nflverse_games:
 print(f"Nflverse lookup keys: {len(nflverse_lookup)}")
 
 # Load features for prediction timestamps and team IDs
-with gzip.open('nfl_offline_validation_20261108/pipeline/features_game_meta_2026-11-01.csv.gz', 'rt') as f:
+features_path = 'nfl_offline_validation_20261108/pipeline/features_game_meta_2026-11-01.csv.gz'
+with gzip.open(features_path, 'rt') as f:
     reader = csv.DictReader(f)
     features = {row['game_id']: row for row in reader}
 
@@ -79,7 +80,8 @@ for game_id, pred in pregame.items():
         match = re.search(r'run=(\d{8}T\d{6}Z)', pred['source_run'])
         if match:
             ts_str = match.group(1)
-            pred_timestamp = datetime.strptime(ts_str, '%Y%m%dT%H%M%SZ').strftime('%Y-%m-%dT%H:%M:%SZ')
+            dt = datetime.strptime(ts_str, '%Y%m%dT%H%M%SZ')
+            pred_timestamp = dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     
     # Verify prediction timestamp < kickoff
     if pred_timestamp and kickoff_utc:
@@ -236,7 +238,7 @@ pred_timestamps = [r['prediction_timestamp'] for r in results if r.get('predicti
 print("\n" + "=" * 70)
 print("PREGAME VALIDATION METRICS (Nov 8 Nflverse Outcomes)")
 print("=" * 70)
-print(f"Archived predictions: 43")
+print("Archived predictions: 43")
 print(f"Evaluated: {n}")
 print(f"Excluded: {len(excluded)}")
 print(f"Coverage: {n}/43 archived predictions")
@@ -252,11 +254,11 @@ print(f"  Brier Score: {mean_brier:.4f}")
 print(f"  Log Loss: {mean_logloss:.4f}")
 print()
 if margin_mae is not None:
-    print(f"REGRESSION (predicted_margin):")
+    print("REGRESSION (predicted_margin):")
     print(f"  MAE: {margin_mae:.2f} ({len(margin_results)} predictions)")
 print()
 if total_mae is not None:
-    print(f"REGRESSION (predicted_total):")
+    print("REGRESSION (predicted_total):")
     print(f"  MAE: {total_mae:.2f} ({len(total_results)} predictions)")
 print()
 
@@ -319,5 +321,5 @@ output = {
 with open('pregame_validation_nov8.json', 'w') as f:
     json.dump(output, f, indent=2)
 
-print(f"Results written to: pregame_validation_nov8.json")
+print("Results written to: pregame_validation_nov8.json")
 print("=" * 70)
