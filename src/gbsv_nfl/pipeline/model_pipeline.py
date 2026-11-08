@@ -564,17 +564,65 @@ def run_model_pipeline(
         training_data_hash = artifact.training_data_hash
         
         # Build quality summary from artifact metadata
-        # (Full quality_by_target not stored in artifact, populate minimal version)
+        # CRITICAL: Artifact compatibility (code/policy fingerprints) does NOT prove
+        # held-out validation. Preserve source quality_blockers; never clear them.
         quality_by_target = {}
         for target in target_columns:
             target_preds_count = sum(1 for p in preds if p.get("target") == target)
+            target_preds = [p for p in preds if p.get("target") == target]
+            
+            # Extract source quality from first prediction (set during training)
+            source_quality = "unknown"
+            source_blockers: list[str] = []
+            if target_preds and "model_quality" in target_preds[0]:
+                source_quality = str(target_preds[0]["model_quality"])
+                source_blockers = list(target_preds[0].get("model_quality_blockers", []))
+            
+            # Check deployment compatibility (code/policy fingerprints)
+            deployment_compatible = (
+                artifact.model_input_policy_version == MODEL_INPUT_POLICY_VERSION
+                and artifact.model_code_fingerprint == model_code_fingerprint()
+            )
+            
+            # Add compatibility blockers if deployment changed
+            compatibility_blockers: list[str] = []
+            if not deployment_compatible:
+                if artifact.model_input_policy_version != MODEL_INPUT_POLICY_VERSION:
+                    compatibility_blockers.append("feature_policy_version_changed")
+                if artifact.model_code_fingerprint != model_code_fingerprint():
+                    compatibility_blockers.append("model_code_fingerprint_changed")
+            
+            # Compute metrics from artifact predictions (if available)
+            # These are NOT validation metrics - just observational stats on artifact rows
+            source_metrics = {}
+            if target_preds:
+                if target in REGRESSION_TARGETS:
+                    source_metrics = regression_quality_metrics(target_preds)
+                else:
+                    source_metrics = classification_quality_metrics(target_preds)
+            
+            # Combine source validation blockers + deployment compatibility blockers
+            combined_blockers = list(dict.fromkeys(source_blockers + compatibility_blockers))
+            
             quality_by_target[target] = {
                 "model_kind": "regression" if target in REGRESSION_TARGETS else "classification",
                 "model_variant": PRODUCTION_VARIANTS.get(target),
                 "model_input_policy_version": artifact.model_input_policy_version,
+                "model_quality": source_quality,  # Preserve training quality status
+                "quality_blockers": combined_blockers,  # NEVER clear source blockers
+                "artifact_provenance": {
+                    "trained_at_utc": artifact.trained_at_utc.isoformat(),
+                    "training_data_hash": artifact.training_data_hash[:16],
+                    "model_code_fingerprint": artifact.model_code_fingerprint[:16],
+                    "deployment_compatible": deployment_compatible,
+                    "compatibility_issues": compatibility_blockers,
+                },
+                "metrics": source_metrics,  # Observational only, not validation
                 "prediction_count": target_preds_count,
                 "source": "loaded_from_artifact",
             }
+            if stale_reason:
+                quality_by_target[target]["artifact_stale_reason"] = stale_reason
         
         logger.info(
             "Loaded predictions from artifact: trained_at=%s, predictions=%d, hash=%s",
