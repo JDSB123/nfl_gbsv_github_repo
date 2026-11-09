@@ -82,6 +82,75 @@ def test_training_quality_builder_includes_provenance_regression() -> None:
     assert quality_entry["prediction_count"] == 1
 
 
+def test_training_quality_builder_retains_nonempty_source_blockers() -> None:
+    """REGRESSION: Builder MUST retain non-empty blockers from promotion unchanged.
+    
+    Evidence: Production quality shows blockers like "no skill over no-vig market baseline".
+    Builder must preserve exact promotion output, not clear/filter.
+    
+    This test calls ACTUAL promotion functions and verifies nonempty blocker retention.
+    """
+    from datetime import UTC, datetime
+
+    from gbsv_nfl.models.quality import promote_classification_quality
+
+    # Mock predictions with sufficient volume and POOR model performance
+    # Model worse than market baseline → blockers non-empty
+    target_preds = [
+        {
+            "game_id": f"2026_0{i//10}_KC_BUF",
+            "segment": "FG",
+            "market": "moneyline",
+            "model_probability": 0.48,  # Model predictions (constant poor)
+            "baseline_probability": 0.50,  # Constant baseline
+            "market_probability": 0.49,  # Market better than model
+            "actual": i % 2,  # Labeled outcomes (alternating)
+            "logloss": 0.70,
+        }
+        for i in range(250)  # Need >=200 prediction rows, >=100 labeled, >=100 market
+    ]
+    
+    # Call ACTUAL production promotion (not mocked)
+    model_quality, quality_blockers = promote_classification_quality(
+        target_preds,
+        require_market_baseline=True,  # home_win requires market baseline
+    )
+    
+    # Promotion returns (quality: str, blockers: tuple[str, ...])
+    assert isinstance(quality_blockers, (tuple, set)), "Promotion returns tuple or set of blockers"
+    
+    # REGRESSION: When model has no skill over market, promotion MUST return blocker
+    assert len(quality_blockers) > 0, (
+        "REGRESSION: promote_classification_quality returned EMPTY blockers "
+        "for model worse than market baseline. Expected nonempty blocker like "
+        "'no skill over no-vig market baseline'."
+    )
+    
+    # Verify blocker content mentions baseline (characteristic of quality gate failure)
+    blocker_text = " ".join(str(b) for b in quality_blockers).lower()
+    assert "baseline" in blocker_text or "skill" in blocker_text or "stub" in model_quality, (
+        f"Expected baseline/skill blocker or stub quality. Got quality={model_quality}, "
+        f"blockers={quality_blockers}"
+    )
+    
+    # Now verify builder preserves these blockers
+    from gbsv_nfl.pipeline.model_pipeline import build_target_quality_entry
+
+    quality_entry = build_target_quality_entry(
+        target_column="home_win",
+        target_preds=target_preds,
+        fold_skips=[],
+        now_utc=datetime(2026, 11, 8, 21, 20, 0, tzinfo=UTC),
+        training_data_hash="abc123",
+    )
+    
+    # REGRESSION: Builder MUST preserve exact blocker list from promotion
+    assert quality_entry["quality_blockers"] == list(quality_blockers), (
+        "REGRESSION: Builder altered quality_blockers from promotion. "
+        f"Expected {list(quality_blockers)}, got {quality_entry['quality_blockers']}"
+    )
+
+
 def test_baseline_failure_proof_instructions() -> None:
     """BASELINE FAILURE PROOF: Test fails if fix removed.
     
