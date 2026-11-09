@@ -66,6 +66,61 @@ from gbsv_nfl.storage.weather import WeatherStore
 logger = logging.getLogger(__name__)
 
 
+def build_target_quality_entry(
+    target_column: str,
+    target_preds: list[dict[str, Any]],
+    fold_skips: list[Any],
+    now_utc: datetime,
+    training_data_hash: str,
+) -> dict[str, Any]:
+    """Build quality_by_target entry for one target during training.
+    
+    REGRESSION FIX: This function ensures artifact_provenance is included
+    in training output. Bug was training overwrote quality_refresh JSON
+    without provenance (16:29:28 CST training overwrote 16:25:36 CST refresh).
+    
+    Args:
+        target_column: Target name (e.g. "spread", "home_win")
+        target_preds: Trained predictions for this target
+        fold_skips: List of fold skip records
+        now_utc: Training timestamp
+        training_data_hash: Hash of training dataset
+        
+    Returns:
+        Dictionary with model_kind, quality_blockers, artifact_provenance, etc.
+    """
+    if target_column in REGRESSION_TARGETS:
+        model_quality, quality_blockers = strict_regression_promotion(target_preds)
+        quality_metrics = regression_quality_metrics(target_preds)
+        model_kind = "regression"
+    else:
+        model_quality, quality_blockers = promote_classification_quality(
+            target_preds,
+            require_market_baseline=target_column.startswith("home_win"),
+        )
+        quality_metrics = classification_quality_metrics(target_preds)
+        model_kind = "classification"
+    
+    return {
+        "model_kind": model_kind,
+        "model_variant": PRODUCTION_VARIANTS.get(target_column),
+        "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
+        "model_quality": model_quality,
+        "quality_blockers": list(quality_blockers),
+        "artifact_provenance": {
+            "trained_at_utc": now_utc.isoformat(),
+            "training_data_hash": training_data_hash[:16],
+            "model_code_fingerprint": model_code_fingerprint()[:16],
+            "deployment_compatible": True,
+            "compatibility_issues": [],
+            "source": "walk_forward_training",
+        },
+        "metrics": quality_metrics,
+        "prediction_count": len(target_preds),
+        "fold_skip_count": len(fold_skips),
+    }
+
+
 def train_checkpoint_key(season: int, train_min_season: int, use_historical_store: bool) -> str:
     """Train-checkpoint slot key: model code fingerprint, input policy, train window."""
     return (
@@ -471,33 +526,19 @@ def run_model_pipeline(
                     time.monotonic() - target_started,
                 )
             
-            if target_column in REGRESSION_TARGETS:
-                model_quality, quality_blockers = strict_regression_promotion(target_preds)
-                quality_metrics = regression_quality_metrics(target_preds)
-                model_kind = "regression"
-            else:
-                model_quality, quality_blockers = promote_classification_quality(
-                    target_preds,
-                    require_market_baseline=target_column.startswith("home_win"),
-                )
-                quality_metrics = classification_quality_metrics(target_preds)
-                model_kind = "classification"
-            
             fold_skips_by_target[target_column] = [asdict(skip) for skip in fold_skips]
-            quality_by_target[target_column] = {
-                "model_kind": model_kind,
-                "model_variant": PRODUCTION_VARIANTS.get(target_column),
-                "model_input_policy_version": MODEL_INPUT_POLICY_VERSION,
-                "model_quality": model_quality,
-                "quality_blockers": list(quality_blockers),
-                "metrics": quality_metrics,
-                "prediction_count": len(target_preds),
-                "fold_skip_count": len(fold_skips),
-            }
+            quality_entry = build_target_quality_entry(
+                target_column,
+                target_preds,
+                fold_skips,
+                now_utc,
+                training_data_hash,
+            )
+            quality_by_target[target_column] = quality_entry
             
             for p in target_preds:
-                p["model_quality"] = model_quality
-                p["model_quality_blockers"] = list(quality_blockers)
+                p["model_quality"] = quality_entry["model_quality"]
+                p["model_quality_blockers"] = quality_entry["quality_blockers"]
                 p["model_variant"] = PRODUCTION_VARIANTS.get(target_column)
             
             preds.extend(target_preds)

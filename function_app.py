@@ -1031,10 +1031,13 @@ def _picks_response_uncached(
             status_code=status_code,
         )
     try:
+        readiness_start = time.monotonic()
         readiness = evaluate_readiness(
             settings.gbsv_nfl_data_dir,
             thresholds=_hosted_readiness_thresholds(settings),
         )
+        if dashboard_safe:  # Snapshot path only
+            logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
     except (RuntimeError, ValueError) as error:
         # Fail closed when SQL store unavailable or observation timestamps invalid
         logger.warning(
@@ -1061,6 +1064,7 @@ def _picks_response_uncached(
     if not readiness.ready:
         if dashboard_safe:
             try:
+                card_start = time.monotonic()
                 card = build_today_pick_card(
                     settings.gbsv_nfl_data_dir,
                     season=season,
@@ -1068,6 +1072,7 @@ def _picks_response_uncached(
                     unlock_staking=False,
                     ledger_records=ledger_records,
                 ).payload
+                logger.info("Card build (degraded) elapsed: %.1fs", time.monotonic() - card_start)
             except Exception as error:
                 logger.exception(
                     "Degraded dashboard pick-card generation failed: %s: %s",
@@ -1120,6 +1125,7 @@ def _picks_response_uncached(
             status_code=status_code,
         )
     try:
+        card_start = time.monotonic()
         card = build_today_pick_card(
             settings.gbsv_nfl_data_dir,
             season=season,
@@ -1127,6 +1133,8 @@ def _picks_response_uncached(
             unlock_staking=settings.gbsv_nfl_unlock_staking,
             ledger_records=ledger_records,
         ).payload
+        if dashboard_safe:
+            logger.info("Card build (ready) elapsed: %.1fs", time.monotonic() - card_start)
     except Exception as error:
         logger.exception(
             "Pick-card generation failed: %s: %s",
@@ -1596,14 +1604,17 @@ def picks_snapshot_timer(timer: func.TimerRequest) -> None:
     # Build 3 horizons sharing ledger records
     for key in _PICKS_SNAPSHOT_KEYS:
         try:
+            horizon_started = time.monotonic()
             body = _build_picks_snapshot_with_ledger_records(
                 key, settings, season, ledger_records_for_horizons
             )
+            horizon_elapsed = time.monotonic() - horizon_started
             logger.info(
-                "picks snapshot key=%s published=%s bytes=%d elapsed_s=%.1f",
+                "picks snapshot key=%s published=%s bytes=%d horizon_s=%.1f cumulative_s=%.1f",
                 key[1] or "default",
                 body is not None,
                 len(body or b""),
+                horizon_elapsed,
                 time.monotonic() - started,
             )
         except Exception:
