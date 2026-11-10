@@ -45,6 +45,7 @@ from gbsv_nfl.pipeline.board_pricing import (
     fire,
 )
 from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
+from gbsv_nfl.pipeline.fire_eligibility import copy_fire_gate_fields, is_fire_eligible
 
 FIRE_THRESHOLDS: tuple[tuple[float, int], ...] = ((0.037, 5), (0.025, 4), (0.016, 3), (0.009, 2))
 
@@ -56,6 +57,8 @@ def fire_rating(edge_prob: float | None) -> int:
         if edge_prob >= cut:
             return rating
     return 1
+
+
 
 
 def _breakeven(american: Any) -> float | None:
@@ -75,6 +78,15 @@ def no_vig(price: Any, opposite: Any) -> tuple[float | None, str | None]:
 
 def _r(x: float | None, n: int = 4) -> float | None:
     return None if x is None else round(x, n)
+
+
+def _fire_target(best_side: str | None) -> str | None:
+    """Pick-card target for the spread or total side that produced the headline edge."""
+    if best_side in {"home_cover", "away_cover"}:
+        return "home_cover"
+    if best_side in {"over", "under"}:
+        return "over"
+    return None
 
 
 def build_game_preview(
@@ -165,6 +177,7 @@ def build_game_preview(
     known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
+    fire_rating_value = fire(best)
     # Full-game moneyline uses the same Normal public projection as spread/total.
     # Keep the ensemble Platt estimate as diagnostics only.
     hwp = (
@@ -175,7 +188,7 @@ def build_game_preview(
     methods = {m for m in (spread_method, total_method) if m}
 
     lean_side = projected[0] if projected and projected[0].endswith("cover") else None
-    return {
+    preview = {
         "status": "preview",
         "game_id": game.get("game_id"),
         "week": game.get("week"),
@@ -239,7 +252,7 @@ def build_game_preview(
         "home_ml_edge_prob": _r(edge(hwp, mkt_home_ml)),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
-        "fire_rating": fire(best),
+        "fire_rating": fire_rating_value,
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "projected_spread_side": lean_side,
         "staking_policy": pred.get("staking_policy", "PASS"),
@@ -254,3 +267,10 @@ def build_game_preview(
             "platt_method": platt.get("method"),
         },
     }
+    copy_fire_gate_fields(pred, preview)
+    # Gate the market that produced best_edge_prob (spread vs total), using the
+    # same overlay status the pick path would assign to that target.
+    target = _fire_target(best_side)
+    if target is not None and not is_fire_eligible(preview, segment="FG", target=target):
+        preview["fire_rating"] = 1
+    return preview

@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from gbsv_nfl.pipeline.board_preview import build_game_preview
+from gbsv_nfl.pipeline.board_pricing import fire
 from gbsv_nfl.pipeline.board_projection import (
     PUBLIC_SCORE_PRECISION,
     public_projection,
@@ -121,6 +122,9 @@ def test_preview_probs_and_fire_use_normal_not_platt() -> None:
             },
         },
         "staking_policy": "PASS_GATE_NOT_MET",
+        # Explicit non-unproven status: fire may bucket the Normal edge. The same
+        # stats ensemble without this status is withheld below (fire 1).
+        "projection_validation_status": "VALIDATED_VS_MARKET",
     }
     row = build_game_preview(game, cells, pred)
     assert row["predicted_home_score"] == 27.5
@@ -135,10 +139,19 @@ def test_preview_probs_and_fire_use_normal_not_platt() -> None:
     assert row["lean_vs_market_side"] == "home_cover"
     assert row["probability_source"] == "normal_projection_sigma_2018_2022"
     assert row["calibration_method"] == "normal_projection_sigma_2018_2022"
-    # Normal cover >> Platt 0.51; fire must follow Normal edge, not Platt.
+    # Normal cover >> Platt 0.51; fire must follow that Normal edge, not Platt.
+    # A Platt 0.51 vs a 0.50 no-vig market is only a 0.01 edge (fire 1).
     assert row["home_cover_prob"] is not None and row["home_cover_prob"] > 0.55
     assert row["diagnostics"]["platt_home_cover_prob"] == 0.51
+    assert row["best_edge_side"] == "home_cover"
+    assert row["best_edge_prob"] == row["home_cover_edge_prob"]
+    assert row["fire_rating"] == fire(row["home_cover_edge_prob"])
     assert row["fire_rating"] >= 2
+    withheld = {k: v for k, v in pred.items() if k != "projection_validation_status"}
+    blocked = build_game_preview(game, cells, withheld)
+    assert blocked["home_cover_prob"] == row["home_cover_prob"]
+    assert blocked["diagnostics"]["platt_home_cover_prob"] == 0.51
+    assert blocked["fire_rating"] == 1
     # MC means preserved as diagnostics, not as public scores.
     assert row["diagnostics"]["monte_carlo_home_points"] == 24.0
     assert row["diagnostics"]["monte_carlo_away_points"] == 24.0

@@ -46,6 +46,7 @@ from gbsv_nfl.models.segment_scores import (
     VALIDATION_STATUS,
 )
 from gbsv_nfl.pipeline.board_pricing import cover_probs, fire
+from gbsv_nfl.pipeline.fire_eligibility import is_fire_eligible
 from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, market_sides
 
 MAIN_BOOKS: tuple[str, ...] = ("pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us")
@@ -280,6 +281,7 @@ def _block(
     mkt: dict[str, Any] | None,
     pred_h: float | None,
     pred_a: float | None,
+    source: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     is_tt = name in {"home_team_total", "away_team_total"}
     a_side, b_side = {
@@ -381,6 +383,7 @@ def _block(
             over_edge_prob=_r(e_a),
             under_edge_prob=_r(e_b),
         )
+    # Gate 1H/1Q (no validated skill)
     if segment_edge_gated(seg, name):
         for key in _EDGE_FIELDS:
             if key in out:
@@ -392,6 +395,25 @@ def _block(
             edge_status="NO_VALIDATED_SKILL",
             edge_unavailable_reason=NO_SKILL_REASON,
         )
+    elif seg == "fg":
+        target = {
+            "moneyline": "home_win",
+            "home_team_total": "home_team_total",
+            "away_team_total": "away_team_total",
+        }.get(name)
+        if target is not None:
+            src = source or {}
+            context = {
+                "model_id": src.get("model_id"),
+                "predicted_home_score": out.get("predicted_home_score"),
+                "predicted_away_score": out.get("predicted_away_score"),
+                "projection_validation_status": src.get("projection_validation_status"),
+                "model_quality": src.get("model_quality"),
+                "qb_integrity_status": src.get("qb_integrity_status"),
+                "weather_integrity_status": src.get("weather_integrity_status"),
+            }
+            if not is_fire_eligible(context, segment="FG", target=target):
+                out["fire_rating"] = 1
     return out
 
 
@@ -442,7 +464,15 @@ def build_preview_segments(
                 cell = {}
             quotes = cell_quotes(observations, gid, seg_enum, market, as_of, kickoff)
             mkt = _market(quotes, market, home, away, cell)
-            block = _block(seg, name, sims, mkt, pred_h, pred_a)
+            block = _block(
+                seg,
+                name,
+                sims,
+                mkt,
+                pred_h,
+                pred_a,
+                source=prediction if isinstance(prediction, dict) else None,
+            )
             if seg in GATED_SEGMENTS and block.get("predicted_home_score") is not None:
                 block.update(
                     model_id=SEGMENT_SCORE_MODEL_ID if direct is not None else block["model_id"],
@@ -645,4 +675,8 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
     }
     ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
     preview["moneyline_best_edge_side"] = ml_best
-    preview["moneyline_fire_rating"] = fire(ml_edges[ml_best] if ml_best else None)
+    ml_fire = fire(ml_edges[ml_best] if ml_best else None)
+    # Apply fire eligibility gating (shared with pick path logic)
+    if not is_fire_eligible(preview, segment="FG", target="home_win"):
+        ml_fire = 1
+    preview["moneyline_fire_rating"] = ml_fire

@@ -229,6 +229,43 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
     }
 
 
+def stats_projection_gate(
+    target: str, *, qb_blocked: bool, weather_blocked: bool
+) -> dict[str, Any]:
+    """Quality and validation status the pick-card overlay assigns to one target.
+
+    This is the only implementation of that assignment. ``overlay_stats_predictions``
+    and fire-rating eligibility both call it.
+    """
+    if qb_blocked:
+        return {
+            "model_quality": "qb_integrity_unresolved_stub",
+            "model_quality_blockers": [
+                "QB_DATA_QUALITY_BLOCK: unavailable starter or conflicting QB evidence"
+            ],
+            "projection_validation_status": "QB_AVAILABILITY_UNRESOLVED",
+        }
+    if weather_blocked:
+        return {
+            "model_quality": "weather_input_unavailable_stub",
+            "model_quality_blockers": [
+                "WEATHER_DATA_QUALITY_BLOCK: outdoor forecast missing or incomplete"
+            ],
+            "projection_validation_status": "WEATHER_INPUT_UNAVAILABLE",
+        }
+    if target in STATS_DERIVED_TARGETS:
+        return {
+            "model_quality": STATS_DERIVED_QUALITY,
+            "model_quality_blockers": [STATS_DERIVED_REASON],
+            "projection_validation_status": STATS_DERIVED_STATUS,
+        }
+    return {
+        "model_quality": STATS_UNVALIDATED_QUALITY,
+        "model_quality_blockers": [STATS_VALIDATION_REASON],
+        "projection_validation_status": "REQUIRES_REVALIDATION",
+    }
+
+
 def overlay_stats_predictions(
     prediction_by_game_target: dict[str, dict[str, dict[str, Any]]],
     board: dict[str, Any],
@@ -252,6 +289,9 @@ def overlay_stats_predictions(
                 continue
             qb_blocked = preview.get("qb_integrity_status") == "BLOCKED"
             weather_blocked = preview.get("weather_integrity_status") == "BLOCKED"
+            gate = stats_projection_gate(
+                target, qb_blocked=qb_blocked, weather_blocked=weather_blocked
+            )
             targets[target] = {
                 **base,
                 **proj,
@@ -266,35 +306,9 @@ def overlay_stats_predictions(
                 "artifact_feature_family": base.get("model_feature_family"),
                 "artifact_model_quality": base.get("model_quality"),
                 "artifact_model_quality_blockers": base.get("model_quality_blockers"),
-                "model_quality": (
-                    "qb_integrity_unresolved_stub"
-                    if qb_blocked
-                    else "weather_input_unavailable_stub"
-                    if weather_blocked
-                    else STATS_DERIVED_QUALITY
-                    if target in STATS_DERIVED_TARGETS
-                    else STATS_UNVALIDATED_QUALITY
-                ),
-                "model_quality_blockers": (
-                    ["QB_DATA_QUALITY_BLOCK: unavailable starter or conflicting QB evidence"]
-                    if qb_blocked
-                    else ["WEATHER_DATA_QUALITY_BLOCK: outdoor forecast missing or incomplete"]
-                    if weather_blocked
-                    else [
-                        STATS_DERIVED_REASON
-                        if target in STATS_DERIVED_TARGETS
-                        else STATS_VALIDATION_REASON
-                    ]
-                ),
-                "projection_validation_status": (
-                    "QB_AVAILABILITY_UNRESOLVED"
-                    if qb_blocked
-                    else "WEATHER_INPUT_UNAVAILABLE"
-                    if weather_blocked
-                    else STATS_DERIVED_STATUS
-                    if target in STATS_DERIVED_TARGETS
-                    else "REQUIRES_REVALIDATION"
-                ),
+                "model_quality": gate["model_quality"],
+                "model_quality_blockers": gate["model_quality_blockers"],
+                "projection_validation_status": gate["projection_validation_status"],
                 "market_inputs_used": bool(preview.get("market_inputs_used", False)),
             }
             if segment != "FG":  # same score + label the board shows for this segment
