@@ -41,6 +41,7 @@ from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snapshot, pick_forecast
+from gbsv_nfl.pipeline.qb_starter_overrides import load_starter_overrides
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -78,9 +79,28 @@ def _apply_qb_integrity(entry: dict[str, Any]) -> None:
         if isinstance(source_week, int) and isinstance(week, int) and week > source_week
         else "STARTER_NOT_EXTERNALLY_CONFIRMED"
     )
-    prediction["qb_integrity"] = {"status": status, "reasons": blockers}
+    applied = joint.get("qb_starter_overrides_applied") or []
+    if not isinstance(applied, list):
+        applied = []
+    applied = [item for item in applied if isinstance(item, dict)]
+    prediction["qb_integrity"] = {
+        "status": status,
+        "reasons": blockers,
+        "starter_overrides": applied,
+    }
     preview = entry.get("preview") or {}
     preview["qb_integrity_status"] = status
+    preview["qb_override_applied"] = bool(applied)
+    preview["qb_override_source"] = (
+        "; ".join(
+            f"{item.get('team')} {item.get('starter')}: {item.get('source')} "
+            f"(set by {item.get('set_by')}, expires {item.get('expires_at')})"
+            for item in applied
+        )
+        if applied
+        else None
+    )
+    preview["qb_override_teams"] = [item.get("team") for item in applied]
     if not blockers:
         return
     preview["qb_integrity_reasons"] = blockers
@@ -708,6 +728,7 @@ def _stats_ensemble_predictions(
             qb_source_week=current_week or None,
             qb_status_available=espn_available or weekly_available,
             depth_qbs=depth_qbs,
+            starter_overrides=load_starter_overrides(now),
         )
         availability: dict[tuple[str, str], tuple[float, float]] = {}
         t0 = time.monotonic()

@@ -459,3 +459,104 @@ def test_unavailable_depth_qb1_cannot_be_used_to_replace_schedule() -> None:
     assert actual["qb_names"][0] == "AAA Qb"
     assert actual["qb_overrides"] == []
     assert actual["qb_blockers"]
+
+
+def _starter_override(**extra: Any) -> Any:
+    from datetime import UTC, datetime
+
+    from gbsv_nfl.pipeline.qb_starter_overrides import StarterOverride
+
+    fields: dict[str, Any] = {
+        "season": 2026,
+        "week": 30,
+        "game_id": "stale_starter",
+        "team": "AAA",
+        "starter": "Confirmed Starter",
+        "source": "test report",
+        "set_by": "tester",
+        "expires_at": datetime(2099, 1, 1, tzinfo=UTC),
+    }
+    fields.update(extra)
+    return StarterOverride(**fields)
+
+
+def _conflict_joint(units: list[Any], overrides: dict[tuple[str, str], Any]) -> JointInputs:
+    return JointInputs(
+        units=units,
+        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb"), "BBB": ("Other Qb", "BBB Qb")},
+        qb_out_by_week={30: {}},
+        qb_source_week=30,
+        qb_status_available=True,
+        starter_overrides=overrides,
+    )
+
+
+def test_manual_starter_override_clears_only_that_teams_qb_conflict() -> None:
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
+    ]
+    override = _starter_override()
+    result = predict(
+        targets,
+        hist,
+        sims=50,
+        team_eff=eff,
+        qb_eff=qb,
+        joint=_conflict_joint(units, {("stale_starter", "AAA"): override}),
+    )
+    actual = result[0]["components"]["joint"]
+    assert actual["qb_names"][0] == "Confirmed Starter"
+    # BBB has its own depth conflict and no override: still blocked.
+    assert actual["qb_blockers"] == ["BBB: scheduled QB conflicts with current depth QB1"]
+    assert actual["qb_starter_overrides_applied"] == [override.describe()]
+    assert any("manual starter override" in note for note in actual["qb_overrides"])
+
+
+def test_manual_starter_override_clears_block_when_it_is_the_only_conflict() -> None:
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
+    ]
+    joint = JointInputs(
+        units=units,
+        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb")},
+        qb_out_by_week={30: {}},
+        qb_source_week=30,
+        starter_overrides={("stale_starter", "AAA"): _starter_override(player_id="00-1")},
+    )
+    result = predict(targets, hist, sims=50, team_eff=eff, qb_eff=qb, joint=joint)
+    actual = result[0]["components"]["joint"]
+    assert actual["qb_blockers"] == []
+    assert actual["qb_names"][0] == "Confirmed Starter"
+    assert actual["qb_starter_overrides_applied"][0]["player_id"] == "00-1"
+
+
+@pytest.mark.parametrize(
+    ("key", "extra"),
+    [
+        (("other_game", "AAA"), {"game_id": "other_game"}),
+        (("stale_starter", "CCC"), {"team": "CCC"}),
+        (("stale_starter", "AAA"), {"week": 29}),
+        (("stale_starter", "AAA"), {"season": 2025}),
+        (("stale_starter", "AAA"), {"starter": "Hurt Qb"}),
+    ],
+)
+def test_mismatched_or_unavailable_override_is_ignored(
+    key: tuple[str, str], extra: dict[str, Any]
+) -> None:
+    hist, eff, qb, units = _league()
+    targets = [
+        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
+    ]
+    joint = JointInputs(
+        units=units,
+        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb")},
+        qb_out_by_week={30: {"AAA": frozenset({"hurtqb"})}},
+        qb_source_week=30,
+        starter_overrides={key: _starter_override(**extra)},
+    )
+    result = predict(targets, hist, sims=50, team_eff=eff, qb_eff=qb, joint=joint)
+    actual = result[0]["components"]["joint"]
+    assert actual["qb_blockers"] == ["AAA: scheduled QB conflicts with current depth QB1"]
+    assert actual["qb_starter_overrides_applied"] == []

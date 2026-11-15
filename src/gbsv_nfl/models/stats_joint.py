@@ -53,6 +53,8 @@ class JointInputs:
     qb_out_by_week: Mapping[int, Mapping[str, frozenset[str]]] = field(default_factory=dict)
     qb_source_week: int | None = None
     qb_status_available: bool = True
+    # (game_id, team) -> reviewed manual starter confirmation (``StarterOverride``).
+    starter_overrides: Mapping[tuple[str, str], Any] = field(default_factory=dict)
 
 
 _SUFFIX = re.compile(r"\s+(jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)

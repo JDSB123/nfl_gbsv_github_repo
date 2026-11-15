@@ -9,6 +9,7 @@ Market is attached afterwards *only* as a comparison (edge, cover/over probabili
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 from collections.abc import Iterable, Mapping
@@ -22,6 +23,8 @@ from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust, tot
 from gbsv_nfl.models.qb_identity import QB_IDENTITY_VERSION, QbIdentityIndex
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
+
+_LOG = logging.getLogger(__name__)
 
 MODEL_ID = "stats_ensemble_v4"
 JOINT_PUBLIC_ID = "stats_ensemble_v5_joint"
@@ -302,6 +305,35 @@ def _qb_ratings(qb_eff: list[Any], wi: dict[Any, int], now: int) -> dict[str, fl
     return out
 
 
+def _starter_override(
+    joint: JointInputs, game: GameRow, team: str, week_out: Mapping[str, frozenset[str]]
+) -> Any:
+    """Return a manual starter override valid for this game and team, else None."""
+    override = joint.starter_overrides.get((game.game_id, _t(team)))
+    if override is None:
+        return None
+    if override.season != game.season or override.week != game.week:
+        _LOG.warning(
+            "qb starter override ignored: %s %s is season %s week %s, game is %s week %s",
+            game.game_id,
+            _t(team),
+            override.season,
+            override.week,
+            game.season,
+            game.week,
+        )
+        return None
+    if stats_joint.qb_name_key(override.starter) in week_out.get(_t(team), frozenset()):
+        _LOG.warning(
+            "qb starter override ignored: %s %s starter %s is listed unavailable",
+            game.game_id,
+            _t(team),
+            override.starter,
+        )
+        return None
+    return override
+
+
 def _joint_context(
     joint: JointInputs | None,
     eff: Any,
@@ -343,6 +375,8 @@ def _joint_context(
     ids: dict[str, tuple[str | None, str | None]] = {}
     overrides: dict[str, list[str]] = {}
     qb_blockers: dict[str, list[str]] = {}
+    applied: dict[str, list[dict[str, Any]]] = {}
+    consumed: set[tuple[str, str]] = set()
     eff_targets: list[GameRow] = []
     for g in targets:
         pair = []
@@ -360,6 +394,19 @@ def _joint_context(
             player_id = sched_id if known else last_qb_id.get(_t(team))
             if not name and player_id:
                 name = identity.full_name_for_id(player_id)
+            manual = _starter_override(joint, g, team, week_out)
+            if manual is not None:
+                # Reviewed game-day confirmation: price with the named starter and
+                # skip only this team's schedule/depth conflict checks.
+                consumed.add((g.game_id, _t(team)))
+                pair.append(manual.starter)
+                pair_ids.append(manual.player_id)
+                applied.setdefault(g.game_id, []).append(manual.describe())
+                overrides.setdefault(g.game_id, []).append(
+                    f"{_t(team)}: manual starter override -> {manual.starter} "
+                    f"(set by {manual.set_by})"
+                )
+                continue
             qb, replaced = stats_joint.resolve_qb(team, name, week_out, joint.depth_qbs)
             depth = joint.depth_qbs.get(_t(team), ())
             depth_conflict = bool(
@@ -411,6 +458,10 @@ def _joint_context(
                 away_qb_id=pair_ids[1] if g.away_qb or g.away_qb_id else None,
             )
         )
+    target_ids = {g.game_id for g in targets}
+    for unused in set(joint.starter_overrides) - consumed:
+        if unused[0] in target_ids:
+            _LOG.warning("qb starter override ignored: no matching team for %s %s", *unused)
     target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets, identity=identity)
     elo_model = elo_v2.fit(hist, hist_flags, schedule=targets)
     first_gameday: dict[tuple[int, int], str] = {}
@@ -434,6 +485,7 @@ def _joint_context(
         - {None},
         "overrides": overrides,
         "qb_blockers": qb_blockers,
+        "qb_starter_overrides": applied,
         "qb_source_week": joint.qb_source_week,
         "qb_status_available": joint.qb_status_available,
         "qb_epa": stats_joint.qb_epa_by_name(qb_rows, wi, now, identity=identity),
@@ -704,6 +756,9 @@ def predict(
                     "coefficient_validation": "requires_revalidation_after_identity_fix",
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
                     "qb_blockers": jctx["qb_blockers"].get(g.game_id, []),
+                    "qb_starter_overrides_applied": jctx["qb_starter_overrides"].get(
+                        g.game_id, []
+                    ),
                     "qb_source_week": jctx["qb_source_week"],
                     "qb_status_available": jctx["qb_status_available"],
                     "missing_sources": list(jctx["missing"]),
