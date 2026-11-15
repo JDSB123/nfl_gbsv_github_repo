@@ -11,6 +11,7 @@ import gzip
 import io
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import astuple, dataclass
 from typing import Any
 
@@ -214,6 +215,63 @@ def parse_espn_qb_injuries(
                 out.setdefault(abbr, set()).add(key)
     return {t: sorted(v) for t, v in out.items()}
 
+ESPN_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/{team}/roster"
+_ESPN_ABBR = {"WAS": "wsh", "LA": "lar"}
+# Roster/injury designations that make a QB unavailable for the whole period.
+QB_ROSTER_LONG_STATUSES = frozenset(
+    {
+        "injured reserve",
+        "ir",
+        "reserve/injured",
+        "pup",
+        "physically unable to perform",
+        "reserve/pup",
+        "suspended",
+        "suspension",
+        "reserve/suspended",
+        "non-football injury",
+        "reserve/non-football injury",
+        "nfi",
+        "injured-reserve",
+    }
+)
+# Designations that rule a QB out for the current game week only.
+QB_ROSTER_WEEK_STATUSES = frozenset({"out", "doubtful", "inactive"})
+
+
+def parse_espn_roster_qb_status(payload: bytes) -> dict[str, dict[str, str]]:
+    """QB name key -> {"status", "scope"} for unavailable QBs on one ESPN team roster.
+
+    ``scope`` is ``long`` (IR, PUP, suspended, NFI) or ``week`` (Out, Doubtful,
+    Inactive). Active and Questionable QBs are omitted.
+    """
+    doc = json.loads(payload)
+    out: dict[str, dict[str, str]] = {}
+    for group in doc.get("athletes", []) or []:
+        for athlete in (group.get("items") or []) if isinstance(group, dict) else []:
+            if (athlete.get("position") or {}).get("abbreviation") != "QB":
+                continue
+            labels = [
+                str(inj.get("status") or "").strip()
+                for inj in athlete.get("injuries") or []
+                if isinstance(inj, dict)
+            ]
+            status = athlete.get("status")
+            if isinstance(status, dict):
+                labels.append(str(status.get("type") or status.get("name") or "").strip())
+            key = qb_name_key(athlete.get("displayName"))
+            if not key:
+                continue
+            for label in labels:
+                low = label.lower()
+                if low in QB_ROSTER_LONG_STATUSES:
+                    out[key] = {"status": label, "scope": "long"}
+                    break
+                if low in QB_ROSTER_WEEK_STATUSES:
+                    out.setdefault(key, {"status": label, "scope": "week"})
+    return out
+
+
 INJURY_REPORT_STATUSES = frozenset({"Out", "Doubtful", "Questionable"})
 
 
@@ -333,6 +391,28 @@ class NflverseQbContext:
             final=False,
         )
         return {t: frozenset(v) for t, v in data.items()}
+
+    def espn_roster_qb_status(self, teams: Iterable[str]) -> dict[str, dict[str, dict[str, str]]]:
+        """Team -> unavailable QB statuses from each team's ESPN roster (free, cached 1 h).
+
+        A team whose roster fetch fails is omitted, so its QBs are never discarded on
+        missing evidence.
+        """
+        out: dict[str, dict[str, dict[str, str]]] = {}
+        for team in sorted(set(teams)):
+            abbr = _ESPN_ABBR.get(team, team).lower()
+            try:
+                url = ESPN_ROSTER_URL.format(team=abbr)
+
+                def build(url: str = url) -> dict[str, dict[str, str]]:
+                    return parse_espn_roster_qb_status(self._get(url, "espn_roster"))
+
+                out[team] = cached_aggregate(
+                    f"espn_roster_qb_status_v1_{team}", None, build, ttl_seconds=3600, final=False
+                )
+            except Exception:
+                continue
+        return out
 
     def espn_injury_report(self, *, season: int, week: int) -> tuple[EspnInjuryRow, ...]:
         """ESPN's current injury report stamped as (season, week) for availability fallback."""

@@ -32,6 +32,7 @@ from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID as STATS_MODEL_ID
 from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
 from gbsv_nfl.models.stats_joint import JointInputs, nflverse_qb_out
+from gbsv_nfl.models.stats_joint import _t as stats_joint_team
 from gbsv_nfl.pipeline.board_preview import build_game_preview
 from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
@@ -41,7 +42,6 @@ from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snapshot, pick_forecast
-from gbsv_nfl.pipeline.qb_starter_overrides import load_starter_overrides
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -79,28 +79,22 @@ def _apply_qb_integrity(entry: dict[str, Any]) -> None:
         if isinstance(source_week, int) and isinstance(week, int) and week > source_week
         else "STARTER_NOT_EXTERNALLY_CONFIRMED"
     )
-    applied = joint.get("qb_starter_overrides_applied") or []
-    if not isinstance(applied, list):
-        applied = []
-    applied = [item for item in applied if isinstance(item, dict)]
+    resolution = joint.get("qb_resolution_method")
+    resolution = resolution if isinstance(resolution, dict) else {}
+    discarded = joint.get("qb_sources_discarded")
+    discarded = [row for row in discarded if isinstance(row, dict)] if isinstance(
+        discarded, list
+    ) else []
     prediction["qb_integrity"] = {
         "status": status,
         "reasons": blockers,
-        "starter_overrides": applied,
+        "resolution_method": resolution,
+        "sources_discarded": discarded,
     }
     preview = entry.get("preview") or {}
     preview["qb_integrity_status"] = status
-    preview["qb_override_applied"] = bool(applied)
-    preview["qb_override_source"] = (
-        "; ".join(
-            f"{item.get('team')} {item.get('starter')}: {item.get('source')} "
-            f"(set by {item.get('set_by')}, expires {item.get('expires_at')})"
-            for item in applied
-        )
-        if applied
-        else None
-    )
-    preview["qb_override_teams"] = [item.get("team") for item in applied]
+    preview["qb_resolution_method"] = resolution
+    preview["qb_sources_discarded"] = discarded
     if not blockers:
         return
     preview["qb_integrity_reasons"] = blockers
@@ -683,10 +677,20 @@ def _stats_ensemble_predictions(
         game_weeks = sorted({t.week for t in targets if t.season == season})
         current_week = _injury_report_week(records, targets, season, now)
         current_out: dict[str, set[str]] = {}
+        # Team -> QB name key -> unavailability evidence ("source:status"), for audit.
+        qb_status_sources: dict[str, dict[str, list[str]]] = {}
+
+        def _note(team: str, key: str, label: str) -> None:
+            labels = qb_status_sources.setdefault(team, {}).setdefault(key, [])
+            if label not in labels:
+                labels.append(label)
+
         espn_available = False
         try:
             for team, names in ctx.espn_qb_out().items():
                 current_out.setdefault(team, set()).update(names)
+                for key in names:
+                    _note(team, key, "espn_injuries:out/doubtful/ir")
             espn_available = True
         except Exception:
             missing.append("espn_injuries")
@@ -694,8 +698,22 @@ def _stats_ensemble_predictions(
         try:
             for team, names in ctx.espn_qb_ir().items():
                 reserve.setdefault(team, set()).update(names)
+                for key in names:
+                    _note(team, key, "espn_injuries:injured reserve")
         except Exception:
             missing.append("espn_qb_ir")
+        # Team rosters list long-term designations (IR, PUP, suspended) that the league
+        # injury report can omit (2026-11-15: BAL Tyler Huntley on IR, absent from it).
+        board_teams = {team for t in targets for team in (t.home, t.away)}
+        try:
+            for board_team, statuses in ctx.espn_roster_qb_status(board_teams).items():
+                team = stats_joint_team(board_team)
+                for key, info in statuses.items():
+                    bucket = reserve if info.get("scope") == "long" else current_out
+                    bucket.setdefault(team, set()).add(key)
+                    _note(team, key, f"espn_roster:{str(info.get('status', '')).lower()}")
+        except Exception:
+            missing.append("espn_roster")
         weekly_available = False
         try:
             nfl_inj = NflverseInjuries(raw_store).fetch(season)
@@ -706,6 +724,8 @@ def _stats_ensemble_predictions(
                 nfl_inj, season=season, week=current_week, require_exact_week=True
             ).items():
                 current_out.setdefault(team, set()).update(names)
+                for key in names:
+                    _note(team, key, "nflverse_injuries:out/doubtful/ir")
         except Exception:
             missing.append("nflverse_injuries")
         # Current-week Out/Doubtful must not be carried into future weeks.
@@ -728,7 +748,10 @@ def _stats_ensemble_predictions(
             qb_source_week=current_week or None,
             qb_status_available=espn_available or weekly_available,
             depth_qbs=depth_qbs,
-            starter_overrides=load_starter_overrides(now),
+            qb_status_sources={
+                team: {key: tuple(labels) for key, labels in keys.items()}
+                for team, keys in qb_status_sources.items()
+            },
         )
         availability: dict[tuple[str, str], tuple[float, float]] = {}
         t0 = time.monotonic()

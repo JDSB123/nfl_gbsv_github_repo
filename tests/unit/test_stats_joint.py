@@ -436,7 +436,8 @@ def test_current_week_depth_qb1_replaces_stale_schedule_for_projection() -> None
     assert actual["qb_identity"][0]["method"] != "gsis_id"
 
 
-def test_unavailable_depth_qb1_cannot_be_used_to_replace_schedule() -> None:
+def test_unavailable_depth_qb1_is_discarded_and_healthy_schedule_qb_resolves() -> None:
+    """Depth QB1 is listed unavailable: discard it; the healthy scheduled QB stands."""
     hist, eff, qb, units = _league()
     targets = [
         GameRow("unsafe_depth", 2026, 30, "AAA", "BBB",
@@ -458,105 +459,111 @@ def test_unavailable_depth_qb1_cannot_be_used_to_replace_schedule() -> None:
     actual = result[0]["components"]["joint"]
     assert actual["qb_names"][0] == "AAA Qb"
     assert actual["qb_overrides"] == []
-    assert actual["qb_blockers"]
-
-
-def _starter_override(**extra: Any) -> Any:
-    from datetime import UTC, datetime
-
-    from gbsv_nfl.pipeline.qb_starter_overrides import StarterOverride
-
-    fields: dict[str, Any] = {
-        "season": 2026,
-        "week": 30,
-        "game_id": "stale_starter",
-        "team": "AAA",
-        "starter": "Confirmed Starter",
-        "source": "test report",
-        "set_by": "tester",
-        "expires_at": datetime(2099, 1, 1, tzinfo=UTC),
-    }
-    fields.update(extra)
-    return StarterOverride(**fields)
-
-
-def _conflict_joint(units: list[Any], overrides: dict[tuple[str, str], Any]) -> JointInputs:
-    return JointInputs(
-        units=units,
-        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb"), "BBB": ("Other Qb", "BBB Qb")},
-        qb_out_by_week={30: {}},
-        qb_source_week=30,
-        qb_status_available=True,
-        starter_overrides=overrides,
-    )
-
-
-def test_manual_starter_override_clears_only_that_teams_qb_conflict() -> None:
-    hist, eff, qb, units = _league()
-    targets = [
-        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
-    ]
-    override = _starter_override()
-    result = predict(
-        targets,
-        hist,
-        sims=50,
-        team_eff=eff,
-        qb_eff=qb,
-        joint=_conflict_joint(units, {("stale_starter", "AAA"): override}),
-    )
-    actual = result[0]["components"]["joint"]
-    assert actual["qb_names"][0] == "Confirmed Starter"
-    # BBB has its own depth conflict and no override: still blocked.
-    assert actual["qb_blockers"] == ["BBB: scheduled QB conflicts with current depth QB1"]
-    assert actual["qb_starter_overrides_applied"] == [override.describe()]
-    assert any("manual starter override" in note for note in actual["qb_overrides"])
-
-
-def test_manual_starter_override_clears_block_when_it_is_the_only_conflict() -> None:
-    hist, eff, qb, units = _league()
-    targets = [
-        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
-    ]
-    joint = JointInputs(
-        units=units,
-        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb")},
-        qb_out_by_week={30: {}},
-        qb_source_week=30,
-        starter_overrides={("stale_starter", "AAA"): _starter_override(player_id="00-1")},
-    )
-    result = predict(targets, hist, sims=50, team_eff=eff, qb_eff=qb, joint=joint)
-    actual = result[0]["components"]["joint"]
     assert actual["qb_blockers"] == []
-    assert actual["qb_names"][0] == "Confirmed Starter"
-    assert actual["qb_starter_overrides_applied"][0]["player_id"] == "00-1"
-
-
-@pytest.mark.parametrize(
-    ("key", "extra"),
-    [
-        (("other_game", "AAA"), {"game_id": "other_game"}),
-        (("stale_starter", "CCC"), {"team": "CCC"}),
-        (("stale_starter", "AAA"), {"week": 29}),
-        (("stale_starter", "AAA"), {"season": 2025}),
-        (("stale_starter", "AAA"), {"starter": "Hurt Qb"}),
-    ],
-)
-def test_mismatched_or_unavailable_override_is_ignored(
-    key: tuple[str, str], extra: dict[str, Any]
-) -> None:
-    hist, eff, qb, units = _league()
-    targets = [
-        GameRow("stale_starter", 2026, 30, "AAA", "BBB", home_qb="AAA Qb", away_qb="BBB Qb")
+    assert actual["qb_resolution_method"]["AAA"] == "nflverse_schedule_depth_qb1_unavailable"
+    assert actual["qb_sources_discarded"] == [
+        {"team": "AAA", "source": "depth_chart", "qb": "Unfit QB", "reason": ["listed unavailable"]}
     ]
+
+
+def _resolve(joint: JointInputs, home_qb: str | None = "AAA Qb") -> dict[str, Any]:
+    hist, eff, qb, units = _league()
+    targets = [GameRow("g30", 2026, 30, "AAA", "BBB", home_qb=home_qb, away_qb="BBB Qb")]
     joint = JointInputs(
         units=units,
-        depth_qbs={"AAA": ("Confirmed Starter", "AAA Qb")},
-        qb_out_by_week={30: {"AAA": frozenset({"hurtqb"})}},
+        depth_qbs=joint.depth_qbs,
+        qb_out_by_week=joint.qb_out_by_week,
         qb_source_week=30,
-        starter_overrides={key: _starter_override(**extra)},
+        qb_status_sources=joint.qb_status_sources,
     )
-    result = predict(targets, hist, sims=50, team_eff=eff, qb_eff=qb, joint=joint)
-    actual = result[0]["components"]["joint"]
+    out: dict[str, Any] = predict(targets, hist, sims=50, team_eff=eff, qb_eff=qb, joint=joint)[
+        0
+    ]["components"]["joint"]
+    return out
+
+
+def test_ir_scheduled_qb_discarded_and_healthy_depth_qb1_used() -> None:
+    """BAL-like: schedule names an IR QB; healthy depth QB1 resolves, no block."""
+    actual = _resolve(
+        JointInputs(
+            depth_qbs={"AAA": ("Healthy Starter", "AAA Qb")},
+            qb_out_by_week={30: {"AAA": frozenset({"aaaqb"})}},
+            qb_status_sources={"AAA": {"aaaqb": ("espn_roster:injured reserve",)}},
+        )
+    )
+    assert actual["qb_names"][0] == "Healthy Starter"
+    assert actual["qb_blockers"] == []
+    assert actual["qb_resolution_method"] == {
+        "AAA": "depth_chart_healthy_qb_after_unavailable_nflverse_schedule",
+        "BBB": "nflverse_schedule",
+    }
+    assert actual["qb_sources_discarded"] == [
+        {
+            "team": "AAA",
+            "source": "nflverse_schedule",
+            "qb": "AAA Qb",
+            "reason": ["espn_roster:injured reserve"],
+        }
+    ]
+    assert actual["qb_identity"][0]["method"] != "gsis_id"
+
+
+def test_two_healthy_conflicting_qbs_stay_blocked() -> None:
+    actual = _resolve(
+        JointInputs(depth_qbs={"AAA": ("Other Healthy", "AAA Qb")}, qb_out_by_week={30: {}})
+    )
     assert actual["qb_blockers"] == ["AAA: scheduled QB conflicts with current depth QB1"]
-    assert actual["qb_starter_overrides_applied"] == []
+    assert actual["qb_resolution_method"]["AAA"] == "blocked_healthy_qb_conflict"
+    assert actual["qb_sources_discarded"] == []
+
+
+def test_all_sources_injured_stays_blocked() -> None:
+    actual = _resolve(
+        JointInputs(
+            depth_qbs={"AAA": ("Hurt One", "AAA Qb", "Hurt Two")},
+            qb_out_by_week={30: {"AAA": frozenset({"aaaqb", "hurtone", "hurttwo"})}},
+        )
+    )
+    assert actual["qb_blockers"] == ["AAA: unavailable QB has no cleared replacement"]
+    assert actual["qb_resolution_method"]["AAA"] == "unresolved_no_healthy_qb"
+    assert {row["qb"] for row in actual["qb_sources_discarded"]} == {
+        "AAA Qb",
+        "Hurt One",
+        "Hurt Two",
+    }
+
+
+def test_espn_roster_parser_marks_ir_pup_suspended_and_out() -> None:
+    from gbsv_nfl.providers.nflverse_qb_context import parse_espn_roster_qb_status
+
+    def athlete(name: str, status: str, injuries: list[str], pos: str = "QB") -> dict[str, Any]:
+        return {
+            "displayName": name,
+            "position": {"abbreviation": pos},
+            "status": {"type": status},
+            "injuries": [{"status": s} for s in injuries],
+        }
+
+    payload = json.dumps(
+        {
+            "athletes": [
+                {
+                    "items": [
+                        athlete("Jacoby Brissett", "active", []),
+                        athlete("Tyler Huntley", "day-to-day", ["Injured Reserve"]),
+                        athlete("Pup Guy", "active", ["PUP"]),
+                        athlete("Banned Guy", "suspended", []),
+                        athlete("Week Out", "active", ["Out"]),
+                        athlete("Maybe Guy", "active", ["Questionable"]),
+                        athlete("Not Qb", "active", ["Injured Reserve"], pos="WR"),
+                    ]
+                }
+            ]
+        }
+    ).encode()
+    assert parse_espn_roster_qb_status(payload) == {
+        "tylerhuntley": {"status": "Injured Reserve", "scope": "long"},
+        "pupguy": {"status": "PUP", "scope": "long"},
+        "bannedguy": {"status": "suspended", "scope": "long"},
+        "weekout": {"status": "Out", "scope": "week"},
+    }

@@ -216,32 +216,26 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `research_moneyline_fire_rating` | Same bucket of the FG moneyline edge inside `align_fg_win_probs`, before the gate |
 | `research_home_team_total_fire_rating` / `research_away_team_total_fire_rating` | Same bucket of each FG team-total edge, before the gate |
 | `segments.1H` / `segments.1Q` research fire fields | Stay at 1 with the no-skill gate when that segment publishes a rating; absent when the segment rating is absent |
-| `qb_override_applied` | `true` when a valid, unexpired manual QB starter override from `config/qb_starter_overrides.json` was applied to this game; `false` otherwise |
-| `qb_override_source` | `"<TEAM> <starter>: <source> (set by <name>, expires <ISO>)"` for each applied override, `; `-joined; `null` when none |
-| `qb_override_teams` | Teams whose starter was confirmed by an override (`[]` when none) |
+| `qb_resolution_method` | Team -> how its QB was resolved: `nflverse_schedule`, `last_start`, `depth_chart_healthy_qb_after_unavailable_<source>`, `<source>_depth_qb1_unavailable`, `blocked_healthy_qb_conflict`, `unresolved_no_healthy_qb`, `unresolved_no_qb_source` |
+| `qb_sources_discarded` | `[{team, source, qb, reason[]}]`: QB picks discarded because that QB is IR/Out/Doubtful/PUP/suspended/inactive; `reason` lists the evidence (`espn_injuries:*`, `espn_roster:*`, `nflverse_injuries:*`) |
 | `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
 | `market_comparison.platt_diagnostics` | Same Platt block; `calibrated` is a backward-compatible alias |
 
 Pick-side logic (projected score vs displayed market line) and upstream model math are unchanged.
 
-#### Manual QB starter overrides
+#### Automatic QB starter resolution
 
-`config/qb_starter_overrides.json` (schema `qb-starter-overrides-v1`, versioned in the repo and
-shipped in the release package) lists reviewed game-day starter confirmations. Each entry needs
-`season`, `week`, `game_id`, `team`, `starter`, `source`, `set_by`, and a timezone-aware
-`expires_at` (end of game day); `player_id` (nflverse GSIS) is optional.
+Each team's QB comes from a source hierarchy built only from structured free feeds the board
+already reads: the nflverse schedule starting QB (or the team's last start), the nflverse depth
+chart, nflverse weekly injuries, the ESPN league injury report, and ESPN team rosters (IR, PUP,
+suspended and NFI persist across weeks; Out/Doubtful/Inactive apply to the current week only).
 
-- A valid, unexpired entry whose season, week, game, and team match a board game counts as
-  external starter confirmation **for that team only**: the joint model prices the game with that
-  starter (name and GSIS ID drive the QB identity, EPA, and QB-adjust inputs), and that team's
-  schedule-vs-depth conflict blocker is not raised.
-- The applied entries appear under `prediction.components.joint.qb_starter_overrides_applied`
-  and `prediction.qb_integrity.starter_overrides`, plus the preview fields above.
-- Expired, malformed, duplicate, wrong-schema, wrong season/week, wrong team, or unknown-game
-  entries are ignored and logged. An entry whose starter is listed Out/Doubtful/IR is ignored.
-- Overrides never clear the other team's QB blockers, the league-wide "current-week QB injury
-  evidence unavailable" blocker, weather blocks, or stale-quote suppression. Official fire stays
-  gated by `is_fire_eligible`; staking stays `PASS`.
+- A source whose QB is listed unavailable is discarded (`qb_sources_discarded`).
+- If the scheduled QB is unavailable, the first healthy depth-chart QB is used and the game is not
+  blocked. If depth QB1 is unavailable but the scheduled QB is healthy, the scheduled QB stands.
+- Two healthy QBs that disagree (schedule vs current depth QB1) stay `QB_DATA_QUALITY_BLOCK`, as
+  does a team with no healthy QB or no usable QB source, and the league-wide "current-week QB
+  injury evidence unavailable" case. No hand-edited data or manual overrides are used.
 Dashboard consumers that already read `predicted_*`, `home_cover_prob`, and `calibrated` keep working.
 
 ### PBP efficiency challenger status

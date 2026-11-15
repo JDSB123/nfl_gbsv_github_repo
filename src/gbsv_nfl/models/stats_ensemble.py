@@ -9,7 +9,6 @@ Market is attached afterwards *only* as a comparison (edge, cover/over probabili
 
 from __future__ import annotations
 
-import logging
 import math
 import random
 from collections.abc import Iterable, Mapping
@@ -23,8 +22,6 @@ from gbsv_nfl.models import stats_joint, stats_joint_coefs, stats_qb_adjust, tot
 from gbsv_nfl.models.qb_identity import QB_IDENTITY_VERSION, QbIdentityIndex
 from gbsv_nfl.models.stats_joint import JointInputs
 from gbsv_nfl.models.stats_joint_coefs import JOINT_TOTAL_SD
-
-_LOG = logging.getLogger(__name__)
 
 MODEL_ID = "stats_ensemble_v4"
 JOINT_PUBLIC_ID = "stats_ensemble_v5_joint"
@@ -305,33 +302,15 @@ def _qb_ratings(qb_eff: list[Any], wi: dict[Any, int], now: int) -> dict[str, fl
     return out
 
 
-def _starter_override(
-    joint: JointInputs, game: GameRow, team: str, week_out: Mapping[str, frozenset[str]]
-) -> Any:
-    """Return a manual starter override valid for this game and team, else None."""
-    override = joint.starter_overrides.get((game.game_id, _t(team)))
-    if override is None:
-        return None
-    if override.season != game.season or override.week != game.week:
-        _LOG.warning(
-            "qb starter override ignored: %s %s is season %s week %s, game is %s week %s",
-            game.game_id,
-            _t(team),
-            override.season,
-            override.week,
-            game.season,
-            game.week,
-        )
-        return None
-    if stats_joint.qb_name_key(override.starter) in week_out.get(_t(team), frozenset()):
-        _LOG.warning(
-            "qb starter override ignored: %s %s starter %s is listed unavailable",
-            game.game_id,
-            _t(team),
-            override.starter,
-        )
-        return None
-    return override
+def _discarded(source: str, qb: str, team: str, joint: JointInputs) -> dict[str, Any]:
+    """Audit row for a source whose QB pick was discarded as unavailable."""
+    evidence = joint.qb_status_sources.get(team, {}).get(stats_joint.qb_name_key(qb), ())
+    return {
+        "team": team,
+        "source": source,
+        "qb": qb,
+        "reason": list(evidence) or ["listed unavailable"],
+    }
 
 
 def _joint_context(
@@ -375,8 +354,8 @@ def _joint_context(
     ids: dict[str, tuple[str | None, str | None]] = {}
     overrides: dict[str, list[str]] = {}
     qb_blockers: dict[str, list[str]] = {}
-    applied: dict[str, list[dict[str, Any]]] = {}
-    consumed: set[tuple[str, str]] = set()
+    resolution: dict[str, dict[str, str]] = {}
+    sources_discarded: dict[str, list[dict[str, Any]]] = {}
     eff_targets: list[GameRow] = []
     for g in targets:
         pair = []
@@ -394,55 +373,69 @@ def _joint_context(
             player_id = sched_id if known else last_qb_id.get(_t(team))
             if not name and player_id:
                 name = identity.full_name_for_id(player_id)
-            manual = _starter_override(joint, g, team, week_out)
-            if manual is not None:
-                # Reviewed game-day confirmation: price with the named starter and
-                # skip only this team's schedule/depth conflict checks.
-                consumed.add((g.game_id, _t(team)))
-                pair.append(manual.starter)
-                pair_ids.append(manual.player_id)
-                applied.setdefault(g.game_id, []).append(manual.describe())
-                overrides.setdefault(g.game_id, []).append(
-                    f"{_t(team)}: manual starter override -> {manual.starter} "
-                    f"(set by {manual.set_by})"
-                )
-                continue
+            team_id = _t(team)
+            out_keys = week_out.get(team_id, frozenset())
+            source = "nflverse_schedule" if known else "last_start"
             qb, replaced = stats_joint.resolve_qb(team, name, week_out, joint.depth_qbs)
-            depth = joint.depth_qbs.get(_t(team), ())
-            depth_conflict = bool(
-                qb is not None
-                and not replaced
-                and joint.qb_source_week == g.week
-                and depth
-                and stats_joint.qb_name_key(qb) != stats_joint.qb_name_key(depth[0])
-            )
-            if depth_conflict:
-                # Schedule QB fields can lag after a roster change or injured reserve.
-                # Use the current depth QB1 in the *score projection* only when that
-                # player is not themselves listed unavailable. A depth chart alone
-                # does not confirm a game-day starter: keep the research edge BLOCKED.
-                blockers.append(
-                    f"{_t(team)}: scheduled QB conflicts with current depth QB1"
+            depth = joint.depth_qbs.get(team_id, ())
+            discarded: list[dict[str, Any]] = []
+            depth_conflict = False
+            if replaced:
+                # The named QB is IR/Out/PUP/suspended/inactive: discard that pick and
+                # use the first healthy depth-chart QB (``resolve_qb``).
+                discarded.append(_discarded(source, replaced, team_id, joint))
+                for depth_name in depth:
+                    if qb is not None and stats_joint.qb_name_key(
+                        depth_name
+                    ) == stats_joint.qb_name_key(qb):
+                        break
+                    if stats_joint.qb_name_key(depth_name) in out_keys:
+                        discarded.append(_discarded("depth_chart", depth_name, team_id, joint))
+                method = (
+                    f"depth_chart_healthy_qb_after_unavailable_{source}"
+                    if qb is not None
+                    else "unresolved_no_healthy_qb"
                 )
+            else:
+                depth_conflict = bool(
+                    qb is not None
+                    and joint.qb_source_week == g.week
+                    and depth
+                    and stats_joint.qb_name_key(qb) != stats_joint.qb_name_key(depth[0])
+                )
+                method = source if qb is not None else "unresolved_no_qb_source"
+                if depth_conflict and stats_joint.qb_name_key(depth[0]) in out_keys:
+                    # Depth QB1 is unavailable: discard the depth pick; the healthy
+                    # scheduled QB is uncontradicted.
+                    discarded.append(_discarded("depth_chart", depth[0], team_id, joint))
+                    method = f"{source}_depth_qb1_unavailable"
+                    depth_conflict = False
+            if depth_conflict:
+                # Two healthy QBs genuinely conflict (schedule vs current depth QB1).
+                # Use depth QB1 in the *score projection*, but a depth chart alone does
+                # not confirm a game-day starter: keep the research edge BLOCKED.
+                blockers.append(f"{team_id}: scheduled QB conflicts with current depth QB1")
                 depth_qb = depth[0]
-                if stats_joint.qb_name_key(depth_qb) not in week_out.get(
-                    _t(team), frozenset()
-                ):
-                    overrides.setdefault(g.game_id, []).append(
-                        f"{_t(team)}: schedule QB {qb} -> depth QB1 {depth_qb} "
-                        "(starter unconfirmed)"
-                    )
-                    qb, replaced = depth_qb, name
+                overrides.setdefault(g.game_id, []).append(
+                    f"{team_id}: schedule QB {qb} -> depth QB1 {depth_qb} (starter unconfirmed)"
+                )
+                qb, replaced = depth_qb, name
+                method = "blocked_healthy_qb_conflict"
+            resolution.setdefault(g.game_id, {})[team_id] = method
+            if discarded:
+                sources_discarded.setdefault(g.game_id, []).extend(discarded)
             pair.append(qb)
             # Never transfer an unavailable or stale scheduled QB's identity ID.
             pair_ids.append(None if replaced else player_id)
             if replaced and not depth_conflict:
                 replacement = qb if qb is not None else "UNRESOLVED"
                 overrides.setdefault(g.game_id, []).append(
-                    f"{_t(team)}: {replaced} OUT -> {replacement}"
+                    f"{team_id}: {replaced} OUT -> {replacement}"
                 )
                 if qb is None:
-                    blockers.append(f"{_t(team)}: unavailable QB has no cleared replacement")
+                    blockers.append(f"{team_id}: unavailable QB has no cleared replacement")
+            elif qb is None:
+                blockers.append(f"{team_id}: no usable QB source")
         if joint.qb_source_week == g.week and not joint.qb_status_available:
             blockers.append("current-week QB injury evidence unavailable")
         if blockers:
@@ -458,10 +451,6 @@ def _joint_context(
                 away_qb_id=pair_ids[1] if g.away_qb or g.away_qb_id else None,
             )
         )
-    target_ids = {g.game_id for g in targets}
-    for unused in set(joint.starter_overrides) - consumed:
-        if unused[0] in target_ids:
-            _LOG.warning("qb starter override ignored: no matching team for %s %s", *unused)
     target_flags, hist_flags = stats_joint.qb_change_flags(hist, eff_targets, identity=identity)
     elo_model = elo_v2.fit(hist, hist_flags, schedule=targets)
     first_gameday: dict[tuple[int, int], str] = {}
@@ -485,7 +474,8 @@ def _joint_context(
         - {None},
         "overrides": overrides,
         "qb_blockers": qb_blockers,
-        "qb_starter_overrides": applied,
+        "qb_resolution": resolution,
+        "qb_sources_discarded": sources_discarded,
         "qb_source_week": joint.qb_source_week,
         "qb_status_available": joint.qb_status_available,
         "qb_epa": stats_joint.qb_epa_by_name(qb_rows, wi, now, identity=identity),
@@ -756,9 +746,8 @@ def predict(
                     "coefficient_validation": "requires_revalidation_after_identity_fix",
                     "qb_overrides": jctx["overrides"].get(g.game_id, []),
                     "qb_blockers": jctx["qb_blockers"].get(g.game_id, []),
-                    "qb_starter_overrides_applied": jctx["qb_starter_overrides"].get(
-                        g.game_id, []
-                    ),
+                    "qb_resolution_method": jctx["qb_resolution"].get(g.game_id, {}),
+                    "qb_sources_discarded": jctx["qb_sources_discarded"].get(g.game_id, []),
                     "qb_source_week": jctx["qb_source_week"],
                     "qb_status_available": jctx["qb_status_available"],
                     "missing_sources": list(jctx["missing"]),

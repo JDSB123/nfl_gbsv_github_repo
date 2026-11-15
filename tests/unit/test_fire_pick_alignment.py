@@ -349,3 +349,26 @@ def test_qb_block_nulls_research_fire_with_official_fire() -> None:
     assert preview["research_home_team_total_fire_rating"] is None
     assert preview["segments"]["1H"]["fire_rating"] is None
     assert preview["segments"]["1H"]["research_fire_rating"] is None
+
+
+def test_qb_resolution_audit_fields_published_without_block() -> None:
+    from gbsv_nfl.pipeline.board import _apply_qb_integrity
+
+    pred = _stats_ensemble_pred()
+    discarded = [
+        {"team": "DEN", "source": "nflverse_schedule", "qb": "Hurt Qb", "reason": ["x:ir"]}
+    ]
+    pred["components"] = {
+        "joint": {
+            "qb_blockers": [],
+            "qb_resolution_method": {"DEN": "depth_chart_healthy_qb_after_unavailable_x"},
+            "qb_sources_discarded": discarded,
+        }
+    }
+    preview = build_game_preview(GAME, CELLS, pred)
+    _apply_qb_integrity({"game": GAME, "prediction": pred, "preview": preview, "cells": []})
+    assert preview["qb_integrity_status"] != "BLOCKED"
+    assert preview["qb_resolution_method"]["DEN"].startswith("depth_chart_healthy")
+    assert preview["qb_sources_discarded"] == discarded
+    assert preview["research_fire_rating"] is not None
+    assert pred["qb_integrity"]["sources_discarded"] == discarded
