@@ -32,6 +32,7 @@ from gbsv_nfl.domain.models import (
     complete_market_states,
 )
 from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS, build_today_pick_card
+from gbsv_nfl.evaluation.quote_history import SharedLatestQuoteReads
 from gbsv_nfl.evaluation.readiness_strict import (
     DEFAULT_REQUIRED_1H_TARGETS,
     DEFAULT_REQUIRED_1Q_TARGETS,
@@ -1004,6 +1005,8 @@ def _picks_response_uncached(
     ledger_records: tuple[Any, ...] | None = None,
     season: int | None = None,
     readiness: ReadinessReport | None = None,
+    observation_store: Any | None = None,
+    now_utc: datetime | None = None,
 ) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)
@@ -1076,6 +1079,8 @@ def _picks_response_uncached(
                     lookahead_hours=lookahead_hours,
                     unlock_staking=False,
                     ledger_records=ledger_records,
+                    observation_store=observation_store,
+                    now_utc=now_utc,
                 ).payload
                 logger.info("Card build (degraded) elapsed: %.1fs", time.monotonic() - card_start)
             except Exception as error:
@@ -1137,6 +1142,8 @@ def _picks_response_uncached(
             lookahead_hours=lookahead_hours,
             unlock_staking=settings.gbsv_nfl_unlock_staking,
             ledger_records=ledger_records,
+            observation_store=observation_store,
+            now_utc=now_utc,
         ).payload
         if dashboard_safe:
             logger.info("Card build (ready) elapsed: %.1fs", time.monotonic() - card_start)
@@ -1531,6 +1538,8 @@ def _build_picks_snapshot_with_ledger_records(
     season: int,
     ledger_records: tuple[Any, ...] | None,
     readiness: ReadinessReport | None = None,
+    observation_store: Any | None = None,
+    now_utc: datetime | None = None,
 ) -> bytes | None:
     """Build snapshot with shared ledger records, preserving readiness gates (timer only)."""
     from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS
@@ -1549,6 +1558,8 @@ def _build_picks_snapshot_with_ledger_records(
             ledger_records=ledger_records,
             season=season,
             readiness=readiness,
+            observation_store=observation_store,
+            now_utc=now_utc,
         )
         
         if response.status_code != 200:
@@ -1622,13 +1633,34 @@ def _rebuild_picks_snapshots(settings: Settings) -> dict[str, Any]:
         )
         shared_readiness = None
 
+    # Every horizon reads the same quote window. On the 1-vCore serverless store each
+    # latest-quote read was IO-bound (8-15 min), so three horizons took ~1 h and the
+    # 7- and 10-day cards trailed the live board. Read each game's quotes once at one
+    # shared card time; later horizons reuse them and query only games not yet read.
+    shared_store: SharedLatestQuoteReads | None = None
+    try:
+        shared_store = SharedLatestQuoteReads(
+            create_observation_store(settings.gbsv_nfl_data_dir, read_only=True)
+        )
+    except Exception as error:
+        logger.warning(
+            "Snapshot rebuild: shared quote store unavailable, horizons read individually: %s",
+            safe_error_text(error),
+        )
+    card_now = datetime.now(UTC)
     results: dict[str, Any] = {"horizons": {}}
     for key in _PICKS_SNAPSHOT_KEYS:
         label = key[1] or "default"
         try:
             horizon_started = time.monotonic()
             body = _build_picks_snapshot_with_ledger_records(
-                key, settings, season, ledger_records_for_horizons, readiness=shared_readiness
+                key,
+                settings,
+                season,
+                ledger_records_for_horizons,
+                readiness=shared_readiness,
+                observation_store=shared_store,
+                now_utc=card_now if shared_store is not None else None,
             )
             horizon_elapsed = time.monotonic() - horizon_started
             results["horizons"][label] = {
@@ -1647,6 +1679,9 @@ def _rebuild_picks_snapshots(settings: Settings) -> dict[str, Any]:
         except Exception:
             logger.exception("picks snapshot failed key=%s", label)
             results["horizons"][label] = {"published": False, "error": "exception"}
+    if shared_store is not None:
+        results["shared_quote_reads"] = shared_store.stats()
+        logger.info("Snapshot rebuild shared quote reads: %s", shared_store.stats())
     results["elapsed_s"] = round(time.monotonic() - started, 1)
     return results
 

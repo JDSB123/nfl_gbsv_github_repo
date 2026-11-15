@@ -1,7 +1,7 @@
 """Retain board-time quote evidence as well as current quotes for card pricing."""
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -102,3 +102,67 @@ def latest_quote_context(
         if obs.observation_id in current_ids
         or (obs.game_id, obs.bookmaker, str(obs.segment), str(obs.market)) in coherent_cells
     )
+
+
+class SharedLatestQuoteReads:
+    """Reuse latest-quote reads across pick-card horizons in one snapshot rebuild.
+
+    The store's ``latest_timestamps_per_key`` read ranks quotes per
+    (game, book, segment, market, side), so one game's rows do not depend on which
+    other games share the query. For each exact ``(start, end, latest)`` window,
+    keep rows in the store's order and query only games not read yet. A request
+    for already-read games returns the same per-game rows in the same relative
+    order as a direct read. All other reads and methods pass through unchanged.
+    """
+
+    def __init__(self, store: ObservationStoreProtocol) -> None:
+        self._store = store
+        self._rows: dict[tuple[datetime, datetime, int], list[OddsObservation]] = {}
+        self._games: dict[tuple[datetime, datetime, int], set[str]] = {}
+        self._queries = 0
+        self._reused = 0
+
+    def iter_between_utc(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        game_ids: Collection[str] | None = None,
+        latest_timestamps_per_key: int | None = None,
+        order_by_game: bool = False,
+    ) -> Iterator[OddsObservation]:
+        if game_ids is None or latest_timestamps_per_key is None or order_by_game:
+            return self._store.iter_between_utc(
+                start_utc,
+                end_utc,
+                game_ids=game_ids,
+                latest_timestamps_per_key=latest_timestamps_per_key,
+                order_by_game=order_by_game,
+            )
+        key = (start_utc, end_utc, latest_timestamps_per_key)
+        rows = self._rows.setdefault(key, [])
+        read = self._games.setdefault(key, set())
+        wanted = set(game_ids)
+        missing = wanted - read
+        if missing:
+            self._queries += 1
+            rows.extend(
+                obs
+                for obs in self._store.iter_between_utc(
+                    start_utc,
+                    end_utc,
+                    game_ids=missing,
+                    latest_timestamps_per_key=latest_timestamps_per_key,
+                )
+                if obs.game_id in missing
+            )
+            read.update(missing)
+        if len(missing) < len(wanted):
+            self._reused += 1
+        return iter([obs for obs in rows if obs.game_id in wanted])
+
+    def stats(self) -> dict[str, int]:
+        return {"queries": self._queries, "reused": self._reused, "windows": len(self._rows)}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
