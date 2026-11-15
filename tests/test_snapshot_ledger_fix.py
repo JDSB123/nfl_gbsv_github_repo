@@ -308,10 +308,12 @@ def test_wrapper_explicit_params_no_module_global() -> None:
     # Verify explicit parameters exist
     assert "ledger_records" in params
     assert "season" in params
+    assert "readiness" in params
     
     # Verify default None (not reading from global)
     assert params["ledger_records"].default is None
     assert params["season"].default is None
+    assert params["readiness"].default is None
 
 
 def test_snapshot_timer_degraded_readiness_full_contract(mock_ledger_db: Path) -> None:
@@ -381,6 +383,8 @@ def test_snapshot_timer_degraded_readiness_full_contract(mock_ledger_db: Path) -
         mock_timer = Mock()
         picks_snapshot_timer(mock_timer)
         
+        # Shared readiness: one SQL/window scan, reused by all horizons.
+        assert mock_readiness.call_count == 1
         # Verify: 3 snapshots published (degraded but dashboard_safe=True)
         assert len(uploaded_snapshots) == SNAPSHOT_HORIZON_COUNT
         
@@ -409,6 +413,7 @@ def test_timer_helper_passes_explicit_params() -> None:
     # Verify explicit parameter passing to wrapper
     assert "ledger_records=ledger_records" in source
     assert "season=season" in source
+    assert "readiness=readiness" in source
     
     # Verify NO module global variable usage
     assert "_timer_ledger_records" not in source

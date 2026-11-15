@@ -36,6 +36,7 @@ from gbsv_nfl.evaluation.readiness_strict import (
     DEFAULT_REQUIRED_1H_TARGETS,
     DEFAULT_REQUIRED_1Q_TARGETS,
     DEFAULT_REQUIRED_FG_TARGETS,
+    ReadinessReport,
     ReadinessThresholds,
     evaluate_readiness,
     parse_required_targets_csv,
@@ -1002,6 +1003,7 @@ def _picks_response_uncached(
     dashboard_safe: bool,
     ledger_records: tuple[Any, ...] | None = None,
     season: int | None = None,
+    readiness: ReadinessReport | None = None,
 ) -> func.HttpResponse:
     settings = Settings()
     staking_policy = _staking_policy(settings)
@@ -1031,13 +1033,16 @@ def _picks_response_uncached(
             status_code=status_code,
         )
     try:
-        readiness_start = time.monotonic()
-        readiness = evaluate_readiness(
-            settings.gbsv_nfl_data_dir,
-            thresholds=_hosted_readiness_thresholds(settings),
-        )
-        if dashboard_safe:  # Snapshot path only
-            logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
+        if readiness is None:
+            readiness_start = time.monotonic()
+            readiness = evaluate_readiness(
+                settings.gbsv_nfl_data_dir,
+                thresholds=_hosted_readiness_thresholds(settings),
+            )
+            if dashboard_safe:  # Snapshot path only
+                logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
+        elif dashboard_safe:
+            logger.info("Readiness check elapsed: 0.0s (shared across snapshot horizons)")
     except (RuntimeError, ValueError) as error:
         # Fail closed when SQL store unavailable or observation timestamps invalid
         logger.warning(
@@ -1525,6 +1530,7 @@ def _build_picks_snapshot_with_ledger_records(
     settings: Settings,
     season: int,
     ledger_records: tuple[Any, ...] | None,
+    readiness: ReadinessReport | None = None,
 ) -> bytes | None:
     """Build snapshot with shared ledger records, preserving readiness gates (timer only)."""
     from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS
@@ -1538,7 +1544,11 @@ def _build_picks_snapshot_with_ledger_records(
         # Use EXISTING readiness-and-response path (preserves all gates)
         # Pass ledger_records and season explicitly (no globals)
         response = _picks_response_uncached(
-            request, dashboard_safe=True, ledger_records=ledger_records, season=season
+            request,
+            dashboard_safe=True,
+            ledger_records=ledger_records,
+            season=season,
+            readiness=readiness,
         )
         
         if response.status_code != 200:
@@ -1594,13 +1604,31 @@ def _rebuild_picks_snapshots(settings: Settings) -> dict[str, Any]:
         )
         ledger_records_for_horizons = None
 
+    # Lookahead only changes the pick card, not the serving-window SQL scan.
+    # Evaluate readiness once so a cold JSON_VALUE aggregation is not paid 3x.
+    shared_readiness: ReadinessReport | None = None
+    try:
+        readiness_start = time.monotonic()
+        shared_readiness = evaluate_readiness(
+            settings.gbsv_nfl_data_dir,
+            thresholds=_hosted_readiness_thresholds(settings),
+        )
+        logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
+    except (RuntimeError, ValueError) as error:
+        logger.warning(
+            "Shared snapshot readiness failed, horizons will evaluate individually: %s: %s",
+            type(error).__name__,
+            safe_error_text(error),
+        )
+        shared_readiness = None
+
     results: dict[str, Any] = {"horizons": {}}
     for key in _PICKS_SNAPSHOT_KEYS:
         label = key[1] or "default"
         try:
             horizon_started = time.monotonic()
             body = _build_picks_snapshot_with_ledger_records(
-                key, settings, season, ledger_records_for_horizons
+                key, settings, season, ledger_records_for_horizons, readiness=shared_readiness
             )
             horizon_elapsed = time.monotonic() - horizon_started
             results["horizons"][label] = {
