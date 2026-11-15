@@ -20,6 +20,7 @@ _FIELDS: dict[str, tuple[str, ...]] = {
         "away_ml_edge_prob",
         "moneyline_best_edge_side",
         "moneyline_fire_rating",
+        "research_moneyline_fire_rating",
     ),
 }
 for _team in ("home", "away"):
@@ -30,10 +31,12 @@ for _team in ("home", "away"):
         f"{_p}_under_edge_prob",
         f"{_p}_best_edge_side",
         f"{_p}_fire_rating",
+        f"research_{_p}_fire_rating",
     )
 # The headline pick/fire is derived from the spread and total sides.
+# Research fire is the same edge, so a stale quote removes it with official fire.
 _AGGREGATE_FROM = {"spread", "total"}
-_AGGREGATE = ("best_edge_side", "best_edge_prob", "fire_rating")
+_AGGREGATE = ("best_edge_side", "best_edge_prob", "fire_rating", "research_fire_rating")
 
 
 def _parse(value: Any) -> datetime | None:

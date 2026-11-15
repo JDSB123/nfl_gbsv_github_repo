@@ -2,16 +2,20 @@
 
 A stats-derived unproven-vs-market edge stays fire 1. A market the overlay does
 not mark unproven, stub, 1H/1Q, or integrity-blocked can still reach fire 5.
+Research fire is that same raw-edge bucket before the gate.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.evaluation.stats_card_source import STATS_DERIVED_STATUS, has_stats_source
 from gbsv_nfl.pipeline.board_preview import build_game_preview
 from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
     build_preview_segments,
+    flat_segment_preview,
 )
 from gbsv_nfl.pipeline.board_pricing import fire
 from gbsv_nfl.pipeline.fire_eligibility import is_fire_eligible
@@ -178,3 +182,170 @@ def test_fire_buckets_unchanged() -> None:
     assert fire(0.04) == 3
     assert fire(0.02) == 2
     assert fire(0.019) == 1
+
+
+def _tt_obs(side: str, line: float, price: int, i: int) -> OddsObservation:
+    dec = 1 + (price / 100 if price > 0 else 100 / -price)
+    quoted = NOW - timedelta(minutes=5)
+    return OddsObservation(
+        observation_id=f"tt{i}",
+        game_id="g1",
+        provider="the_odds_api",
+        provider_event_id="e",
+        bookmaker="pinnacle",
+        segment=Segment.FULL_GAME,
+        market=Market.HOME_TEAM_TOTAL,
+        side=side,
+        line=line,
+        american_price=price,
+        decimal_price=dec,
+        implied_probability_raw=1 / dec,
+        provider_timestamp_utc=quoted,
+        ingested_at_utc=quoted,
+        is_live=False,
+        raw_payload_ref="r",
+        available_at_utc=quoted,
+    )
+
+
+def _with_team_total(preview: dict[str, Any], pred: dict[str, Any]) -> None:
+    """Attach segments plus a two-way FG home team total far under the projection."""
+    obs = (
+        _tt_obs("Denver Broncos:Over", 22.5, -110, 1),
+        _tt_obs("Denver Broncos:Under", 22.5, -110, 2),
+    )
+    segments = build_preview_segments(GAME, CELLS, pred, obs, NOW, KICKOFF)
+    attach_dashboard_preview(preview, segments)
+
+
+def _best_ml_edge(preview: dict[str, Any]) -> float:
+    side = preview["moneyline_best_edge_side"]
+    edge = preview["home_ml_edge_prob"] if side == "home_ml" else preview["away_ml_edge_prob"]
+    assert isinstance(edge, float)
+    return edge
+
+
+def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
+    """Unproven stats ensemble: official fire stays 1; research fire buckets the raw edge."""
+    pred = _stats_ensemble_pred()
+    preview = build_game_preview(GAME, CELLS, pred)
+    assert preview["best_edge_prob"] >= 0.12
+    assert preview["fire_rating"] == 1
+    assert preview["research_fire_rating"] == fire(preview["best_edge_prob"]) == 5
+    _with_team_total(preview, pred)
+    ml_edge = _best_ml_edge(preview)
+    assert ml_edge >= 0.12
+    assert preview["moneyline_fire_rating"] == 1
+    assert preview["research_moneyline_fire_rating"] == fire(ml_edge) == 5
+    home_edge = preview["home_team_total_over_edge_prob"]
+    assert isinstance(home_edge, float) and home_edge >= 0.12
+    assert preview["home_team_total_fire_rating"] == 1
+    assert preview["research_home_team_total_fire_rating"] == fire(home_edge) == 5
+    assert preview["staking_policy"] == "PASS_GATE_NOT_MET"
+
+
+def test_validated_status_official_fire_matches_research_fire() -> None:
+    """An explicit market-validated status lets official fire use the same bucket."""
+    pred = _stats_ensemble_pred(
+        projection_validation_status="VALIDATED_VS_MARKET",
+        model_quality="candidate_v1",
+    )
+    preview = build_game_preview(GAME, CELLS, pred)
+    assert (
+        preview["fire_rating"] == preview["research_fire_rating"] == fire(preview["best_edge_prob"])
+    )
+    assert preview["fire_rating"] == 5
+    _with_team_total(preview, pred)
+    ml_edge = _best_ml_edge(preview)
+    assert (
+        preview["moneyline_fire_rating"]
+        == preview["research_moneyline_fire_rating"]
+        == fire(ml_edge)
+    )
+    home_edge = preview["home_team_total_over_edge_prob"]
+    assert isinstance(home_edge, float)
+    assert (
+        preview["home_team_total_fire_rating"]
+        == preview["research_home_team_total_fire_rating"]
+        == fire(home_edge)
+        == 5
+    )
+
+
+def test_missing_edge_research_fire_is_none() -> None:
+    """No quoted edge: official fire stays 1 and research fire is absent."""
+    pred = _stats_ensemble_pred()
+    preview = build_game_preview(GAME, [], pred)
+    assert preview["best_edge_prob"] is None
+    assert preview["fire_rating"] == 1
+    assert preview["research_fire_rating"] is None
+    segments = build_preview_segments(GAME, [], pred, [], NOW, KICKOFF)
+    attach_dashboard_preview(preview, segments)
+    assert preview["home_ml_edge_prob"] is None
+    assert preview["moneyline_fire_rating"] == 1
+    assert preview["research_moneyline_fire_rating"] is None
+    assert preview["home_team_total_over_edge_prob"] is None
+    assert preview["home_team_total_fire_rating"] == 1
+    assert preview["research_home_team_total_fire_rating"] is None
+    assert preview["research_away_team_total_fire_rating"] is None
+
+
+def test_no_skill_segments_keep_research_fire_at_1() -> None:
+    pred = _stats_ensemble_pred()
+    preview = build_game_preview(GAME, [], pred)
+    segments = build_preview_segments(GAME, [], pred, [], NOW, KICKOFF)
+    assert segments["1h"]["spread"]["fire_rating"] == 1
+    assert segments["1h"]["spread"]["research_fire_rating"] == 1
+    assert segments["1q"]["total"]["research_fire_rating"] == 1
+    attach_dashboard_preview(preview, segments)
+    for key in ("1H", "1Q"):
+        row = preview["segments"][key]
+        assert row["fire_rating"] == 1
+        assert row["research_fire_rating"] == 1
+        assert row["moneyline_fire_rating"] == 1
+        assert row["research_moneyline_fire_rating"] == 1
+        assert row["home_team_total_fire_rating"] == 1
+        assert row["research_home_team_total_fire_rating"] == 1
+        assert row["research_away_team_total_fire_rating"] == 1
+
+
+def test_no_skill_segment_without_rating_omits_research_fire() -> None:
+    """A withheld segment that publishes no rating does not gain a research rating."""
+    row = flat_segment_preview(
+        {
+            "spread": {"edge_status": "NO_VALIDATED_SKILL", "best_edge_side": None},
+            "total": {"edge_status": "NO_VALIDATED_SKILL", "best_edge_side": None},
+            "moneyline": {
+                "edge_status": "NO_VALIDATED_SKILL",
+                "fire_rating": None,
+                "best_edge_side": None,
+            },
+        }
+    )
+    assert row["fire_rating"] == 1
+    assert row["research_fire_rating"] == 1
+    assert row["moneyline_fire_rating"] is None
+    assert row["research_moneyline_fire_rating"] is None
+
+
+def test_qb_block_nulls_research_fire_with_official_fire() -> None:
+    """QB integrity removes research fire the same way it removes official fire."""
+    from gbsv_nfl.pipeline.board import _apply_qb_integrity
+
+    pred = _stats_ensemble_pred()
+    pred["components"] = {"joint": {"qb_blockers": ["starter unavailable"]}}
+    preview = build_game_preview(GAME, CELLS, pred)
+    _with_team_total(preview, pred)
+    assert preview["research_fire_rating"] == 5
+    assert preview["research_moneyline_fire_rating"] == 5
+    assert preview["research_home_team_total_fire_rating"] == 5
+    _apply_qb_integrity({"game": GAME, "prediction": pred, "preview": preview, "cells": []})
+    assert preview["best_edge_prob"] is None
+    assert preview["fire_rating"] is None
+    assert preview["research_fire_rating"] is None
+    assert preview["moneyline_fire_rating"] is None
+    assert preview["research_moneyline_fire_rating"] is None
+    assert preview["home_team_total_fire_rating"] is None
+    assert preview["research_home_team_total_fire_rating"] is None
+    assert preview["segments"]["1H"]["fire_rating"] is None
+    assert preview["segments"]["1H"]["research_fire_rating"] is None

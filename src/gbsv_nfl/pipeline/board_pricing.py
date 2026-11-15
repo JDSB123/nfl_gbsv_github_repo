@@ -57,6 +57,18 @@ def fire(edge_prob: float | None, consistent: bool = True) -> int:
     return 1
 
 
+def research_fire(edge_prob: float | None) -> int | None:
+    """Same buckets as ``fire`` for a raw edge. ``None`` when there is no edge.
+
+    Official ``fire(None)`` is 1. Research fire stays absent so an unquoted or
+    nulled edge is not shown as a rating. 1H/1Q callers that still publish a
+    rating keep that published 1; this helper does not apply the skill gate.
+    """
+    if edge_prob is None:
+        return None
+    return fire(edge_prob)
+
+
 def sign_consistent(side_is_a: bool, edge_prob: float | None, edge_pts: float | None) -> bool:
     """Side A (home/over) needs edge_pts > 0; side B (away/under) needs edge_pts < 0."""
     if edge_prob is None or edge_pts is None or edge_prob <= 0:

@@ -26,11 +26,10 @@ Edge probability compares like with like (both conditional on no push):
     edge = model P(side | no push) - market no-vig P(side).
 
 Fire rating (1-5) buckets ``best_edge_prob`` (max over the four spread/total
-sides). Thresholds are the 2023-25 historical quantiles of the best calibrated
-edge per game (855 games, model vs closing line, market taken as 50/50 because
-historical prices are not stored):
-    5: >= 0.037 (top ~5%)    4: >= 0.025 (top ~15%)
-    3: >= 0.016 (top ~35%)   2: >= 0.009 (top ~60%)   1: otherwise / no market
+sides) with ``board_pricing.fire``. ``research_fire_rating`` is that same bucket
+before the eligibility gate. Official ``fire_rating`` is forced to 1 when the
+pick path would withhold the market. A missing edge leaves research fire absent
+(``None``); official ``fire(None)`` stays 1.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from gbsv_nfl.pipeline.board_pricing import (
     FG_SIGMA_TOTAL,
     cover_probs,
     fire,
+    research_fire,
 )
 from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
 from gbsv_nfl.pipeline.fire_eligibility import copy_fire_gate_fields, is_fire_eligible
@@ -177,7 +177,9 @@ def build_game_preview(
     known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
+    # Official fire is gated below. Research fire is this same bucket, ungated.
     fire_rating_value = fire(best)
+    research_fire_value = research_fire(best)
     # Full-game moneyline uses the same Normal public projection as spread/total.
     # Keep the ensemble Platt estimate as diagnostics only.
     hwp = (
@@ -253,6 +255,7 @@ def build_game_preview(
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
         "fire_rating": fire_rating_value,
+        "research_fire_rating": research_fire_value,
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "projected_spread_side": lean_side,
         "staking_policy": pred.get("staking_policy", "PASS"),

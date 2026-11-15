@@ -45,7 +45,7 @@ from gbsv_nfl.models.segment_scores import (
     SEGMENT_SCORE_MODEL_ID,
     VALIDATION_STATUS,
 )
-from gbsv_nfl.pipeline.board_pricing import cover_probs, fire
+from gbsv_nfl.pipeline.board_pricing import cover_probs, fire, research_fire
 from gbsv_nfl.pipeline.fire_eligibility import is_fire_eligible
 from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, market_sides
 
@@ -337,6 +337,9 @@ def _block(
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
         "fire_rating": fire(best),
+        # Ungated bucket of the same edge. The skill/eligibility gates below
+        # change only ``fire_rating``.
+        "research_fire_rating": research_fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "probs_calibrated": p_a is not None,
         "calibration_method": "normal_projection_segment_sigma" if p_a is not None else None,
@@ -392,6 +395,9 @@ def _block(
             best_edge_side=None,
             best_edge_prob=None,
             fire_rating=1,
+            # 1H/1Q still publish a rating of 1. Research matches that rating
+            # instead of bucketing the withheld edge.
+            research_fire_rating=1,
             edge_status="NO_VALIDATED_SKILL",
             edge_unavailable_reason=NO_SKILL_REASON,
         )
@@ -520,6 +526,17 @@ _ML_KEYS = (
 )
 
 
+def _segment_research_fire(official: Any, *, withheld: bool, raw: int | None) -> int | None:
+    """1H/1Q research fire stays at 1 while the skill gate withholds the edge.
+
+    A segment that does not publish a rating does not gain a research rating.
+    When the edge is shown, research fire is the raw ``fire()`` bucket.
+    """
+    if withheld:
+        return None if official is None else 1
+    return raw
+
+
 def team_total_fields(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Flatten home/away team-total blocks into ``{home,away}_team_total_*`` fields."""
     out: dict[str, Any] = {}
@@ -544,6 +561,7 @@ def team_total_fields(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 f"{p}_under_edge_prob": b.get("under_edge_prob"),
                 f"{p}_best_edge_side": b.get("best_edge_side"),
                 f"{p}_fire_rating": b.get("fire_rating", 1),
+                f"research_{p}_fire_rating": b.get("research_fire_rating"),
             }
         )
     return out
@@ -588,15 +606,31 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
     best_side = max(edges, key=edges.__getitem__) if edges else None
     best = edges.get(best_side) if best_side else None
+    headline_fire = fire(best)
+    ml_fire = ml.get("fire_rating", 1)
     row.update(
         best_edge_side=best_side,
         best_edge_prob=best,
-        fire_rating=fire(best),
+        fire_rating=headline_fire,
+        research_fire_rating=_segment_research_fire(
+            headline_fire,
+            withheld=best is None
+            and (
+                sp.get("edge_status") == "NO_VALIDATED_SKILL"
+                or tot.get("edge_status") == "NO_VALIDATED_SKILL"
+            ),
+            raw=research_fire(best),
+        ),
         probs_calibrated=any(b.get("probs_calibrated") for b in (sp, tot, ml)),
         calibration_method="normal_projection_segment_sigma"
         if any(b.get("probs_calibrated") for b in (sp, tot, ml))
         else None,
-        moneyline_fire_rating=ml.get("fire_rating", 1),
+        moneyline_fire_rating=ml_fire,
+        research_moneyline_fire_rating=_segment_research_fire(
+            ml_fire,
+            withheld=ml.get("edge_status") == "NO_VALIDATED_SKILL",
+            raw=ml.get("research_fire_rating"),
+        ),
         moneyline_best_edge_side=ml.get("best_edge_side"),
     )
     row.update(team_total_fields(blocks))
@@ -675,8 +709,10 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
     }
     ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
     preview["moneyline_best_edge_side"] = ml_best
-    ml_fire = fire(ml_edges[ml_best] if ml_best else None)
-    # Apply fire eligibility gating (shared with pick path logic)
+    ml_edge = ml_edges[ml_best] if ml_best else None
+    ml_fire = fire(ml_edge)
+    # Research fire is the pre-gate bucket. Eligibility changes only the official rating.
+    preview["research_moneyline_fire_rating"] = research_fire(ml_edge)
     if not is_fire_eligible(preview, segment="FG", target="home_win"):
         ml_fire = 1
     preview["moneyline_fire_rating"] = ml_fire

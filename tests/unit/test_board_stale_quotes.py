@@ -64,6 +64,34 @@ def test_stale_total_suppresses_edge_and_fire_only_for_that_segment() -> None:
     assert cells[1]["edge"] == 0.05
 
 
+def test_stale_quote_nulls_research_fire_with_official_fire() -> None:
+    p = _preview()
+    p["research_fire_rating"] = 5
+    p["research_moneyline_fire_rating"] = 4
+    p["moneyline_fire_rating"] = 4
+    p["research_home_team_total_fire_rating"] = 3
+    p["segments"]["1Q"]["research_fire_rating"] = 5
+    p["segments"]["1Q"]["research_home_team_total_fire_rating"] = 3
+    suppress_stale_edges(
+        p,
+        [
+            _cell("FG", "spread", 30),
+            _cell("FG", "moneyline", 30),
+            _cell("1Q", "home_team_total", 30),
+        ],
+        NOW,
+    )
+    assert p["fire_rating"] is None and p["research_fire_rating"] is None
+    assert p["moneyline_fire_rating"] is None
+    assert p["research_moneyline_fire_rating"] is None
+    assert p["home_team_total_fire_rating"] == 4
+    assert p["research_home_team_total_fire_rating"] == 3
+    q = p["segments"]["1Q"]
+    assert q["research_home_team_total_fire_rating"] is None
+    assert q["home_team_total_fire_rating"] is None
+    assert q["fire_rating"] == 5 and q["research_fire_rating"] == 5
+
+
 def test_stale_team_total_in_segment() -> None:
     p = _preview()
     suppress_stale_edges(p, [_cell("1Q", "home_team_total", 48)], NOW)

@@ -211,7 +211,11 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `predicted_*` / `model_margin` / `model_total` / `model_spread` | Coherent model projection |
 | `lean_vs_market_spread` / `market_home_spread` | Posted market home spread |
 | `lean_vs_market_side` / `projected_spread_side` | Cover side vs the market line |
-| `home_cover_prob` / `over_prob` / `fire_rating` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs) |
+| `home_cover_prob` / `over_prob` / `fire_rating` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs). Official `fire_rating` is 1 when `is_fire_eligible` is false |
+| `research_fire_rating` | `board_pricing.fire(best_edge_prob)` before that gate. `null` when the raw edge is missing. Display label: "Research fire (raw edge, not a recommendation)" |
+| `research_moneyline_fire_rating` | Same bucket of the FG moneyline edge inside `align_fg_win_probs`, before the gate |
+| `research_home_team_total_fire_rating` / `research_away_team_total_fire_rating` | Same bucket of each FG team-total edge, before the gate |
+| `segments.1H` / `segments.1Q` research fire fields | Stay at 1 with the no-skill gate when that segment publishes a rating; absent when the segment rating is absent |
 | `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
 | `market_comparison.platt_diagnostics` | Same Platt block; `calibrated` is a backward-compatible alias |
 
