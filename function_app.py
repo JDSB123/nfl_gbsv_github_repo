@@ -1563,62 +1563,76 @@ def _build_picks_snapshot_with_ledger_records(
         return None
 
 
-@app.timer_trigger(
-    schedule="0 10,40 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
-)
-def picks_snapshot_timer(timer: func.TimerRequest) -> None:
-    """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute.
-    
-    Syncs ledger once, shares immutable records across all 3 horizons.
+def _rebuild_picks_snapshots(settings: Settings) -> dict[str, Any]:
+    """Rebuild every dashboard pick-card snapshot after a board or timer refresh.
+
+    Shares one ledger load across horizons. A failed horizon is logged and skipped
+    so a single key cannot block the others.
     """
-    del timer
-    started = time.monotonic()
-    settings = Settings()
     from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
-    
-    # Hydrate generic blobs once
+    from gbsv_nfl.tracking.ledger import BetRecordStore
+
+    started = time.monotonic()
     hydration_error = _hydrate_cloud_data(settings, profile="picks")
     if hydration_error is not None:
-        logger.warning("Snapshot timer hydration failed: %s", hydration_error)
-    
-    # Sync ledger ONCE via authoritative BetRecordStore, share records across horizons
-    from gbsv_nfl.tracking.ledger import BetRecordStore
-    
+        logger.warning("Snapshot rebuild hydration failed: %s", hydration_error)
+
     season = get_current_nfl_season()
     ledger_records_for_horizons: tuple[Any, ...] | None = None
     try:
         store = BetRecordStore(settings.gbsv_nfl_data_dir)
         ledger_records_for_horizons = store.for_season(season)
         logger.info(
-            "Snapshot timer: ledger synced, %d records for season %d, sharing across 3 horizons",
+            "Snapshot rebuild: ledger synced, %d records for season %d, sharing across 3 horizons",
             len(ledger_records_for_horizons),
             season,
         )
     except Exception as error:
         logger.warning(
-            "Snapshot timer: ledger sync failed: %s, horizons will sync individually",
+            "Snapshot rebuild: ledger sync failed: %s, horizons will sync individually",
             safe_error_text(error),
         )
         ledger_records_for_horizons = None
-    
-    # Build 3 horizons sharing ledger records
+
+    results: dict[str, Any] = {"horizons": {}}
     for key in _PICKS_SNAPSHOT_KEYS:
+        label = key[1] or "default"
         try:
             horizon_started = time.monotonic()
             body = _build_picks_snapshot_with_ledger_records(
                 key, settings, season, ledger_records_for_horizons
             )
             horizon_elapsed = time.monotonic() - horizon_started
+            results["horizons"][label] = {
+                "published": body is not None,
+                "bytes": len(body or b""),
+                "elapsed_s": round(horizon_elapsed, 1),
+            }
             logger.info(
                 "picks snapshot key=%s published=%s bytes=%d horizon_s=%.1f cumulative_s=%.1f",
-                key[1] or "default",
+                label,
                 body is not None,
                 len(body or b""),
                 horizon_elapsed,
                 time.monotonic() - started,
             )
         except Exception:
-            logger.exception("picks snapshot failed key=%s", key[1] or "default")
+            logger.exception("picks snapshot failed key=%s", label)
+            results["horizons"][label] = {"published": False, "error": "exception"}
+    results["elapsed_s"] = round(time.monotonic() - started, 1)
+    return results
+
+
+@app.timer_trigger(
+    schedule="0 10,40 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def picks_snapshot_timer(timer: func.TimerRequest) -> None:
+    """Precompute api/nfl/fetch so dashboard reads never pay hydrate+compute.
+
+    Syncs ledger once, shares immutable records across all 3 horizons.
+    """
+    del timer
+    _rebuild_picks_snapshots(Settings())
 
 
 # ============================================================================
@@ -1676,6 +1690,14 @@ def _run_board_only_refresh(
         # Explicitly publish last even when the generic synchronizer reports no
         # changed files. Success means storage acknowledged this exact board.
         container.upload_blob("predictions/latest.json", content)
+        # The pick card is served from predictions/picks_snapshot*.json, not latest.json.
+        # Rebuild it from this board so a release refresh does not leave the card stale
+        # until the :10/:40 timer. A snapshot failure must not roll back a published board.
+        try:
+            snapshots = _rebuild_picks_snapshots(settings)
+        except Exception as error:
+            logger.exception("Pick-card snapshot rebuild after board refresh failed")
+            snapshots = {"error": safe_error_text(error, limit=200)}
         return _json_response(
             {
                 "status": "executed",
@@ -1687,6 +1709,7 @@ def _run_board_only_refresh(
                 "persisted_blob_count": persisted + 1,
                 "publication": "published",
                 "staking_policy": "PASS",
+                "snapshots": snapshots,
             }
         )
     except Exception as error:

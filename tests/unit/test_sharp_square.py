@@ -80,3 +80,55 @@ def test_public_square_preferred_over_later_offshore_square() -> None:
     assert analysis.square is not None
     assert analysis.square.bookmaker == "draftkings"
     assert BookClass.SQUARE.value == "square"
+
+
+def test_stale_sharp_defers_display_to_fresh_square() -> None:
+    """A book that stopped offering the market must not hide a fresh square print."""
+    as_of = datetime(2026, 9, 10, 20, 0, tzinfo=UTC)
+    sharp = _obs("lowvig", line=-4.0, american_price=100, minute=0)
+    # _obs stamps 2026-09-08T20:00Z, which is 48h before as_of.
+    square = OddsObservation(
+        observation_id="obs-fanduel-fresh",
+        game_id="game-1",
+        provider="the-odds-api",
+        provider_event_id="event-1",
+        bookmaker="fanduel",
+        segment=Segment.FULL_GAME,
+        market=Market.SPREAD,
+        side="Seattle Seahawks",
+        line=-4.5,
+        american_price=-110,
+        decimal_price=1.91,
+        implied_probability_raw=0.5235602094,
+        provider_timestamp_utc=datetime(2026, 9, 10, 19, 0, tzinfo=UTC),
+        ingested_at_utc=datetime(2026, 9, 10, 19, 0, tzinfo=UTC),
+        is_live=False,
+        raw_payload_ref="raw-2",
+    )
+    analysis = analyze_quotes((sharp, square), as_of=as_of)
+    assert analysis.display is not None
+    assert analysis.display.bookmaker == "fanduel"
+    assert analysis.sharp is not None and analysis.sharp.bookmaker == "lowvig"
+    assert analysis.square is not None and analysis.square.bookmaker == "fanduel"
+    assert analysis.status == "sharp_vs_square"
+
+
+def test_fresh_sharp_still_displays_ahead_of_later_square() -> None:
+    as_of = datetime(2026, 9, 8, 20, 10, tzinfo=UTC)
+    analysis = analyze_quotes(
+        (
+            _obs("pinnacle", line=-3.5, american_price=-104, minute=0),
+            _obs("draftkings", line=-3.0, american_price=-108, minute=4),
+        ),
+        as_of=as_of,
+    )
+    assert analysis.display is not None
+    assert analysis.display.bookmaker == "pinnacle"
+
+
+def test_stale_sharp_is_displayed_when_no_fresh_quote_exists() -> None:
+    as_of = datetime(2026, 9, 10, 20, 0, tzinfo=UTC)
+    analysis = analyze_quotes((_obs("lowvig"),), as_of=as_of)
+    assert analysis.display is not None
+    assert analysis.display.bookmaker == "lowvig"
+    assert analysis.status == "sharp_only"

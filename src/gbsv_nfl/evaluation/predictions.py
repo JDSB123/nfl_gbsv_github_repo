@@ -184,7 +184,7 @@ def build_prediction_cells(
                 == primary_side
             )
             quotes = primary_quotes
-        analysis = analyze_quotes(quotes)
+        analysis = analyze_quotes(quotes, as_of=as_of)
         quote = analysis.display
         opposite_price = _opposite_price(quote, all_quotes, primary_side, game)
         prints = _two_print_count(
