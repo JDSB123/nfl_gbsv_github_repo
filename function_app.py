@@ -2566,3 +2566,20 @@ def pregame_weather_timer(timer: func.TimerRequest) -> None:
         logger.info("PREGAME_WEATHER: %s", summary)
     except Exception as error:
         logger.warning("PREGAME_WEATHER failed: %s", safe_error_text(error))
+        return
+    # Games entering the 7-day forecast window get a forecast within the hour
+    # instead of waiting for the next model-pipeline run.
+    from gbsv_nfl.pipeline.forecast_weather import fill_missing_forecasts
+    from gbsv_nfl.providers.virtual_crossing import VirtualCrossing
+
+    try:
+        fill = fill_missing_forecasts(
+            schedule.records,
+            data_dir=settings.gbsv_nfl_data_dir,
+            container=container,
+            # The shared 6 h response cache is fine here: any forecast beats none.
+            fetcher=VirtualCrossing(key.get_secret_value(), raw_store),
+        )
+        logger.info("WEATHER_FILL: %s", fill)
+    except Exception as error:
+        logger.warning("WEATHER_FILL failed: %s", safe_error_text(error))

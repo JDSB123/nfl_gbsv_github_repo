@@ -311,3 +311,90 @@ def test_readiness_index_slice_reraises_real_errors() -> None:
     with pytest.raises(RuntimeError, match="allocate"):
         store.readiness_index_step(max_minutes=3)
     assert conn.autocommit is False
+
+
+# --------------------------------------------------------------- weather fill
+
+
+class _Blobs:
+    def __init__(self) -> None:
+        self.store: dict[str, bytes] = {}
+
+    def download_blob(self, name: str) -> bytes | None:
+        return self.store.get(name)
+
+    def upload_blob(self, name: str, data: bytes) -> None:
+        self.store[name] = data
+
+
+def _record(game_id: str, kickoff: datetime, venue: str, roof: str = "outdoors") -> Any:
+    from types import SimpleNamespace
+
+    from gbsv_nfl.domain.models import GameStatus
+
+    return SimpleNamespace(
+        game=SimpleNamespace(
+            game_id=game_id, status=GameStatus.SCHEDULED, scheduled_start_utc=kickoff
+        ),
+        venue_observation=SimpleNamespace(source_venue_id=venue, roof=roof),
+    )
+
+
+class _Fetch:
+    def __init__(self, fail: str | None = None) -> None:
+        self.calls: list[tuple[float, float]] = []
+        self.fail = fail
+
+    def fetch_hourly(self, lat: float, lon: float, start: datetime, end: datetime) -> Any:
+        self.calls.append((lat, lon))
+        if self.fail:
+            raise RuntimeError(self.fail)
+        hours = [
+            {"datetimeEpoch": int((start + timedelta(hours=h)).timestamp()), "temp": 40.0 + h,
+             "windspeed": 9.0}
+            for h in range(6)
+        ]
+        return {"days": [{"hours": hours}]}
+
+
+def test_fill_fetches_only_uncovered_outdoor_games_and_is_read_back(tmp_path: Path) -> None:
+    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.pipeline.forecast_weather import FILL_BLOB, fill_missing_forecasts
+
+    blobs = _Blobs()
+    fetch = _Fetch()
+    records = [
+        _record("buf", NOV22, "BUF00"),
+        _record("det", NOV22, "DET00", roof="dome"),  # indoor: never fetched
+        _record("far", NOW + timedelta(days=9), "CHI98"),  # beyond 7-day window
+    ]
+    summary = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=NOW
+    )
+    assert summary["fetched"] == 1 and len(fetch.calls) == 1
+    assert FILL_BLOB in blobs.store
+    venue = resolve_venue("BUF00").venue_id
+    loaded = load_snapshot(tmp_path, NOW + timedelta(minutes=1), blobs)
+    pick = __import__(
+        "gbsv_nfl.pipeline.forecast_weather", fromlist=["pick_forecast"]
+    ).pick_forecast(loaded, venue, NOV22, NOW + timedelta(minutes=1))
+    assert pick is not None and pick.temp is not None and pick.wind == 9.0
+    # Covered now: a second run makes no call.
+    again = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch,
+        now_utc=NOW + timedelta(minutes=1),
+    )
+    assert again["fetched"] == 0 and again["covered"] == 1 and len(fetch.calls) == 1
+
+
+def test_fill_stops_on_rate_limit_and_writes_nothing(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import fill_missing_forecasts
+
+    blobs = _Blobs()
+    fetch = _Fetch(fail="429 Too Many Requests")
+    records = [_record("buf", NOV22, "BUF00"), _record("chi", NOV22, "CHI98")]
+    summary = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=NOW
+    )
+    assert len(fetch.calls) == 1 and summary["fetched"] == 0
+    assert blobs.store == {}

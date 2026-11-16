@@ -160,6 +160,12 @@ def load_snapshot(data_dir: Path, now: datetime, container: _Blob | None = None)
                 found.append(_parse(payload))
             except (ValueError, KeyError, TypeError) as error:
                 logger.warning("unreadable weather snapshot blob %s: %s", day, error)
+        try:
+            payload = container.download_blob(FILL_BLOB)
+            if payload is not None:
+                found.append(_parse(payload))
+        except Exception as error:
+            logger.warning("weather fill blob unavailable: %s", error)
     latest: dict[tuple[str, datetime], tuple[datetime, _Obs]] = {}
     for generated, observations in found:
         if generated > now:
@@ -196,3 +202,131 @@ def pick_forecast(
         key=lambda o: (o.ingested_at_utc, -abs((o.observed_at_utc - kickoff).total_seconds())),
     )
     return ForecastPick(best.temp, best.wind, best.observed_at_utc, best.ingested_at_utc)
+
+
+# Rolling blob for forecasts captured between model-pipeline runs (hourly fill).
+FILL_BLOB = "weather/forecast_fill/latest.json"
+FILL_MAX_FETCHES = 16  # one NFL week of games; a game is fetched only until covered
+
+
+class _FillContainer(_Blob, Protocol):
+    def upload_blob(self, name: str, data: bytes) -> None: ...
+
+
+class _Fetcher(Protocol):
+    def fetch_hourly(
+        self, latitude: float, longitude: float, start_utc: datetime, end_utc: datetime
+    ) -> Any: ...
+
+
+def _usable(pick: ForecastPick | None) -> bool:
+    return pick is not None and pick.temp is not None and pick.wind is not None
+
+
+def fill_missing_forecasts(
+    records: Any,
+    *,
+    data_dir: Path,
+    container: _FillContainer,
+    fetcher: _Fetcher,
+    now_utc: datetime | None = None,
+    max_fetches: int = FILL_MAX_FETCHES,
+) -> dict[str, Any]:
+    """Fetch a forecast for each outdoor game inside ``MAX_LEAD`` that has none.
+
+    Forecasts were only captured inside model-pipeline windows, so a game entering
+    the 7-day window stayed WEATHER_DATA_QUALITY_BLOCK until the next daily or
+    kickoff run (2026-11-16: the Nov 22 slate). Only games with no usable forecast
+    are fetched (never a refresh), so the API cost is about one call per game per
+    week. Results merge into ``FILL_BLOB``, which ``load_snapshot`` reads.
+    """
+    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.domain.models import GameStatus
+    from gbsv_nfl.providers.virtual_crossing import normalize_weather_response
+
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    existing = load_snapshot(data_dir, now, container)
+    summary: dict[str, Any] = {"candidates": 0, "covered": 0, "fetched": 0, "skipped": []}
+    new_rows: list[_Obs] = []
+    for record in sorted(
+        (
+            r
+            for r in records
+            if r.game.status == GameStatus.SCHEDULED
+            and now < r.game.scheduled_start_utc <= now + MAX_LEAD
+        ),
+        key=lambda r: r.game.scheduled_start_utc,
+    ):
+        roof = getattr(record.venue_observation.roof, "value", record.venue_observation.roof)
+        if str(roof or "").strip().lower() in {"dome", "closed"}:
+            continue
+        summary["candidates"] += 1
+        game = record.game
+        venue = resolve_venue(record.venue_observation.source_venue_id)
+        if venue.is_unresolved or venue.latitude is None or venue.longitude is None:
+            summary["skipped"].append({"game_id": game.game_id, "reason": "no coordinates"})
+            continue
+        kickoff = game.scheduled_start_utc
+        if _usable(pick_forecast(existing + new_rows, venue.venue_id, kickoff, now)):
+            summary["covered"] += 1
+            continue
+        if summary["fetched"] >= max_fetches:
+            summary["skipped"].append({"game_id": game.game_id, "reason": "fetch cap"})
+            continue
+        try:
+            response = fetcher.fetch_hourly(
+                venue.latitude, venue.longitude,
+                kickoff - timedelta(hours=1), kickoff + timedelta(hours=4),
+            )
+        except Exception as error:
+            summary["skipped"].append({"game_id": game.game_id, "reason": "fetch failed"})
+            logger.warning("Weather fill fetch failed for %s: %s", game.game_id, error)
+            if "429" in str(error):
+                break
+            continue
+        summary["fetched"] += 1
+        ingested = datetime.now(UTC) if now_utc is None else now
+        for hour in normalize_weather_response(
+            venue.venue_id,
+            getattr(response, "data", response),
+            getattr(response, "raw_payload_ref", None) or "",
+            ingested_at_utc=ingested,
+        ):
+            new_rows.append(
+                _Obs(venue.venue_id, hour.observed_at_utc.astimezone(UTC), ingested,
+                     hour.temp, hour.wind)
+            )
+    if new_rows:
+        prior: list[_Obs] = []
+        try:
+            payload = container.download_blob(FILL_BLOB)
+            if payload:
+                prior = _parse(payload)[1]
+        except Exception as error:
+            logger.warning("weather fill blob unreadable; rewriting: %s", error)
+        stamp = datetime.now(UTC) if now_utc is None else now
+        latest: dict[tuple[str, datetime], _Obs] = {}
+        for row in [*prior, *new_rows]:
+            if row.observed_at_utc < now - KEEP_PAST or row.ingested_at_utc > stamp:
+                continue
+            key = (row.venue_id, row.observed_at_utc)
+            if key not in latest or row.ingested_at_utc > latest[key].ingested_at_utc:
+                latest[key] = row
+        rows = [
+            {
+                "venue_id": o.venue_id,
+                "observed_at_utc": o.observed_at_utc.isoformat(),
+                "ingested_at_utc": o.ingested_at_utc.isoformat(),
+                "temp": o.temp,
+                "wind": o.wind,
+            }
+            for _, o in sorted(latest.items())
+        ]
+        container.upload_blob(
+            FILL_BLOB,
+            json.dumps(
+                {"generated_at_utc": stamp.isoformat(), "source": SOURCE, "observations": rows}
+            ).encode(),
+        )
+        summary["rows_written"] = len(rows)
+    return summary
