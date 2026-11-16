@@ -398,3 +398,21 @@ def test_fill_stops_on_rate_limit_and_writes_nothing(tmp_path: Path) -> None:
     )
     assert len(fetch.calls) == 1 and summary["fetched"] == 0
     assert blobs.store == {}
+
+
+def test_readiness_index_slice_tolerates_server_terminated_connection() -> None:
+    store = SqlObservationStore(server="s", database="d")
+    conn = _Conn(["paused", "paused"])
+    conn.resume_error = (
+        "('HY000', '[HY000] Unspecified error occurred on SQL Server. "
+        "Connection may have been terminated by the server. (0) (SQLExecDirectW)')"
+    )
+    store._connection = conn
+
+    def reconnect() -> _Conn:
+        store._connection = conn
+        return conn
+
+    store._get_connection = reconnect  # type: ignore[method-assign]
+    result = store.readiness_index_step(max_minutes=3)
+    assert conn.closed and result["state"] == "paused" and result["index_ready"] is False

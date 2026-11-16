@@ -54,7 +54,13 @@ TRANSIENT_SQL_MARKERS = (
 )
 PERMANENT_SQL_MARKERS = ("free amount allowance", "18456")
 # A resumable index slice ending at MAX_DURATION can drop the session.
-_DISCONNECT_MARKERS = ("08S01", "TCP Provider", "Communication link failure")
+_DISCONNECT_MARKERS = (
+    "08S01",
+    "TCP Provider",
+    "Communication link failure",
+    # Live 2026-11-16 04:19Z: the slice end surfaces first as HY000 on the DDL.
+    "Connection may have been terminated by the server",
+)
 
 
 def is_transient_resume_error(error: BaseException) -> bool:
