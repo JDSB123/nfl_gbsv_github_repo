@@ -226,6 +226,11 @@ class _Conn:
         self.autocommit = False
         self.states = states
         self.ddl: list[tuple[str, bool]] = []
+        self.resume_error = "The operation has been paused by MAX_DURATION"
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
     def cursor(self) -> _Conn:
         return self
@@ -236,7 +241,7 @@ class _Conn:
             self.ddl.append((sql, self.autocommit))
             self.states.pop(0)
             if "RESUME" in sql:
-                raise RuntimeError("The operation has been paused by MAX_DURATION")
+                raise RuntimeError(self.resume_error)
         return self
 
     def fetchone(self) -> Any:
@@ -276,3 +281,33 @@ def test_readiness_index_step_is_idempotent_when_ready() -> None:
     store._connection = conn
     assert store.readiness_index_step()["index_ready"] is True
     assert conn.ddl == []
+
+
+def test_readiness_index_slice_tolerates_session_drop_at_max_duration() -> None:
+    # Live 2026-11-16: each 3-min slice ended with 08S01 TCP 104 on the session.
+    store = SqlObservationStore(server="s", database="d")
+    conn = _Conn(["paused", "paused"])
+    conn.resume_error = "('08S01', '[08S01] TCP Provider: Error code 0x68 (104)')"
+    store._connection = conn
+    reconnects: list[int] = []
+
+    def reconnect() -> _Conn:
+        reconnects.append(1)
+        store._connection = conn
+        return conn
+
+    store._get_connection = reconnect  # type: ignore[method-assign]
+    result = store.readiness_index_step(max_minutes=3)
+    assert conn.closed and result["paused_by_max_duration"] is True
+    assert result["state"] == "paused" and result["index_ready"] is False
+    assert reconnects  # reconnected after the dropped session
+
+
+def test_readiness_index_slice_reraises_real_errors() -> None:
+    store = SqlObservationStore(server="s", database="d")
+    conn = _Conn(["paused", "paused"])
+    conn.resume_error = "Msg 1105 could not allocate space"
+    store._connection = conn
+    with pytest.raises(RuntimeError, match="allocate"):
+        store.readiness_index_step(max_minutes=3)
+    assert conn.autocommit is False

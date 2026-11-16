@@ -53,6 +53,8 @@ TRANSIENT_SQL_MARKERS = (
     "Login timeout expired",
 )
 PERMANENT_SQL_MARKERS = ("free amount allowance", "18456")
+# A resumable index slice ending at MAX_DURATION can drop the session.
+_DISCONNECT_MARKERS = ("08S01", "TCP Provider", "Communication link failure")
 
 
 def is_transient_resume_error(error: BaseException) -> bool:
@@ -291,6 +293,7 @@ class SqlObservationStore:
         # Resumable DDL cannot run inside a transaction (pyodbc's default).
         previous = conn.autocommit
         conn.autocommit = True
+        disconnected = False
         try:
             cursor = conn.cursor()
             if before == "paused":
@@ -307,12 +310,22 @@ class SqlObservationStore:
             try:
                 cursor.execute(statement)
             except Exception as error:
-                # MAX_DURATION elapsed: the build pauses (resumable) and raises.
-                if "pause" not in str(error).lower():
+                # MAX_DURATION elapsed: the build pauses (progress kept) and the server
+                # ends the statement, observed as a pause error or a dropped session
+                # (08S01 / TCP 104). Anything else is a real failure.
+                text = str(error)
+                disconnected = any(m in text for m in _DISCONNECT_MARKERS)
+                if "pause" not in text.lower() and not disconnected:
                     raise
                 result["paused_by_max_duration"] = True
         finally:
-            conn.autocommit = previous
+            if disconnected:
+                with contextlib.suppress(Exception):
+                    conn.close()
+                self._connection = None
+            else:
+                conn.autocommit = previous
+        conn = self._get_connection()
         state = self.readiness_index_state()
         result["state"] = state
         result["index_ready"] = state == "ready"
