@@ -255,6 +255,9 @@ def run_model_pipeline(
     ingestion_errors: list[dict[str, str]] = []
     ingestion_skips: list[dict[str, str]] = []
     weather_rows_persisted = 0
+    # Coverage loaded for freshness; carried into this run's snapshot so a
+    # partial worker store cannot erase other workers' forecasts.
+    existing_forecasts: list[Any] = []
 
     # 0) Hydrate live odds store from blob (ephemeral /tmp on Flex Consumption)
     from gbsv_nfl.storage.blob_sync import hydrate_live_observation_store
@@ -685,7 +688,7 @@ def run_model_pipeline(
     # The hosted wrapper uploads this snapshot only after computation completes.
     try:
         snapshot_path = write_snapshot(
-            settings.gbsv_nfl_data_dir, out_dir, board_as_of_utc
+            settings.gbsv_nfl_data_dir, out_dir, board_as_of_utc, existing_forecasts
         )
         if snapshot_path is None:
             logger.warning("WEATHER_SNAPSHOT_MISSING: no local forecast observations")

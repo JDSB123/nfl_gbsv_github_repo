@@ -1286,8 +1286,10 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
     """Function-key-protected, memory-bounded SQLite -> Azure SQL migration/parity.
 
     Query parameters:
-        action: 'migrate' (default), 'parity', or 'typed_backfill'
-            (time-bounded keyset UPDATE batches; resume with next_after)
+        action: 'migrate' (default), 'parity', 'typed_backfill'
+            (time-bounded keyset UPDATE batches; resume with next_after), or
+            'readiness_index' (resumable quote_ts index build in <=3-min slices;
+            repeat until index_ready; run by the release pipeline)
         dry_run: 'true' to only report counts (migrate)
         after/limit: keyset chunk by observation_id (resume with next_after)
         include_dropped: 'true' to also migrate dropped quotes (migrate)
@@ -1324,6 +1326,9 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
         if action == "parity":
             parity = check_parity_streaming(sql_store, sample_size=sample_size)
             return _json_response(parity)
+        if action == "readiness_index":
+            minutes = max(1, min(3, int(req.params.get("max_minutes", "3"))))
+            return _json_response(sql_store.readiness_index_step(max_minutes=minutes))
         if action == "typed_backfill":
             budget = max(10.0, min(180.0, float(req.params.get("max_seconds", "150"))))
             return _json_response(
@@ -1584,7 +1589,97 @@ def _build_picks_snapshot_with_ledger_records(
         return None
 
 
-def _rebuild_picks_snapshots(settings: Settings) -> dict[str, Any]:
+PICKS_SNAPSHOT_LOCK_SCOPE = "picks-snapshot-rebuild"
+def _iso_utc(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+
+
+def _blob_generated_at(container: Any, name: str) -> datetime | None:
+    try:
+        raw = container.download_blob(name)
+        return _iso_utc(json.loads(raw).get("generated_at_utc")) if raw else None
+    except Exception:
+        logger.warning("Snapshot freshness read failed for %s", name, exc_info=True)
+        return None
+
+
+def _acquire_picks_snapshot_lease(container: Any) -> tuple[str, Any]:
+    """("acquired", lock) | ("held", None) | ("unavailable", None). Never breaks a lease."""
+    from gbsv_nfl.concurrency.locks import DistributedLock, LockAcquisitionError, lock_blob_name
+
+    if container is None:
+        return "unavailable", None
+    try:
+        lock = DistributedLock(
+            cast(Any, container.get_blob_client(lock_blob_name(PICKS_SNAPSHOT_LOCK_SCOPE))),
+            PICKS_SNAPSHOT_LOCK_SCOPE,
+            duration_seconds=60,
+        )
+        lock.acquire(wait=False)
+        return "acquired", lock
+    except LockAcquisitionError:
+        return "held", None
+    except Exception:
+        logger.warning("Picks snapshot lease unavailable", exc_info=True)
+        return "unavailable", None
+
+
+def _rebuild_picks_snapshots(settings: Settings, *, trigger: str = "timer") -> dict[str, Any]:
+    """Single-owner pick-card rebuild shared by the timer and post-refresh paths.
+
+    The post-deploy refresh and the :10/:40 timer used to rebuild concurrently
+    (two IO-bound readiness scans on the serverless store, slowing both). A
+    renewable blob lease now admits one owner at a time; it is never broken. A
+    caller that finds the lease held hands its work to the owner: the owner
+    re-checks the published board when it finishes and rebuilds again from any
+    board published meanwhile, so cards never trail the board until the next
+    timer. Without blob persistence (local/tests) the rebuild runs unleased.
+    """
+    container = open_container()
+    status, lock = _acquire_picks_snapshot_lease(container)
+    if status == "held":
+        logger.info("PICKS_SNAPSHOT_DEFERRED: trigger=%s lease held; owner rebuilds", trigger)
+        return {"deferred_to_lease_owner": True, "trigger": trigger}
+    try:
+        built_from = (
+            _blob_generated_at(container, "predictions/latest.json") if container else None
+        )
+        results = _rebuild_picks_snapshots_locked(settings)
+        results["board_generated_at_utc"] = built_from.isoformat() if built_from else None
+        latest = (
+            _blob_generated_at(container, "predictions/latest.json") if container else None
+        )
+        if built_from is not None and latest is not None and latest > built_from:
+            logger.info(
+                "PICKS_SNAPSHOT_REBUILD_AGAIN: board changed during rebuild "
+                "built_from=%s latest=%s",
+                built_from.isoformat(),
+                latest.isoformat(),
+            )
+            first_elapsed = results.get("elapsed_s")
+            results = _rebuild_picks_snapshots_locked(settings)
+            results["board_generated_at_utc"] = latest.isoformat()
+            results["previous_elapsed_s"] = first_elapsed
+        results["trigger"] = trigger
+        results["lease"] = status
+        logger.info(
+            "PICKS_SNAPSHOT_REBUILD: trigger=%s lease=%s elapsed_s=%s board=%s",
+            trigger,
+            status,
+            results.get("elapsed_s"),
+            results.get("board_generated_at_utc"),
+        )
+        return results
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _rebuild_picks_snapshots_locked(settings: Settings) -> dict[str, Any]:
     """Rebuild every dashboard pick-card snapshot after a board or timer refresh.
 
     Shares one ledger load across horizons. A failed horizon is logged and skipped
@@ -1757,7 +1852,7 @@ def _run_board_only_refresh(
         # Rebuild it from this board so a release refresh does not leave the card stale
         # until the :10/:40 timer. A snapshot failure must not roll back a published board.
         try:
-            snapshots = _rebuild_picks_snapshots(settings)
+            snapshots = _rebuild_picks_snapshots(settings, trigger="board_refresh")
         except Exception as error:
             logger.exception("Pick-card snapshot rebuild after board refresh failed")
             snapshots = {"error": safe_error_text(error, limit=200)}

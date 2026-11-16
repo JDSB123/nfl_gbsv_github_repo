@@ -98,6 +98,9 @@ def test_snapshot_timer_orchestration_one_store_sync_three_cards(mock_ledger_db:
     with patch("function_app.Settings") as mock_settings_class, \
          patch("function_app._hydrate_cloud_data") as mock_hydrate, \
          patch("function_app.open_container") as mock_container, \
+         patch(
+             "function_app._acquire_picks_snapshot_lease", return_value=("unavailable", None)
+         ), \
          patch("gbsv_nfl.tracking.ledger.BetRecordStore") as mock_timer_store_class, \
          patch(
              "gbsv_nfl.pipeline.kickoff_windows.get_current_nfl_season", return_value=TEST_SEASON
@@ -170,6 +173,9 @@ def test_snapshot_timer_failed_store_sync_fallback(tmp_path: Path) -> None:
     with patch("function_app.Settings") as mock_settings_class, \
              patch("function_app._hydrate_cloud_data") as mock_hydrate, \
              patch("function_app.open_container") as mock_container, \
+             patch(
+                 "function_app._acquire_picks_snapshot_lease", return_value=("unavailable", None)
+             ), \
              patch("gbsv_nfl.tracking.ledger.BetRecordStore") as mock_store_class, \
              patch(
              "gbsv_nfl.pipeline.kickoff_windows.get_current_nfl_season", return_value=TEST_SEASON
@@ -327,6 +333,9 @@ def test_snapshot_timer_degraded_readiness_full_contract(mock_ledger_db: Path) -
     with patch("function_app.Settings") as mock_settings_class, \
          patch("function_app._hydrate_cloud_data_cached") as mock_hydrate, \
          patch("function_app.open_container") as mock_container, \
+         patch(
+             "function_app._acquire_picks_snapshot_lease", return_value=("unavailable", None)
+         ), \
          patch("gbsv_nfl.tracking.ledger.BetRecordStore") as mock_store_class, \
          patch(
              "gbsv_nfl.pipeline.kickoff_windows.get_current_nfl_season", return_value=TEST_SEASON

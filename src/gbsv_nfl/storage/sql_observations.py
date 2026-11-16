@@ -85,6 +85,7 @@ class SqlObservationStore:
         self._connection: pyodbc.Connection | None = None
         self._has_game_id_column: bool | None = None
         self._has_typed_columns: bool | None = None
+        self._has_readiness_index: bool | None = None
 
     def _get_connection(self) -> pyodbc.Connection:
         """Get or create authenticated SQL connection using Managed Identity."""
@@ -243,6 +244,92 @@ class SqlObservationStore:
         result["elapsed_s"] = round(time.monotonic() - started, 1)
         self._has_typed_columns = None
         return result
+
+    READINESS_INDEX = "IX_odds_observations_quote_ts"
+
+    def readiness_index_state(self, cursor: Any | None = None) -> str:
+        """``ready``, ``paused``/``running`` (resumable build), or ``missing``."""
+        cursor = cursor or self._get_connection().cursor()
+        row = cursor.execute(
+            "SELECT state_desc, percent_complete FROM sys.index_resumable_operations "
+            "WHERE name = ? AND object_id = OBJECT_ID('odds_observations')",
+            (self.READINESS_INDEX,),
+        ).fetchone()
+        if row is not None:
+            return str(row[0]).lower()
+        row = cursor.execute(
+            "SELECT 1 FROM sys.indexes WHERE name = ? "
+            "AND object_id = OBJECT_ID('odds_observations')",
+            (self.READINESS_INDEX,),
+        ).fetchone()
+        return "ready" if row is not None else "missing"
+
+    def readiness_index_step(self, *, max_minutes: int = 3) -> dict[str, Any]:
+        """Versioned migration 2026-11-16: quote_ts index for the readiness window.
+
+        The readiness count read every row of the window's UTC dates and parsed
+        six JSON_VALUEs per row (~390-410 s per snapshot rebuild on the serverless
+        store). Keying on the typed ``quote_ts`` column lets it seek the window and
+        read only those rows. Built ONLINE and RESUMABLE in ``max_minutes`` slices
+        (an operator/CI step, never a request or timer path); each call starts or
+        resumes the build until ``index_ready``. Idempotent. Plain typed columns
+        only: resumable builds cannot include computed columns.
+        """
+        import time
+
+        started = time.monotonic()
+        minutes = max(1, min(10, int(max_minutes)))
+        conn = self._get_connection()
+        if not self._typed_columns_added(conn.cursor()):
+            return {"action": "readiness_index", "state": "typed_columns_missing"}
+        before = self.readiness_index_state()
+        result: dict[str, Any] = {"action": "readiness_index", "state_before": before}
+        if before in {"ready", "running"}:
+            result["state"] = before
+            result["index_ready"] = before == "ready"
+            return result
+        # Resumable DDL cannot run inside a transaction (pyodbc's default).
+        previous = conn.autocommit
+        conn.autocommit = True
+        try:
+            cursor = conn.cursor()
+            if before == "paused":
+                statement = (
+                    f"ALTER INDEX {self.READINESS_INDEX} ON odds_observations "
+                    f"RESUME WITH (MAX_DURATION = {minutes} MINUTES)"
+                )
+            else:
+                statement = (
+                    f"CREATE INDEX {self.READINESS_INDEX} ON odds_observations(quote_ts) "
+                    "INCLUDE (bookmaker, segment, market) "
+                    f"WITH (ONLINE = ON, RESUMABLE = ON, MAX_DURATION = {minutes} MINUTES)"
+                )
+            try:
+                cursor.execute(statement)
+            except Exception as error:
+                # MAX_DURATION elapsed: the build pauses (resumable) and raises.
+                if "pause" not in str(error).lower():
+                    raise
+                result["paused_by_max_duration"] = True
+        finally:
+            conn.autocommit = previous
+        state = self.readiness_index_state()
+        result["state"] = state
+        result["index_ready"] = state == "ready"
+        if state != "ready":
+            row = conn.cursor().execute(
+                "SELECT percent_complete FROM sys.index_resumable_operations WHERE name = ?",
+                (self.READINESS_INDEX,),
+            ).fetchone()
+            result["percent_complete"] = float(row[0]) if row else None
+        result["elapsed_s"] = round(time.monotonic() - started, 1)
+        self._has_readiness_index = None
+        return result
+
+    def readiness_index_ready(self, cursor: Any) -> bool:
+        if self._has_readiness_index is None:
+            self._has_readiness_index = self.readiness_index_state(cursor) == "ready"
+        return self._has_readiness_index
 
     def _fill_typed_for_dates(self, cursor: Any, dates: Iterable[str]) -> None:
         """Populate typed columns for freshly inserted rows (best-effort)."""

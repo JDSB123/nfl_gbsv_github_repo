@@ -1,0 +1,278 @@
+"""Weather snapshot carry-forward, single-owner snapshot lease, readiness index path."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from gbsv_nfl.domain.models import WeatherObservation
+from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observations
+from gbsv_nfl.pipeline.forecast_weather import SNAPSHOT_NAME, _Obs, load_snapshot, write_snapshot
+from gbsv_nfl.storage.sql_observations import SqlObservationStore
+from gbsv_nfl.storage.weather import WeatherStore
+
+NOW = datetime(2026, 11, 16, 2, 7, tzinfo=UTC)
+NOV22 = datetime(2026, 11, 22, 18, tzinfo=UTC)
+NOV24 = datetime(2026, 11, 24, 1, tzinfo=UTC)
+
+
+def _obs(venue: str, when: datetime, ingested: datetime, temp: float) -> _Obs:
+    return _Obs(venue, when, ingested, temp, 5.0)
+
+
+def _rows(path: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    data = json.loads(path.read_text())
+    return {(r["venue_id"], r["observed_at_utc"]): r for r in data["observations"]}
+
+
+def test_partial_worker_snapshot_keeps_other_workers_forecasts(tmp_path: Path) -> None:
+    # 2026-11-16: the 00:07Z worker captured the Nov 22 venues; the 02:00Z worker
+    # only fetched WAS and its snapshot overwrote the day's blob, erasing them.
+    earlier = [_obs("buf", NOV22, NOW - timedelta(hours=2), 41.0)]
+    WeatherStore(tmp_path).persist(
+        (
+            WeatherObservation(
+                venue_id="was", observed_at_utc=NOV24, ingested_at_utc=NOW, temp=46.0,
+                wind=7.0, precip=None, conditions=None, source_ref="raw/vc",
+            ),
+        ),
+        ingested_at_utc=NOW,
+    )
+    out = tmp_path / "pipeline" / "2026-11-16"
+    path = write_snapshot(tmp_path, out, NOW, earlier)
+    assert path is not None
+    rows = _rows(path)
+    assert set(rows) == {("buf", NOV22.isoformat()), ("was", NOV24.isoformat())}
+    # The hosted wrapper rewrites the same path after the run: nothing is lost.
+    rows_again = _rows(write_snapshot(tmp_path, out, NOW) or path)
+    assert rows_again == rows
+    loaded = load_snapshot(tmp_path, NOW)
+    assert {o.venue_id for o in loaded} == {"buf", "was"}
+
+
+def test_snapshot_merge_keeps_newest_ingestion_and_drops_future_or_past(tmp_path: Path) -> None:
+    out = tmp_path / "pipeline" / "2026-11-16"
+    carry = [
+        _obs("buf", NOV22, NOW - timedelta(hours=3), 40.0),
+        _obs("buf", NOV22, NOW - timedelta(hours=1), 42.0),
+        _obs("chi", NOW - timedelta(hours=12), NOW - timedelta(hours=13), 30.0),  # past
+        _obs("den", NOV22, NOW + timedelta(minutes=5), 50.0),  # not yet available
+    ]
+    path = write_snapshot(tmp_path, out, NOW, carry)
+    assert path is not None
+    rows = _rows(path)
+    assert list(rows) == [("buf", NOV22.isoformat())]
+    assert rows[("buf", NOV22.isoformat())]["temp"] == 42.0
+
+
+def test_no_sources_writes_nothing(tmp_path: Path) -> None:
+    assert write_snapshot(tmp_path, tmp_path / "pipeline" / "d", NOW) is None
+    assert not (tmp_path / "pipeline" / "d" / SNAPSHOT_NAME).exists()
+
+
+# ---------------------------------------------------------------- snapshot lease
+
+
+class _Lock:
+    def __init__(self) -> None:
+        self.released = False
+
+    def release(self) -> None:
+        self.released = True
+
+
+def _boards(*stamps: str) -> MagicMock:
+    container = MagicMock()
+    container.download_blob.side_effect = [
+        json.dumps({"generated_at_utc": stamp}).encode() for stamp in stamps
+    ]
+    return container
+
+
+def test_held_lease_defers_to_owner_without_rebuilding(monkeypatch: Any) -> None:
+    import function_app as fa
+
+    built: list[int] = []
+    monkeypatch.setattr(fa, "open_container", lambda: MagicMock())
+    monkeypatch.setattr(fa, "_acquire_picks_snapshot_lease", lambda c: ("held", None))
+    def build(settings: Any) -> dict[str, Any]:
+        built.append(1)
+        return {}
+
+    monkeypatch.setattr(fa, "_rebuild_picks_snapshots_locked", build)
+    result = fa._rebuild_picks_snapshots(MagicMock(), trigger="board_refresh")
+    assert result == {"deferred_to_lease_owner": True, "trigger": "board_refresh"}
+    assert built == []
+
+
+def test_owner_rebuilds_again_when_board_published_meanwhile(monkeypatch: Any) -> None:
+    import function_app as fa
+
+    lock = _Lock()
+    calls: list[int] = []
+    container = _boards("2026-11-16T02:00:00+00:00", "2026-11-16T03:00:38+00:00")
+    monkeypatch.setattr(fa, "open_container", lambda: container)
+    monkeypatch.setattr(fa, "_acquire_picks_snapshot_lease", lambda c: ("acquired", lock))
+
+    def build(settings: Any) -> dict[str, Any]:
+        calls.append(1)
+        return {"elapsed_s": 10.0 * len(calls)}
+
+    monkeypatch.setattr(fa, "_rebuild_picks_snapshots_locked", build)
+    result = fa._rebuild_picks_snapshots(MagicMock())
+    assert len(calls) == 2
+    assert result["board_generated_at_utc"] == "2026-11-16T03:00:38+00:00"
+    assert result["previous_elapsed_s"] == 10.0
+    assert result["lease"] == "acquired"
+    assert lock.released
+
+
+def test_owner_builds_once_when_board_unchanged_and_releases_on_error(monkeypatch: Any) -> None:
+    import function_app as fa
+
+    lock = _Lock()
+    stamp = "2026-11-16T03:00:38+00:00"
+    monkeypatch.setattr(fa, "open_container", lambda: _boards(stamp, stamp))
+    monkeypatch.setattr(fa, "_acquire_picks_snapshot_lease", lambda c: ("acquired", lock))
+    calls: list[int] = []
+    def build_once(settings: Any) -> dict[str, Any]:
+        calls.append(1)
+        return {"elapsed_s": 1.0}
+
+    monkeypatch.setattr(fa, "_rebuild_picks_snapshots_locked", build_once)
+    assert fa._rebuild_picks_snapshots(MagicMock())["board_generated_at_utc"] == stamp
+    assert calls == [1] and lock.released
+
+    lock2 = _Lock()
+    monkeypatch.setattr(fa, "open_container", lambda: _boards(stamp, stamp))
+    monkeypatch.setattr(fa, "_acquire_picks_snapshot_lease", lambda c: ("acquired", lock2))
+
+    def boom(settings: Any) -> dict[str, Any]:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(fa, "_rebuild_picks_snapshots_locked", boom)
+    with pytest.raises(RuntimeError):
+        fa._rebuild_picks_snapshots(MagicMock())
+    assert lock2.released
+
+
+def test_lease_acquire_classifies_held_and_never_breaks(monkeypatch: Any) -> None:
+    import function_app as fa
+    from gbsv_nfl.concurrency import locks
+
+    class Held:
+        def __init__(self, *a: Any, **k: Any) -> None: ...
+
+        def acquire(self, wait: bool = False) -> bool:
+            raise locks.LockAcquisitionError("held")
+
+    monkeypatch.setattr(locks, "DistributedLock", Held)
+    assert fa._acquire_picks_snapshot_lease(MagicMock()) == ("held", None)
+    assert fa._acquire_picks_snapshot_lease(None) == ("unavailable", None)
+
+
+# ------------------------------------------------------------- readiness index
+
+START = NOW - timedelta(hours=6)
+
+
+def _sql_store(index_ready: bool) -> tuple[MagicMock, MagicMock]:
+    store = MagicMock(spec=SqlObservationStore)
+    store.READINESS_INDEX = SqlObservationStore.READINESS_INDEX
+    store.readiness_index_ready.return_value = index_ready
+    cursor = store._get_connection.return_value.cursor.return_value
+    cursor.__iter__.return_value = iter([])
+    return store, cursor
+
+
+def test_readiness_uses_typed_index_seek_with_untyped_json_rows() -> None:
+    store, cursor = _sql_store(True)
+    collect_readiness_observations(store, START, NOW, provider="the_odds_api", date_str="d")
+    query, params = cursor.execute.call_args.args
+    assert "WITH (INDEX(IX_odds_observations_quote_ts))" in query
+    assert "quote_ts IS NULL" in query  # rows not yet typed still read from JSON
+    assert "UNION ALL" in query and "COUNT_BIG(*)" in query
+    assert all(t not in query.upper() for t in ("TOP ", "DENSE_RANK", "UPDATE ", "DELETE "))
+    assert tuple(params) == (
+        START.isoformat(), NOW.isoformat(),
+        START.date().isoformat(), NOW.date().isoformat(),
+        START.isoformat(), NOW.isoformat(),
+    )
+
+
+def test_typed_readiness_failure_falls_back_to_canonical_json() -> None:
+    store, cursor = _sql_store(True)
+    calls: list[str] = []
+
+    def execute(sql: str, *params: Any) -> None:
+        calls.append(sql)
+        if len(calls) == 1:
+            raise RuntimeError("plan failure")
+
+    cursor.execute.side_effect = execute
+    collect_readiness_observations(store, START, NOW, provider="the_odds_api", date_str="d")
+    assert "IX_odds_observations_quote_ts" in calls[0]
+    assert "IX_odds_observations_quote_ts" not in calls[1]
+    assert "provider_timestamp_date >= ?" in calls[1]
+
+
+class _Conn:
+    def __init__(self, states: list[str]) -> None:
+        self.autocommit = False
+        self.states = states
+        self.ddl: list[tuple[str, bool]] = []
+
+    def cursor(self) -> _Conn:
+        return self
+
+    def execute(self, sql: str, params: Any = ()) -> _Conn:
+        self._sql = sql
+        if sql.startswith(("CREATE INDEX", "ALTER INDEX")):
+            self.ddl.append((sql, self.autocommit))
+            self.states.pop(0)
+            if "RESUME" in sql:
+                raise RuntimeError("The operation has been paused by MAX_DURATION")
+        return self
+
+    def fetchone(self) -> Any:
+        if "COL_LENGTH" in self._sql:
+            return (16,)
+        state = self.states[0]
+        if "index_resumable_operations" in self._sql:
+            if "percent_complete FROM" in self._sql and "state_desc" not in self._sql:
+                return (42.0,) if state in {"paused", "running"} else None
+            return (state.upper(), 42.0) if state in {"paused", "running"} else None
+        return (1,) if state == "ready" else None
+
+
+@pytest.mark.parametrize(
+    ("states", "verb", "ready"),
+    [(["missing", "ready"], "CREATE INDEX", True), (["paused", "paused"], "ALTER INDEX", False)],
+)
+def test_readiness_index_step_is_resumable_outside_transactions(
+    states: list[str], verb: str, ready: bool
+) -> None:
+    store = SqlObservationStore(server="s", database="d")
+    conn = _Conn(states)
+    store._connection = conn
+    result = store.readiness_index_step(max_minutes=3)
+    (sql, autocommit), = conn.ddl
+    assert sql.startswith(verb) and "MAX_DURATION = 3 MINUTES" in sql
+    if verb == "CREATE INDEX":
+        assert "RESUMABLE = ON" in sql and "ONLINE = ON" in sql
+        assert "INCLUDE (bookmaker, segment, market)" in sql
+    assert autocommit is True and conn.autocommit is False
+    assert result["index_ready"] is ready
+
+
+def test_readiness_index_step_is_idempotent_when_ready() -> None:
+    store = SqlObservationStore(server="s", database="d")
+    conn = _Conn(["ready"])
+    store._connection = conn
+    assert store.readiness_index_step()["index_ready"] is True
+    assert conn.ddl == []

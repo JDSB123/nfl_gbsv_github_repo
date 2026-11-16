@@ -105,8 +105,9 @@ stages:
       # must not contend for the same model writer lease.
       - deployment: verify_production
         displayName: Verify release identity, scope, predictions, and quote freshness
-        # Allow the bounded 90-minute writer wait plus setup and endpoint verification.
-        timeoutInMinutes: 120
+        # Allow the bounded 30-minute migration step, the 90-minute writer wait,
+        # plus setup and endpoint verification.
+        timeoutInMinutes: 150
         pool:
           vmImage: ubuntu-latest
         environment: nfl-gbsv-dev
@@ -130,6 +131,19 @@ stages:
                   inputs:
                     artifact: validation
                     path: $(Pipeline.Workspace)/validation
+
+                - task: AzureCLI@2
+                  displayName: Apply versioned SQL observation-store migrations
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      bash scripts/ado/apply_sql_migrations.sh
 
                 - task: AzureCLI@2
                   displayName: Rebuild the release board from stored odds without capture

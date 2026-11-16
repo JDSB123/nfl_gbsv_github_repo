@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -63,14 +64,39 @@ def _utc(text: str) -> datetime:
     return value.astimezone(UTC)
 
 
-def write_snapshot(data_dir: Path, pipeline_dir: Path, now: datetime) -> Path | None:
-    """Write upcoming venue/hour forecasts ingested at or before ``now``."""
+def write_snapshot(
+    data_dir: Path,
+    pipeline_dir: Path,
+    now: datetime,
+    carry: Iterable[_Obs] = (),
+) -> Path | None:
+    """Write upcoming venue/hour forecasts ingested at or before ``now``.
+
+    The output is a per-day blob shared by every worker. A worker's local store
+    only holds the venues it fetched itself, so writing it alone erased forecasts
+    a different worker captured earlier the same day (2026-11-16: the 02:00Z run
+    kept 1 venue and dropped the ten Nov 22 venues fetched at 00:07Z, leaving
+    those games WEATHER_DATA_QUALITY_BLOCK). Merge ``carry`` (the coverage that
+    run loaded) and any snapshot already at the target path, keeping the newest
+    ingestion per venue/hour.
+    """
     store = WeatherStore(data_dir)
-    if not store.path.exists():
-        return None
     now = now.astimezone(UTC)
+    sources: list[Any] = list(carry)
+    target = pipeline_dir / SNAPSHOT_NAME
+    if target.exists():
+        try:
+            generated, prior = _parse(target.read_bytes())
+            if generated <= now:
+                sources.extend(prior)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            logger.warning("unreadable weather snapshot %s: %s", target, error)
+    if store.path.exists():
+        sources.extend(store.all())
+    if not sources:
+        return None
     latest: dict[tuple[str, datetime], Any] = {}
-    for obs in store.all():
+    for obs in sources:
         observed = obs.observed_at_utc.astimezone(UTC)
         if obs.ingested_at_utc > now or observed < now - KEEP_PAST:
             continue
@@ -89,7 +115,7 @@ def write_snapshot(data_dir: Path, pipeline_dir: Path, now: datetime) -> Path | 
         for _, o in sorted(latest.items(), key=lambda kv: (kv[0][0], kv[0][1]))
     ]
     pipeline_dir.mkdir(parents=True, exist_ok=True)
-    path = pipeline_dir / SNAPSHOT_NAME
+    path = target
     path.write_text(
         json.dumps({"generated_at_utc": now.isoformat(), "source": SOURCE, "observations": rows})
     )

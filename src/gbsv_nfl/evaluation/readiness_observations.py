@@ -76,6 +76,81 @@ def _summary(
     )
 
 
+_GROUP_SELECT = (
+    "SELECT game_id, provider, bookmaker, "
+    "CONVERT(char(10), provider_time, 23), segment, market, COUNT_BIG(*), "
+    "CONVERT(varchar(40), MAX(provider_time), 127) "
+    "FROM selected GROUP BY game_id, provider, bookmaker, "
+    "CONVERT(char(10), provider_time, 23), segment, market"
+)
+
+
+def _json_normalized(where: str) -> str:
+    timestamp = "TRY_CONVERT(datetimeoffset(7), JSON_VALUE(observation_json, "
+    timestamp += "'$.provider_timestamp_utc'), 127)"
+    expressions = [
+        f"JSON_VALUE(observation_json, '$.{field}') AS {field}"
+        for field in ("game_id", "provider", "bookmaker", "segment", "market")
+    ]
+    return (
+        "SELECT "
+        + ", ".join(expressions)
+        + f", SWITCHOFFSET({timestamp}, '+00:00') AS provider_time "
+        f"FROM odds_observations WHERE {where}"
+    )
+
+
+_IN_WINDOW = (
+    "(provider_time >= CONVERT(datetimeoffset(7), ?, 127) "
+    "AND provider_time <= CONVERT(datetimeoffset(7), ?, 127)) OR provider_time IS NULL"
+)
+
+
+def _json_readiness_sql(start: datetime, end: datetime) -> tuple[str, tuple[str, ...]]:
+    """Canonical JSON read of every row on the window's UTC dates (pre-migration)."""
+    sql = (
+        "WITH normalized AS ("
+        + _json_normalized("provider_timestamp_date >= ? AND provider_timestamp_date <= ?")
+        + f"), selected AS (SELECT * FROM normalized WHERE {_IN_WINDOW}) "
+        + _GROUP_SELECT
+    )
+    days = (start.date().isoformat(), end.date().isoformat())
+    return sql, (*days, start.isoformat(), end.isoformat())
+
+
+def _typed_readiness_sql(
+    store: SqlObservationStore, start: datetime, end: datetime
+) -> tuple[str, tuple[str, ...]]:
+    """One set-based read of the window: typed-index seek when migrated, else JSON scan.
+
+    Typed columns are written by the same MERGE as the JSON (``typed_values``), so
+    the seek reads identical values. Rows whose typed columns are still NULL are
+    read from canonical JSON (seek on ``quote_ts IS NULL``) so none is dropped and
+    an invalid timestamp still fails explicitly.
+    """
+    days = (start.date().isoformat(), end.date().isoformat())
+    bounds = (start.isoformat(), end.isoformat())
+    index = store.READINESS_INDEX
+    sql = (
+        "WITH typed AS (SELECT w.observation_id, w.bookmaker, w.segment, w.market, "
+        "SWITCHOFFSET(w.quote_ts, '+00:00') AS provider_time "
+        f"FROM odds_observations w WITH (INDEX({index})) "
+        "WHERE w.quote_ts >= CONVERT(datetimeoffset(7), ?, 127) "
+        "AND w.quote_ts <= CONVERT(datetimeoffset(7), ?, 127)), "
+        "untyped AS ("
+        + _json_normalized(
+            "quote_ts IS NULL AND provider_timestamp_date >= ? AND provider_timestamp_date <= ?"
+        )
+        + "), selected AS ("
+        "SELECT o.game_id, JSON_VALUE(o.observation_json, '$.provider') AS provider, "
+        "t.bookmaker, t.segment, t.market, t.provider_time FROM typed t "
+        "JOIN odds_observations o ON o.observation_id = t.observation_id "
+        f"UNION ALL SELECT * FROM untyped WHERE {_IN_WINDOW}) "
+        + _GROUP_SELECT
+    )
+    return sql, (*bounds, *days, *bounds)
+
+
 def _sql_groups(
     store: SqlObservationStore, start: datetime, end: datetime
 ) -> Generator[_Group, None, None]:
@@ -83,37 +158,27 @@ def _sql_groups(
 
     A date-index predicate bounds the source scan. The inclusive provider timestamp
     predicate is applied before grouping, with offset conversion before UTC dates.
-    Canonical JSON fields are used even if typed columns are missing or incorrect.
+    Once the versioned quote_ts index exists the window is a typed-index seek
+    (rows with NULL typed columns still come from canonical JSON).
     No UPDATE, migration, rank reduction, TOP, or representative-quote shortcut is used.
     """
     cursor: Any = store._get_connection().cursor()
     try:
-        timestamp = "TRY_CONVERT(datetimeoffset(7), JSON_VALUE(observation_json, "
-        timestamp += "'$.provider_timestamp_utc'), 127)"
-        expressions = []
-        for field in ("game_id", "provider", "bookmaker", "segment", "market"):
-            expression = f"JSON_VALUE(observation_json, '$.{field}')"
-            expressions.append(f"{expression} AS {field}")
-        sql = (
-            "WITH normalized AS (SELECT "
-            + ", ".join(expressions)
-            + f", SWITCHOFFSET({timestamp}, '+00:00') AS provider_time "
-            "FROM odds_observations WHERE provider_timestamp_date >= ? "
-            "AND provider_timestamp_date <= ?), "
-            "selected AS (SELECT * FROM normalized WHERE "
-            "(provider_time >= CONVERT(datetimeoffset(7), ?, 127) "
-            "AND provider_time <= CONVERT(datetimeoffset(7), ?, 127)) "
-            "OR provider_time IS NULL) "
-            "SELECT game_id, provider, bookmaker, "
-            "CONVERT(char(10), provider_time, 23), segment, market, COUNT_BIG(*), "
-            "CONVERT(varchar(40), MAX(provider_time), 127) "
-            "FROM selected GROUP BY game_id, provider, bookmaker, "
-            "CONVERT(char(10), provider_time, 23), segment, market"
-        )
-        cursor.execute(
-            sql,
-            (start.date().isoformat(), end.date().isoformat(), start.isoformat(), end.isoformat()),
-        )
+        typed = False
+        try:
+            typed = bool(store.readiness_index_ready(cursor))
+        except Exception:
+            logger.warning("readiness index state unavailable; using JSON read", exc_info=True)
+        if typed:
+            try:
+                cursor.execute(*_typed_readiness_sql(store, start, end))
+            except Exception:
+                # Never fail readiness on the indexed path; the JSON read is canonical.
+                logger.exception("Typed readiness query failed; using JSON read")
+                typed = False
+        if not typed:
+            cursor.execute(*_json_readiness_sql(start, end))
+        logger.info("READINESS_QUERY: path=%s", "typed_index" if typed else "json_scan")
         for row in cursor:
             if any(row[i] is None for i in range(8)):
                 raise ValueError("SQL observation summary contains missing required fields")

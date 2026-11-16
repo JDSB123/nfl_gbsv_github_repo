@@ -57,6 +57,7 @@ def test_sql_summary_matches_reference_and_uses_no_rank_reduction() -> None:
         for i, cell in enumerate(EXPECTED_CELLS)
     )
     store = MagicMock(spec=SqlObservationStore)
+    store.readiness_index_ready.return_value = False  # pre-migration JSON read
     cursor = store._get_connection.return_value.cursor.return_value
     cursor.__iter__.return_value = iter([
         ("g1", "the_odds_api", "book", NOW.date().isoformat(), str(cell.segment),
