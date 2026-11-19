@@ -854,7 +854,14 @@ def _apply_qb_injury_residual(
             stats_residual.COEFS["fill"],
         )
         adj = stats_residual.margin_adjustment(feats)
-        stats_residual.apply_to_prediction(pred, adj, feats, calibrated_home_win_prob)
+        # Net absence effect: the residual's groups correct the base inj_d penalty, so the
+        # residual piece alone is not the effect of a team's missing players.
+        extra = {
+            "absence_terms": stats_residual.absence_terms(
+                feats, (joint.get("features") or {}).get("inj_d")
+            )
+        }
+        stats_residual.apply_to_prediction(pred, adj, feats, calibrated_home_win_prob, extra)
     except Exception as error:  # residual is optional; the frozen joint margin stands
         logging.getLogger(__name__).warning("qb/injury residual skipped: %s", error)
 
