@@ -2583,3 +2583,64 @@ def pregame_weather_timer(timer: func.TimerRequest) -> None:
         logger.info("WEATHER_FILL: %s", fill)
     except Exception as error:
         logger.warning("WEATHER_FILL failed: %s", safe_error_text(error))
+
+
+# ============================================================================
+# TIMER: dated, immutable all-team roster snapshots (daily + pre-kickoff)
+# ============================================================================
+
+
+@app.timer_trigger(
+    schedule="0 35 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def roster_snapshot_timer(timer: func.TimerRequest) -> None:
+    """Hourly check; writes rosters/snapshots/YYYY-MM-DD/HHMMSSZ.json when one is due.
+
+    Due once per UTC day, plus the run 30-90 min before any kickoff. Data capture only:
+    no model reads these snapshots yet (see docs/data_contracts/MODEL_OUTPUTS.md).
+    """
+    del timer
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.providers.nflverse import NflverseSchedules
+    from gbsv_nfl.storage.raw import RawObjectStore
+    from gbsv_nfl.storage.roster_snapshots import run_scheduled_capture
+    from gbsv_nfl.telemetry import create_resilient_instrumented_client
+
+    container = open_container()
+    if container is None:
+        logger.warning("ROSTER_SNAPSHOT skipped: blob persistence not configured")
+        return
+    try:
+        settings = Settings()
+        season = get_current_nfl_season()
+        try:
+            records = NflverseSchedules(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(
+                season
+            ).records
+            kickoffs = [r.game.scheduled_start_utc for r in records]
+        except Exception as error:  # schedule outage: daily capture still runs
+            logger.warning("ROSTER_SNAPSHOT schedule unavailable: %s", safe_error_text(error))
+            kickoffs = []
+        client = create_resilient_instrumented_client(
+            timeout=60.0,
+            max_retries=3,
+            follow_redirects=True,
+            headers={"User-Agent": "gbsv-nfl-roster-snapshots/0.1"},
+        )
+
+        def get(url: str) -> bytes:
+            response = client.get(url)
+            response.raise_for_status()
+            return response.content
+
+        blob_client: Any = container.container_client
+        result = run_scheduled_capture(
+            container,
+            get,
+            lambda prefix: list(blob_client.list_blob_names(name_starts_with=prefix)),
+            season=season,
+            kickoffs_utc=kickoffs,
+        )
+        logger.info("ROSTER_SNAPSHOT: %s", result)
+    except Exception as error:
+        logger.warning("ROSTER_SNAPSHOT failed: %s", safe_error_text(error))

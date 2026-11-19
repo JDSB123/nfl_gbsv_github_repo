@@ -264,3 +264,37 @@ improvement.
 - `ready=true` requires clean/fresh artifacts and all configured target families promoted.
 - Dashboard routes may return `DEGRADED_RESEARCH_ONLY` with `ready=false`, blockers, and the full
 15-cell research card. Strict routes remain fail-closed.
+
+## Roster snapshots (point-in-time input capture; not a model input yet)
+
+nflverse `roster_weekly` rows for completed weeks are revised through game day (game-day
+`INA`, late reserve-list moves), so features built from them see later information than a
+live prediction. Research on 2026-11-19 found that the roster-strength signal disappears
+when only prior-week rosters are used, so `roster_snapshot_timer` now captures what the free
+sources say at a known time. Training and serving can then use identical as-of data.
+
+- **Blob:** `gbsv-nfl-data/rosters/snapshots/YYYY-MM-DD/HHMMSSZ.json`. The path is the UTC
+  capture time and matches `captured_at_utc` inside the file.
+- **Immutable:** each snapshot is written with a create-only upload (`overwrite=False`). An
+  existing snapshot is never overwritten or modified.
+- **Contents (`schema: roster_snapshot_v1`):**
+  - `nflverse_weekly_rosters`: each team's latest-week rows from `roster_weekly_{season}.csv`.
+    Bye teams keep their previous week, and `sources.nflverse_weekly_rosters.team_weeks`
+    records the week used for each team.
+  - `espn_team_rosters`: all 32 clubs, with athlete status and injury designations.
+  - `espn_injuries`: the full ESPN league report, IR included.
+  - `team_count`: always 32.
+- **All-or-nothing:** if any source errors, returns no data, or is missing a team, the
+  capture is skipped. The skip is logged as `ROSTER_SNAPSHOT skipped (no data written)` and
+  no blob is written.
+- **Schedule:** the hourly timer at `:35` (UTC) writes a snapshot when either:
+  - none exists yet for the current UTC date (daily), or
+  - a game kicks off 30–90 minutes later (pre-kickoff). Each kickoff falls in exactly one
+    run's window.
+- **Loader:** `gbsv_nfl.storage.roster_snapshots.load_snapshot_as_of(download, list_names,
+  as_of_utc)` returns the newest snapshot captured at or before `as_of_utc`.
+  - It looks back at most 14 days and returns `None` if nothing is found.
+  - It raises an error if a file's `captured_at_utc` is later than the time in its name.
+- **Not used for predictions.** No model reads these snapshots, and the model code
+  fingerprint is unchanged. Roster strength will be retested on snapshot data before any
+  wiring.
