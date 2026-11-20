@@ -1380,8 +1380,9 @@ def test_card_projects_from_board_stats_score_not_market_family(
     total = _cell(result.payload, "1H", "total")
     assert total["model_mu"] == pytest.approx(23.0)
     assert total["side"] == "under"
-    # Existing promotion gate still applies.
-    assert spread["decision"] == "DATA_QUALITY_BLOCK"
+    # 1H spread passed the 2026-11-19 revalidation: a research row, never a lean or stake.
+    assert spread["decision"] == "PASS"
+    assert result.payload["official_bet_count"] == 0
     assert result.payload["model_version"] == "stats_ensemble_v5_joint"
 
 

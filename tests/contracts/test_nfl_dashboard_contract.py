@@ -58,6 +58,10 @@ DERIVED_CELLS = {
     ("1H", "home_team_total"),
     ("1H", "away_team_total"),
     ("1Q", "home_team_total"),
+    # 2026-11-19 revalidation artifact (2026 holdout weeks 1-10)
+    ("FG", "home_team_total"),
+    ("1H", "spread"),
+    ("1Q", "spread"),
 }
 STATS_FAMILY = "stats_ensemble_v5_joint"
 REVALIDATION_REASON = (

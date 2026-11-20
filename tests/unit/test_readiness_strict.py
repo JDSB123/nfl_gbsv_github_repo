@@ -114,11 +114,11 @@ def test_strict_readiness_blocks_missing_or_stub_team_total(tmp_path: Path) -> N
     assert missing.ready is False
     assert any("required target row counts" in item for item in missing.blockers)
 
-    # home_team_total (FG) failed the 2026-10-23 revalidation, so a stub label blocks.
-    _write_bundle(tmp_path, now, stub_target="home_team_total")
+    # over_1q still fails the revalidation (2026-11-19), so a stub label blocks.
+    _write_bundle(tmp_path, now, stub_target="over_1q")
     stub = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
     assert stub.ready is False
-    assert any("home_team_total" in item and "stub" in item for item in stub.blockers)
+    assert any("over_1q" in item and "stub" in item for item in stub.blockers)
 
 
 def test_strict_readiness_blocks_stale_manifest_and_source_gaps(tmp_path: Path) -> None:

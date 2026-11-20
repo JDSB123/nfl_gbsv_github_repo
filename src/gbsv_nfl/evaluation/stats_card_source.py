@@ -16,7 +16,9 @@ gets no projection rather than falling back to the market family.
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.pipeline.board_preview_segments import _sigmas
@@ -62,9 +64,35 @@ STATS_REVALIDATED_20261023 = frozenset(
         "home_team_total_1q",
     }
 )
+REVALIDATION_ARTIFACT = Path(__file__).with_name("stats_revalidation.json")
+
+
+def revalidated_targets(path: Path = REVALIDATION_ARTIFACT) -> frozenset[str]:
+    """Targets the latest revalidation artifact passed (same protocol and gate as
+    2026-10-23, rerun with the grown 2026 holdout). Fails closed: a missing or malformed
+    artifact, or a target without a passing gate entry, validates nothing."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        gate = doc["gate"]
+        return frozenset(
+            t
+            for t in doc["passed"]
+            if isinstance(t, str)
+            and isinstance(gate.get(t), dict)
+            and gate[t].get("passed") is True
+        )
+    except Exception:
+        return frozenset()
+
+
+# 2026-11-19 revalidation (scripts/research/stats_reval_20261119; docs/audits/
+# STATS_REVALIDATION_2026-11-19.md): 2026 holdout weeks 1-10 (150 games). Adds
+# home_team_total, home_cover_1h, home_cover_1q; over_1q still fails.
+STATS_REVALIDATED_ARTIFACT = revalidated_targets()
 STATS_DERIVED_TARGETS = (
     frozenset({"home_win", "fg_home_win", "home_win_1h", "home_win_1q", "away_team_total_1q"})
     | STATS_REVALIDATED_20261023
+    | STATS_REVALIDATED_ARTIFACT
 )
 STATS_DERIVED_REASON = (
     "stats-derived probability validated for accuracy (walk-forward 2018-2022, holdouts "

@@ -34,11 +34,13 @@ def test_derived_target_set_matches_backtest_outcome() -> None:
         "home_team_total_1h",
         "away_team_total_1h",
         "home_team_total_1q",
+        # 2026-11-19 revalidation artifact (2026 holdout weeks 1-10)
+        "home_team_total",
+        "home_cover_1h",
+        "home_cover_1q",
     } == STATS_DERIVED_TARGETS
-    # Failed the 2026-10-23 revalidation: stay stubs (blocked).
-    assert not {"home_team_total", "home_cover_1h", "home_cover_1q", "over_1q"} & (
-        STATS_DERIVED_TARGETS
-    )
+    # Still fails the revalidation gate: stays a stub (blocked).
+    assert "over_1q" not in STATS_DERIVED_TARGETS
     assert not STATS_DERIVED_QUALITY.endswith("_stub")
     assert STATS_UNVALIDATED_QUALITY.endswith("_stub")
 
@@ -91,3 +93,35 @@ def test_large_edge_on_derived_target_is_pass_not_lean(
     assert row["decision"] == "PASS"
     assert "not proven against the line" in row["reason"]
     assert row.get("edge") is not None  # the edge is still shown as research
+
+
+def test_revalidation_artifact_fails_closed(tmp_path: Any) -> None:
+    from gbsv_nfl.evaluation.stats_card_source import revalidated_targets
+
+    assert revalidated_targets(tmp_path / "missing.json") == frozenset()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert revalidated_targets(bad) == frozenset()
+    # a target listed as passed without a passing gate entry validates nothing
+    doc = tmp_path / "doc.json"
+    doc.write_text(
+        '{"passed": ["over_1q", "home_cover_1q"], "gate": {"over_1q": {"passed": false},'
+        ' "home_cover_1q": {"passed": true}}}',
+        encoding="utf-8",
+    )
+    assert revalidated_targets(doc) == frozenset({"home_cover_1q"})
+
+
+def test_shipped_artifact_matches_its_results_file() -> None:
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from gbsv_nfl.evaluation.stats_card_source import REVALIDATION_ARTIFACT
+
+    art = json.loads(REVALIDATION_ARTIFACT.read_text(encoding="utf-8"))
+    root = Path(__file__).resolve().parents[2]
+    raw = (root / art["results_file"]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == art["results_sha256"]
+    res = json.loads(raw)
+    assert sorted(res["passed"]) == art["passed"] and "over_1q" in art["failed"]

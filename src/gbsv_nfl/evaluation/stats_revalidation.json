@@ -1,0 +1,78 @@
+{
+ "failed": [
+  "over_1q"
+ ],
+ "gate": {
+  "away_team_total": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "away_team_total_1h": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_cover": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_cover_1h": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_cover_1q": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_team_total": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_team_total_1h": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "home_team_total_1q": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "over": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "over_1h": {
+   "failed_checks": [],
+   "passed": true
+  },
+  "over_1q": {
+   "failed_checks": [
+    "recent_nll_beats_naive",
+    "recent_brier_not_worse_than_naive",
+    "holdout_2026_nll_beats_naive",
+    "holdout_2026_brier_not_worse_than_naive"
+   ],
+   "passed": false
+  }
+ },
+ "inputs": {
+  "fg_pregame_walk_forward": "bt_pregame_2017..2025 + bt_pregame_2026 (weeks 1-10, 150 games)",
+  "nflverse_cache": "games.csv + pbp_2015..2026 refreshed 2026-11-19 12:11 CST"
+ },
+ "passed": [
+  "away_team_total",
+  "away_team_total_1h",
+  "home_cover",
+  "home_cover_1h",
+  "home_cover_1q",
+  "home_team_total",
+  "home_team_total_1h",
+  "home_team_total_1q",
+  "over",
+  "over_1h"
+ ],
+ "results_file": "scripts/research/stats_reval_20261119/results.json",
+ "results_sha256": "7ded75d3ebdbb12c79dc4a1530f84081852002effc1a253b21a588657b61a248",
+ "run_at_central": "2026-11-19 18:53 CST",
+ "schema": "stats_revalidation_v1",
+ "script": "scripts/research/stats_reval_20261023/backtest.py",
+ "validation_id": "stats_reval_20261119"
+}
