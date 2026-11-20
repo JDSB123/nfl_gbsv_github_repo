@@ -265,6 +265,25 @@ improvement.
 - Dashboard routes may return `DEGRADED_RESEARCH_ONLY` with `ready=false`, blockers, and the full
 15-cell research card. Strict routes remain fail-closed.
 
+### Optional targets and readiness tiers (2026-11-20)
+
+- **Core segments (FG, 1H):** a required target whose rows are still stub quality (not
+  validated) blocks readiness with `model quality is still stub for required targets`.
+- **Optional segment (1Q):** an unvalidated (stub-quality) 1Q target is excluded from the
+  required set (`readiness_strict.OPTIONAL_TARGET_SEGMENTS`). It does not block FG/1H and
+  is listed in readiness evidence as `excluded_unvalidated_optional_targets`.
+- **Exclusion never promotes a target.** Its rows keep their stub `model_quality`, so the
+  pick card decides `DATA_QUALITY_BLOCK` for them. They are research only: never a lean, an
+  official bet or a stake. Row and game coverage for the target is still required.
+- **Once a 1Q target validates** (it passes the stats revalidation, `stats_revalidation.json`),
+  its rows lose the stub label and it is a normal required target again.
+- **Readiness ready is not staking ready.** When readiness passes, `/api/nfl/picks` returns
+  `serving_status=READY`, but `staking_policy` stays `PASS`, `staking_ready=false`, and
+  `official_bets` stay empty until CLV promotion and the sizing/exposure/kill-switch evidence
+  exist.
+- Currently excluded: `over_1q` (it failed the 2026-11-19 revalidation; see
+  `docs/audits/OPTIONAL_UNVALIDATED_TARGETS_2026-11-20.md`).
+
 ## Roster snapshots (point-in-time input capture; not a model input yet)
 
 nflverse `roster_weekly` rows for completed weeks are revised through game day (game-day

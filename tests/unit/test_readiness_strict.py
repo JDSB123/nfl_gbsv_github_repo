@@ -114,11 +114,15 @@ def test_strict_readiness_blocks_missing_or_stub_team_total(tmp_path: Path) -> N
     assert missing.ready is False
     assert any("required target row counts" in item for item in missing.blockers)
 
-    # over_1q still fails the revalidation (2026-11-19), so a stub label blocks.
+    # over_1q still fails revalidation (2026-11-19). 1Q is an optional segment, so the
+    # unvalidated target is excluded (research only) and does not block FG/1H.
     _write_bundle(tmp_path, now, stub_target="over_1q")
-    stub = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
-    assert stub.ready is False
-    assert any("over_1q" in item and "stub" in item for item in stub.blockers)
+    optional = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert optional.ready is True
+    assert not any("stub" in item for item in optional.blockers)
+    evidence = optional.evidence["predictions"]
+    assert evidence["excluded_unvalidated_optional_targets"] == ["over_1q"]
+    assert evidence["stub_required_targets"] == []
 
 
 def test_strict_readiness_blocks_stale_manifest_and_source_gaps(tmp_path: Path) -> None:

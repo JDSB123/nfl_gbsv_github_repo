@@ -22,7 +22,9 @@ def test_stub_blocker_lists_only_targets_still_served_as_stub() -> None:
             "home_win_1q",
             "away_team_total_1q",
             "over_1q",
-        )
+        ),
+        # Isolate the derived-target exemption from the optional-segment exclusion.
+        optional_target_segments=frozenset(),
     )
     _, blockers = _validate_predictions(_rows("stats_identity_revalidation_stub"), thresholds)
     stub = [b for b in blockers if "still stub" in b]

@@ -842,3 +842,48 @@ def test_dashboard_picks_response_is_cached_single_flight() -> None:
     assert first_body["pick_count"] == 0
     assert len(calls) == 1
     fa._picks_cache.clear()
+
+
+def test_nfl_picks_ready_path_keeps_staking_pass_and_dashboard_fields() -> None:
+    row = _current_pick_row("LEAN")
+    with (
+        patch("function_app.evaluate_readiness") as mock_readiness,
+        patch("function_app.build_today_pick_card") as mock_card,
+    ):
+        mock_readiness.return_value = ReadinessReport(
+            ready=True,
+            generated_at_utc="2026-09-09T12:00:00+00:00",
+            quote_date_utc="2026-09-09",
+            blockers=(),
+            evidence={},
+        )
+        mock_card.return_value.payload = {
+            "schema_version": "nfl-pick-card-v2",
+            "generated_at_utc": datetime.now(UTC).isoformat(),
+            "staking_policy": "PASS",
+            "official_bet_count": 0,
+            "official_bets": [],
+            "tracking_lean_count": 1,
+            "tracking_leans": [row],
+            "pick_count": 1,
+            "picks": [row],
+            "games": [row],
+        }
+        request = func.HttpRequest(
+            method="GET",
+            url="https://localhost/api/nfl/picks?season=2026&ready_path=1",
+            params={"season": "2026", "ready_path": "1"},
+            body=b"",
+        )
+
+        response = nfl_picks(request)
+        body = json.loads(response.get_body())
+
+    assert response.status_code == 200
+    assert body["ready"] is True
+    assert body["serving_status"] == "READY"
+    assert body["staking_ready"] is False
+    assert body["staking_policy"] == "PASS"
+    assert body["official_bets"] == []
+    assert body["official_bet_count"] == 0
+    assert body["staking_blockers"] and "PASS" in body["staking_blockers"][0]

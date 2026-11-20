@@ -48,6 +48,14 @@ TARGET_SEGMENT = {
     target: segment for segment, targets in TARGETS_BY_SEGMENT.items() for target in targets
 }
 TARGET_SEGMENT["home_win_fg"] = "FG"
+# Readiness tiers (2026-11-20, docs/audits/OPTIONAL_UNVALIDATED_TARGETS_2026-11-20.md).
+# FG and 1H are core: a stub-quality target there blocks readiness. 1Q is optional: a
+# 1Q target whose rows are still stub quality (not yet validated) is excluded from the
+# required set, so it cannot hold up FG/1H. Its rows stay stub quality, so
+# ``picks._build_pick_row`` keeps them DATA_QUALITY_BLOCK (research only: never a lean,
+# bet or stake). Once the target validates, its rows lose the stub label and it counts
+# as required again.
+OPTIONAL_TARGET_SEGMENTS: frozenset[str] = frozenset({"1Q"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +68,7 @@ class ReadinessThresholds:
     required_fg_targets: tuple[str, ...] = DEFAULT_REQUIRED_FG_TARGETS
     required_1h_targets: tuple[str, ...] = DEFAULT_REQUIRED_1H_TARGETS
     required_1q_targets: tuple[str, ...] = DEFAULT_REQUIRED_1Q_TARGETS
+    optional_target_segments: frozenset[str] = OPTIONAL_TARGET_SEGMENTS
     min_rows_per_required_target: int = 1
     min_distinct_games_per_required_target: int = 1
     allow_source_gaps: bool = False
@@ -263,7 +272,13 @@ def _validate_predictions(
         blockers.append("prediction artifacts contain unknown targets: " + ", ".join(unknown))
     if invalid_requirements:
         blockers.append("readiness requires unknown targets: " + ", ".join(invalid_requirements))
-    required_stubs = sorted(set(required) & stub_targets)
+    # Unvalidated optional targets are research-only and do not block other markets.
+    excluded_optional = sorted(
+        target
+        for target in set(required) & stub_targets
+        if TARGET_SEGMENT.get(target) in thresholds.optional_target_segments
+    )
+    required_stubs = sorted(set(required) & stub_targets - set(excluded_optional))
     if required_stubs:
         blockers.append(
             "model quality is still stub for required targets: "
@@ -316,6 +331,8 @@ def _validate_predictions(
             "rows_missing_model_quality": missing_quality,
             "stub_targets": sorted(stub_targets),
             "stub_required_targets": required_stubs,
+            "optional_target_segments": sorted(thresholds.optional_target_segments),
+            "excluded_unvalidated_optional_targets": excluded_optional,
             "has_non_null_clv": any(value is not None for value in clv_values),
             "min_rows_per_required_target": thresholds.min_rows_per_required_target,
             "min_distinct_games_per_required_target": (

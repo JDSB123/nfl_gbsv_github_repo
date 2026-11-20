@@ -939,6 +939,12 @@ _hydrate_lock = threading.Lock()
 _last_hydrate_monotonic: float | None = None
 
 
+READY_PATH_STAKING_BLOCKER = (
+    "staking policy is PASS: CLV promotion and sizing, exposure and kill-switch "
+    "evidence are not in place"
+)
+
+
 def _picks_response(req: func.HttpRequest, *, dashboard_safe: bool) -> func.HttpResponse:
     if not dashboard_safe:
         return _served_picks_response(_picks_response_uncached(req, dashboard_safe=False))
@@ -1168,7 +1174,20 @@ def _picks_response_uncached(
             },
             status_code=status_code,
         )
-    return _json_response({"ready": True, **card})
+    # Readiness passed (unvalidated optional targets excluded). Staking is still PASS:
+    # no CLV promotion and no sizing/exposure/kill-switch policy, so staking stays not
+    # ready and official_bets stay empty. Same dashboard fields as the degraded path.
+    return _json_response(
+        {
+            "ready": True,
+            "ready_semantics": "card_published",
+            "serving_status": "READY",
+            "staking_ready": False,
+            "staking_blockers": [READY_PATH_STAKING_BLOCKER],
+            "warnings": [],
+            **card,
+        }
+    )
 
 
 @app.route(route="data/upload", methods=["POST"])
