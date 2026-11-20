@@ -298,3 +298,16 @@ sources say at a known time. Training and serving can then use identical as-of d
 - **Not used for predictions.** No model reads these snapshots, and the model code
   fingerprint is unchanged. Roster strength will be retested on snapshot data before any
   wiring.
+
+## Roster strength term (live; FAILED acceptance; owner-enabled 2026-11-19)
+
+- **What it adds:** the board's home margin includes
+  `components.qb_injury_residual.roster_strength`, model id
+  `roster_strength_snap_value_prior_week_v1`. It equals `-0.426 × (home − away)` snap value
+  of unavailable non-QB contributors: injury-report Out/Doubtful, ESPN-roster IR/PUP/NFI/
+  suspended, or no longer on the ESPN team roster.
+- **Audit fields:** `enabled`, `acceptance: "FAILED"`, the adjustment and per-side values.
+- **Backtest numbers:** `docs/audits/ROSTER_STRENGTH_2026-11-19.md`.
+- **Revert:** set the app setting `GBSV_ROSTER_STRENGTH_ENABLED=0` (default on). With it off,
+  the margin is the v1 residual alone.
+- **Gating:** official picks stay gated and staking stays PASS.

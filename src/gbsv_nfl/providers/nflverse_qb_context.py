@@ -434,3 +434,17 @@ class NflverseQbContext:
             )
             for r in data
         )
+
+    def espn_team_roster(self, team: str) -> list[dict[str, Any]]:
+        """Full ESPN team roster (status + injury designations), cached 1 h like the QB view."""
+        from gbsv_nfl.storage.roster_snapshots import parse_espn_team_roster
+
+        url = ESPN_ROSTER_URL.format(team=_ESPN_ABBR.get(team, team).lower())
+        data: list[dict[str, Any]] = cached_aggregate(
+            f"espn_team_roster_v1_{team}",
+            None,
+            lambda: parse_espn_team_roster(self._get(url, "espn_roster")),
+            ttl_seconds=3600,
+            final=False,
+        )
+        return data

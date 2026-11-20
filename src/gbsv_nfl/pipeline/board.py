@@ -776,6 +776,7 @@ def _stats_ensemble_predictions(
             report_weeks = None
             snaps, injuries = [], []
         timings["availability"] = time.monotonic() - t0
+        rosters = _espn_roster_status(ctx, targets)
         t0 = time.monotonic()
         out: dict[str, dict[str, Any]] = {}
         for pred, rec in zip(
@@ -790,7 +791,7 @@ def _stats_ensemble_predictions(
             selected,
             strict=False,
         ):
-            _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries)
+            _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries, rosters)
             _apply_rz_total_residual(pred, targets, units)
             from gbsv_nfl.pipeline.board_projection import publish_public_projection
 
@@ -817,8 +818,29 @@ def _stats_ensemble_predictions(
         return {}
 
 
+def _espn_roster_status(ctx: Any, targets: list[GameRow]) -> dict[str, dict[str, str]] | None:
+    """Team -> ESPN roster status for roster strength (None when the flag is off)."""
+    from gbsv_nfl.models import roster_strength
+    from gbsv_nfl.providers.nflverse_snap_counts import _team
+
+    if not roster_strength.enabled():
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for team in sorted({_team(t) for tgt in targets for t in (tgt.home, tgt.away)}):
+        try:
+            out[team] = roster_strength.roster_status(ctx.espn_team_roster(team))
+        except Exception as error:  # that team counts injury-report absences only
+            logging.getLogger(__name__).warning("espn roster %s unavailable: %s", team, error)
+    return out
+
+
 def _apply_qb_injury_residual(
-    pred: dict[str, Any], targets: list[GameRow], qb_eff: list[Any], snaps: Any, injuries: Any
+    pred: dict[str, Any],
+    targets: list[GameRow],
+    qb_eff: list[Any],
+    snaps: Any,
+    injuries: Any,
+    rosters: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """QB CPOE/EPA + snap-weighted absence margin residual (joint path only). Never raises."""
     from gbsv_nfl.models import stats_residual
@@ -856,11 +878,42 @@ def _apply_qb_injury_residual(
         adj = stats_residual.margin_adjustment(feats)
         # Net absence effect: the residual's groups correct the base inj_d penalty, so the
         # residual piece alone is not the effect of a team's missing players.
-        extra = {
+        extra: dict[str, Any] = {
             "absence_terms": stats_residual.absence_terms(
                 feats, (joint.get("features") or {}).get("inj_d")
             )
         }
+        if rosters is not None:
+            from gbsv_nfl.models import roster_strength
+            from gbsv_nfl.providers.nflverse_snap_counts import _team
+
+            sides = {
+                side: roster_strength.unavailable_value(
+                    snaps,
+                    injuries,
+                    rosters.get(_team(team)),
+                    team=team,
+                    season=tgt.season,
+                    week=wk,
+                )
+                for side, team in (("home", tgt.home), ("away", tgt.away))
+            }
+            rs_adj = roster_strength.margin_adjustment(sides["home"], sides["away"])
+            adj += rs_adj
+            extra["roster_strength"] = {
+                "enabled": True,
+                "model_id": roster_strength.MODEL_ID,
+                "acceptance": roster_strength.ACCEPTANCE,
+                "audit": "docs/audits/ROSTER_STRENGTH_2026-11-19.md",
+                "coef_per_unit": roster_strength.COEF,
+                "home_margin_adjustment": round(rs_adj, 3),
+                "home": sides["home"],
+                "away": sides["away"],
+                "espn_roster": {
+                    "home": _team(tgt.home) in rosters,
+                    "away": _team(tgt.away) in rosters,
+                },
+            }
         stats_residual.apply_to_prediction(pred, adj, feats, calibrated_home_win_prob, extra)
     except Exception as error:  # residual is optional; the frozen joint margin stands
         logging.getLogger(__name__).warning("qb/injury residual skipped: %s", error)
