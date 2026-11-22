@@ -240,7 +240,7 @@ def fill_missing_forecasts(
     are fetched (never a refresh), so the API cost is about one call per game per
     week. Results merge into ``FILL_BLOB``, which ``load_snapshot`` reads.
     """
-    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.canonical.venues import pregame_roof_value, resolve_venue
     from gbsv_nfl.domain.models import GameStatus
     from gbsv_nfl.providers.virtual_crossing import normalize_weather_response
 
@@ -257,7 +257,10 @@ def fill_missing_forecasts(
         ),
         key=lambda r: r.game.scheduled_start_utc,
     ):
-        roof = getattr(record.venue_observation.roof, "value", record.venue_observation.roof)
+        roof = pregame_roof_value(
+            record.venue_observation.roof,
+            getattr(record.venue_observation, "source_venue_id", None),
+        )
         if str(roof or "").strip().lower() in {"dome", "closed"}:
             continue
         summary["candidates"] += 1

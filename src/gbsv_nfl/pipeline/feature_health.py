@@ -122,7 +122,7 @@ def compute_feature_health(
     """Coverage summary for the board's stats-model inputs. Pure; never raises on bad rows.
 
     ``games`` are board payload entries (``{"game": {...}, "prediction": {...}}``);
-    ``roofs`` maps game_id -> nflverse roof value.
+    ``roofs`` maps game_id -> live roof (``board._roof``; a blank retractable roof is closed).
     ``generated_at_utc`` is the board's generation time; outdoor weather coverage is
     measured only for games whose ``game.kickoff_utc`` falls inside the 7-day forecast
     window relative to that time.

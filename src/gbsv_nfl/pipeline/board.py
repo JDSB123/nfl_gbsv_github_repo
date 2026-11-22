@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from gbsv_nfl.canonical.venues import pregame_roof_value
 from gbsv_nfl.dashboard.render import write_cells_csv, write_cells_html
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
 from gbsv_nfl.domain.models import (
@@ -515,8 +516,11 @@ def _forecast_picks(data_dir: Path, selected: Any, now: datetime) -> dict[str, F
 
 
 def _roof(record: Any) -> str | None:
-    value = getattr(getattr(record.venue_observation, "roof", None), "value", None)
-    return str(value) if value else None
+    """Live roof (blank retractable roof -> ``closed``; see ``pregame_roof_value``)."""
+    venue = record.venue_observation
+    return pregame_roof_value(
+        getattr(venue, "roof", None), getattr(venue, "source_venue_id", None)
+    )
 
 
 def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> list[GameRow]:
@@ -540,8 +544,7 @@ def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> 
                 home_rest=r.home_rest,
                 away_rest=r.away_rest,
                 neutral=r.is_neutral_site,
-                roof=str(getattr(getattr(r.venue_observation, "roof", None), "value", "") or "")
-                or None,
+                roof=_roof(r),
                 temp=temp,
                 wind=wind,
                 home_qb=getattr(r, "home_qb_name", None),

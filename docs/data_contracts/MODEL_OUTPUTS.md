@@ -284,6 +284,18 @@ improvement.
 - Currently excluded: `over_1q` (it failed the 2026-11-19 revalidation; see
   `docs/audits/OPTIONAL_UNVALIDATED_TARGETS_2026-11-20.md`).
 
+### Pre-game roof at retractable-roof stadiums (2026-11-21)
+
+- nflverse leaves `roof` blank before kickoff at retractable-roof stadiums. The live board
+  serves a blank roof at a stadium in `RETRACTABLE_ROOF_STADIUM_IDS` (PHO00, ATL97, DAL00,
+  HOU00, IND00) as **closed** (`canonical.venues.pregame_roof_value`).
+- So those games are indoor in the stats model (`dome=1`, `wind=0`, about +0.9 total
+  points), their weather status is `NOT_APPLICABLE_INDOOR`, feature health does not count
+  them as outdoor, and the weather fill skips them.
+- A recorded roof (`open`, `closed`, `dome`, ...) is always used as is. Backtests and
+  training keep the realized post-game roof. No coefficients changed.
+- Evidence: `docs/audits/ROOF_RULE_RESEARCH_2026-11-21.md`.
+
 ## Roster snapshots (point-in-time input capture; not a model input yet)
 
 nflverse `roster_weekly` rows for completed weeks are revised through game day (game-day

@@ -16,6 +16,39 @@ class RoofType(StrEnum):
     RETRACTABLE = "retractable"
 
 
+# Retractable-roof NFL home stadiums by nflverse ``stadium_id`` (maintained list, tested in
+# tests/unit/test_retractable_roof_rule.py). nflverse leaves ``roof`` blank until a game
+# is played; training and backtests see the realized ``closed``/``open`` label. Before
+# kickoff a blank roof at these venues is served as CLOSED (owner-approved 2026-11-21;
+# docs/audits/ROOF_RULE_RESEARCH_2026-11-21.md: 91.5% accurate on 2023-25).
+RETRACTABLE_ROOF_STADIUM_IDS: frozenset[str] = frozenset(
+    {
+        "PHO00",  # State Farm Stadium (ARI)
+        "ATL97",  # Mercedes-Benz Stadium (ATL)
+        "DAL00",  # AT&T Stadium (DAL)
+        "HOU00",  # NRG Stadium (HOU)
+        "IND00",  # Lucas Oil Stadium (IND)
+    }
+)
+PREGAME_RETRACTABLE_ROOF = "closed"
+
+
+def pregame_roof_value(roof: object, source_venue_id: str | None) -> str | None:
+    """Roof string the live code uses to decide indoor vs outdoor.
+
+    A recorded roof (``dome``/``closed``/``open``/``outdoors``/...) is returned as is. A
+    blank roof at a retractable-roof stadium is ``closed``; any other blank stays None
+    (treated as outdoors). Never applied to backtests, which read the realized roof.
+    """
+    value = getattr(roof, "value", roof)
+    text = str(value).strip().lower() if value is not None else ""
+    if text:
+        return text
+    if (source_venue_id or "").strip().upper() in RETRACTABLE_ROOF_STADIUM_IDS:
+        return PREGAME_RETRACTABLE_ROOF
+    return None
+
+
 def canonical_venue_id(source_venue_id: str) -> str:
     """Create an internal ID for an explicitly mapped nflverse venue identifier."""
     if not source_venue_id.strip():
