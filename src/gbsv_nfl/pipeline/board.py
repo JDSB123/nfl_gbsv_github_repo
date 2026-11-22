@@ -34,6 +34,7 @@ from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
 from gbsv_nfl.models.stats_joint import JointInputs, nflverse_qb_out
 from gbsv_nfl.models.stats_joint import _t as stats_joint_team
+from gbsv_nfl.pipeline.board_fire import publish_canonical_fire
 from gbsv_nfl.pipeline.board_preview import build_game_preview
 from gbsv_nfl.pipeline.board_preview_segments import (
     attach_dashboard_preview,
@@ -418,6 +419,7 @@ def run_prediction_board(
         publish_projection_sides(entry["preview"])
         _apply_qb_integrity(entry)
         _apply_weather_integrity(entry, roof_by_game.get(game.game_id), now)
+        publish_canonical_fire(entry["preview"])
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),

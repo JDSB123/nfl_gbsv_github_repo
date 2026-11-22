@@ -25,11 +25,12 @@ Exactly:
 - **Segments:** FG, 1H and 1Q. `pipeline/board_preview.py` builds the FG preview row and
   `pipeline/board_preview_segments.py` scales the ensemble's FG points to segment means and
   prices spread/total/moneyline/team totals per segment by seeded Monte Carlo.
-- **Fire ratings:** every preview market carries an official `fire_rating`. Stats-derived
-  markets that are unproven versus the line stay at 1 (`fire_eligibility.is_fire_eligible`).
-  `research_fire_rating`, `research_moneyline_fire_rating`, and
-  `research_{home,away}_team_total_fire_rating` are the same `board_pricing.fire` bucket
-  of the raw edge before that gate. They are research labels, not recommendations.
+- **Fire ratings:** one canonical rating per market in `preview.fire_ratings` (and each
+  `preview.segments.{1H,1Q}.fire_ratings`), from `pipeline/board_fire.py`: `rating` =
+  `board_pricing.fire(edge)` for the projected side, plus a `status` flag
+  (`OFFICIAL_ELIGIBLE` / `RESEARCH_ONLY` / `UNRATED`) from `fire_eligibility.fire_gate`.
+  The older flat `*fire_rating` / `research_*fire_rating` fields are deprecated
+  (see `docs/data_contracts/MODEL_OUTPUTS.md`).
 - **Player statistics:** play-by-play efficiency, QB performance, depth charts, snap
   shares and injuries feed game/segment predictions. The default board does not produce
   individual player-prop forecasts. Existing `gbsv_nfl.props` research modules and their

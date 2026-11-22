@@ -211,17 +211,42 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `predicted_*` / `model_margin` / `model_total` / `model_spread` | Coherent model projection |
 | `lean_vs_market_spread` / `market_home_spread` | Posted market home spread |
 | `lean_vs_market_side` / `projected_spread_side` | Cover side vs the market line |
-| `home_cover_prob` / `over_prob` / `fire_rating` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs). Official `fire_rating` is 1 when `is_fire_eligible` is false |
-| `research_fire_rating` | `board_pricing.fire(best_edge_prob)` before that gate. `null` when the raw edge is missing. Display label: "Research fire (raw edge, not a recommendation)" |
-| `research_moneyline_fire_rating` | Same bucket of the FG moneyline edge inside `align_fg_win_probs`, before the gate |
-| `research_home_team_total_fire_rating` / `research_away_team_total_fire_rating` | Same bucket of each FG team-total edge, before the gate |
-| `segments.1H` / `segments.1Q` research fire fields | Stay at 1 with the no-skill gate when that segment publishes a rating; absent when the segment rating is absent |
+| `home_cover_prob` / `over_prob` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs) |
+| `fire_ratings` / `segments.{1H,1Q}.fire_ratings` | **Canonical fire rating per market** (see "Fire rating contract" below) |
+| `fire_rating` (headline), `moneyline_fire_rating`, `{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy gated value: the canonical rating when `official_eligible`, else 1. The headline is the larger of spread and total |
+| `research_fire_rating`, `research_moneyline_fire_rating`, `research_{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy ungated value. The headline `research_fire_rating` is the larger of spread and total, so it is not the total's (or the spread's) own rating. 1H/1Q keep 1 when the edge is withheld |
 | `qb_resolution_method` | Team -> how its QB was resolved: `nflverse_schedule`, `last_start`, `depth_chart_healthy_qb_after_unavailable_<source>`, `<source>_depth_qb1_unavailable`, `blocked_healthy_qb_conflict`, `unresolved_no_healthy_qb`, `unresolved_no_qb_source` |
 | `qb_sources_discarded` | `[{team, source, qb, reason[]}]`: QB picks discarded because that QB is IR/Out/Doubtful/PUP/suspended/inactive; `reason` lists the evidence (`espn_injuries:*`, `espn_roster:*`, `nflverse_injuries:*`) |
 | `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
 | `market_comparison.platt_diagnostics` | Same Platt block; `calibrated` is a backward-compatible alias |
 
 Pick-side logic (projected score vs displayed market line) and upstream model math are unchanged.
+
+#### Fire rating contract (2026-11-22)
+
+One rating per market, computed one way; gating is a status flag, not a second rating.
+`preview.fire_ratings` (FG) and `preview.segments.{1H,1Q}.fire_ratings` map each of
+`spread`, `total`, `moneyline`, `home_team_total`, `away_team_total` to:
+
+| Field | Meaning |
+| --- | --- |
+| `rating` | `board_pricing.fire(edge_prob)`: >=0.08 -> 5, >=0.06 -> 4, >=0.04 -> 3, >=0.02 -> 2, else 1. `null` when there is no servable edge |
+| `side` | The side the projection picks on the displayed line (`*_best_edge_side`) |
+| `edge_prob` | Calibrated model P(side \| no push) minus the two-way no-vig market P on that line and book |
+| `status` | `OFFICIAL_ELIGIBLE` (the pick path's gate `fire_eligibility.fire_gate` passes), `RESEARCH_ONLY` (the gate withholds the market), `UNRATED` (`rating` is `null`) |
+| `official_eligible` | `status == "OFFICIAL_ELIGIBLE"`. Eligibility is not a bet: staking stays `PASS`, and official bets come only from `/api/nfl/picks` |
+| `reason` | `null` when eligible. Gate codes: `VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`, `MODEL_QUALITY_STUB`. Unrated codes: `NO_VALIDATED_SKILL`, `QB_DATA_QUALITY_BLOCK`, `WEATHER_DATA_QUALITY_BLOCK`, `STALE_QUOTE_GT_24H`, `NO_LINE`, `NO_PREDICTION`, `PROJECTION_ON_LINE`, `NO_TWO_SIDED_PRICE` |
+| `label` | Display text for the status and reason, e.g. "Research only: model not proven against the line" |
+
+- `preview.fire_ratings_schema` = `fire_ratings_v1`; `preview.fire_rating_method` states the formula.
+- **Why:** before this, every market had two numbers (gated "official" fire, 1 for every
+  stats-derived market, and ungated "research" fire), and spread and total shared the headline
+  bucket, so a total row could show the spread's rating (NYJ@LAC 2026-11-22: spread edge 5.6%
+  -> 3, total edge 1.4% -> 1, but both rows showed research 3).
+- **1H/1Q:** edges are withheld (no validated skill), so the canonical rating is `null` with
+  reason `NO_VALIDATED_SKILL`, not a rating of 1.
+- **Unchanged:** fire cuts, eligibility gates, pick decisions, staking, freshness, training.
+  The `/api/nfl/picks` rows carry no fire rating.
 
 #### Automatic QB starter resolution
 
