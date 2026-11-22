@@ -158,10 +158,45 @@ def _cond(xs: list[float]) -> tuple[float, float]:
     return (win / (n - push) if n > push else 0.5), push / n
 
 
+def _displayed_rows(
+    by_line: dict[float | None, list[tuple[str, int, int]]],
+    market: Market,
+    cell_line: Any,
+    cell_book: Any,
+) -> tuple[float | None, list[tuple[str, int, int]], tuple[str, int, int]] | None:
+    """(line, rows at that line, the cell book's row) for the displayed cell, if priced."""
+    if not cell_book:
+        return None
+    if market is Market.MONEYLINE:
+        key: float | None = None
+    elif isinstance(cell_line, (int, float)) and not isinstance(cell_line, bool):
+        key = next(
+            (k for k in by_line if k is not None and abs(k - float(cell_line)) < 1e-9), None
+        )
+        if key is None:
+            return None
+    else:
+        return None
+    rows = by_line.get(key)
+    if not rows:
+        return None
+    row = next((r for r in rows if r[0] == cell_book), None)
+    return None if row is None else (key, rows, row)
+
+
 def _market(
     quotes: Sequence[OddsObservation], market: Market, home: str, away: str, cell: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """Two-way no-vig market at the line quoted by the most books."""
+    """Two-way no-vig market, priced at the board's displayed line and book.
+
+    The board cell (``cell``) is what the dashboard shows. When that cell's book has a
+    complete two-sided snapshot at the cell's line, price exactly that book and line, so
+    the preview's line always equals the displayed line (2026-11-22: team totals and
+    1H/1Q were priced at the line most books quoted, e.g. MIN@SF away team total 20.5 at
+    betmgm while the board showed pinnacle 21.5, and the dashboard rightly refused to
+    attach the edge to a different line). Otherwise fall back to the line quoted by the
+    most books.
+    """
     sides = market_sides(market)
     snapshots = latest_two_sided_quotes(quotes, market=market, home_team_id=home, away_team_id=away)
     by_line: dict[float | None, list[tuple[str, int, int]]] = {}
@@ -172,6 +207,7 @@ def _market(
         line = None if market is Market.MONEYLINE else q.line
         by_line.setdefault(line, []).append((book, q.american_price, other.american_price))
     cell_line = cell.get("line")
+    displayed = _displayed_rows(by_line, market, cell_line, cell.get("bookmaker"))
     if by_line:
 
         def rank(item: tuple[float | None, list[tuple[str, int, int]]]) -> tuple[int, int, float]:
@@ -180,7 +216,11 @@ def _market(
             dist = 0.0 if line is None or cell_line is None else abs(line - cell_line)
             return (main, len(rows), -dist)
 
-        line, rows = max(by_line.items(), key=rank)
+        if displayed is not None:
+            line, rows, cell_row = displayed
+        else:
+            line, rows = max(by_line.items(), key=rank)
+            cell_row = None
         main_rows = [r for r in rows if r[0] in MAIN_BOOKS] or rows
         probs = []
         for _, pa, pb in main_rows:
@@ -189,7 +229,7 @@ def _market(
                 probs.append(ia / (ia + ib))
         if probs:
             books = sorted(r[0] for r in main_rows)
-            pref = next((r for r in main_rows if r[0] == "pinnacle"), main_rows[0])
+            pref = cell_row or next((r for r in main_rows if r[0] == "pinnacle"), main_rows[0])
             ia, ib = _implied(pref[1]), _implied(pref[2])
             pref_prob = (
                 ia / (ia + ib) if ia is not None and ib is not None and ia + ib > 0 else None

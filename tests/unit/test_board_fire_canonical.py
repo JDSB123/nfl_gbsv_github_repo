@@ -303,3 +303,59 @@ def test_fire_gate_reasons_match_is_fire_eligible() -> None:
     assert fire_gate(row, segment="1H", target="home_cover") == (False, "NO_VALIDATED_SKILL")
     assert fire_gate(None, segment="FG", target="over") == (False, "NO_RECORD")
     assert fire_gate({"model_id": "validated_v1"}, segment="FG", target="over") == (True, None)
+
+
+# --- 2026-11-22 follow-up: no positive edge, and pricing the displayed line ---------
+
+
+def test_projected_side_without_positive_edge_is_unrated_not_one() -> None:
+    """MIN@SF FG spread: projection 0.4 pts past the line but edge -0.0004 at the price."""
+    row = _nyj_lac_row(
+        spread_best_edge_side="home_cover",
+        home_cover_edge_prob=-0.0004,
+        away_cover_edge_prob=0.0004,
+    )
+    v = market_fire(row, "spread", segment="FG")
+    assert v["rating"] is None and v["status"] == UNRATED
+    assert v["reason"] == "NO_POSITIVE_EDGE" and v["edge_prob"] == -0.0004
+    assert v["side"] == "home_cover"  # the side is not flipped; only the rating is withheld
+    assert v["label"] == "Not rated: no positive edge at this price"
+    zero = market_fire(_nyj_lac_row(away_cover_edge_prob=0.0), "spread", segment="FG")
+    assert zero["rating"] is None and zero["reason"] == "NO_POSITIVE_EDGE"
+    small = market_fire(_nyj_lac_row(away_cover_edge_prob=0.005), "spread", segment="FG")
+    assert small["rating"] == 1 and small["status"] == RESEARCH_ONLY
+
+
+def _tt(book: str, side: str, line: float, price: int, i: int) -> OddsObservation:
+    obs = _tt_obs(side, line, price, i)
+    return obs.model_copy(update={"bookmaker": book, "observation_id": f"{book}{i}"})
+
+
+def _tt_market(cell: dict[str, Any]) -> dict[str, Any] | None:
+    from gbsv_nfl.domain.markets import Market
+    from gbsv_nfl.pipeline.board_preview_segments import _market
+
+    quotes = [
+        _tt("betmgm", "Denver Broncos:Over", 20.5, -108, 1),
+        _tt("betmgm", "Denver Broncos:Under", 20.5, -110, 2),
+        _tt("draftkings", "Denver Broncos:Over", 20.5, -110, 3),
+        _tt("draftkings", "Denver Broncos:Under", 20.5, -110, 4),
+        _tt("pinnacle", "Denver Broncos:Over", 21.5, 115, 5),
+        _tt("pinnacle", "Denver Broncos:Under", 21.5, -133, 6),
+    ]
+    return _market(quotes, Market.HOME_TEAM_TOTAL, "DEN", "SEA", cell)
+
+
+def test_team_total_is_priced_at_the_displayed_cell_line_and_book() -> None:
+    """MIN@SF away team total: board shows pinnacle 21.5; preview priced betmgm 20.5."""
+    mkt = _tt_market({"bookmaker": "pinnacle", "line": 21.5, "american_price": 115})
+    assert mkt is not None
+    assert mkt["line"] == 21.5 and mkt["bookmaker"] == "pinnacle"
+    assert (mkt["price_a"], mkt["price_b"]) == (115, -133)
+
+
+def test_falls_back_to_consensus_line_when_cell_book_has_no_pair_there() -> None:
+    mkt = _tt_market({"bookmaker": "fanduel", "line": 22.5, "american_price": 100})
+    assert mkt is not None and mkt["line"] == 20.5
+    no_cell = _tt_market({})
+    assert no_cell is not None and no_cell["line"] == 20.5

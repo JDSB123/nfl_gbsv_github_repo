@@ -10,12 +10,13 @@ total row could show the spread's rating.
 ``fire_ratings[market]`` is now the single rating, computed one way for every market
 and segment:
 
-* ``rating``: ``board_pricing.fire(edge_prob)`` (1-5) where ``edge_prob`` is the
+* ``rating``: ``board_pricing.fire(edge_prob)`` (1-5) for a positive ``edge_prob``, the
   calibrated model P(side | no push) minus the two-way no-vig market P on the
   displayed line, for the side the projection picks (``*_best_edge_side``).
-  ``None`` when there is no edge to rate (no line or price pair, projection on the
-  line, stale quote, QB/weather data block, or a 1H/1Q edge withheld for no
-  validated skill); ``reason`` names which.
+  ``None`` when there is no positive edge to rate (edge <= 0 at the price, no line or
+  price pair, projection on the line, stale quote, QB/weather data block, or a 1H/1Q
+  edge withheld for no validated skill); ``reason`` names which. ``edge_prob`` is
+  still published for a non-positive edge.
 * ``status``: gating is a flag, not a second rating. ``OFFICIAL_ELIGIBLE`` when the
   pick path's eligibility gate (``fire_eligibility.fire_gate``) passes,
   ``RESEARCH_ONLY`` when it withholds the market (``reason`` says why), ``UNRATED``
@@ -60,6 +61,7 @@ REASON_LABELS: dict[str, str] = {
     "NO_PREDICTION": "Not rated: no projection",
     "PROJECTION_ON_LINE": "Not rated: projection equals the line",
     "NO_TWO_SIDED_PRICE": "Not rated: no two-sided price",
+    "NO_POSITIVE_EDGE": "Not rated: no positive edge at this price",
     "NO_RECORD": "Not rated",
 }
 
@@ -137,13 +139,18 @@ def market_fire(row: dict[str, Any], market: str, *, segment: str) -> dict[str, 
     side = row.get(side_key)
     picked = side if side in allowed else None
     edge = _num(row.get(edge_key(picked))) if picked else None
-    rating = fire(edge) if edge is not None else None
+    # Rate only a side the model actually favours against the price: the side comes
+    # from projection vs line, and its probability edge can still be <= 0 (the price
+    # is shaded past the projection). ``fire()`` would call that 1; it is unrated.
+    rating = fire(edge) if edge is not None and edge > 0 else None
     if rating is None:
-        reason = _unrated_reason(row, market, side)
+        reason = (
+            "NO_POSITIVE_EDGE" if edge is not None else _unrated_reason(row, market, side)
+        )
         return {
             "rating": None,
             "side": picked,
-            "edge_prob": None,
+            "edge_prob": None if edge is None else round(edge, 4),
             "status": UNRATED,
             "official_eligible": False,
             "reason": reason,

@@ -230,12 +230,12 @@ One rating per market, computed one way; gating is a status flag, not a second r
 
 | Field | Meaning |
 | --- | --- |
-| `rating` | `board_pricing.fire(edge_prob)`: >=0.08 -> 5, >=0.06 -> 4, >=0.04 -> 3, >=0.02 -> 2, else 1. `null` when there is no servable edge |
+| `rating` | `board_pricing.fire(edge_prob)` for a **positive** edge: >=0.08 -> 5, >=0.06 -> 4, >=0.04 -> 3, >=0.02 -> 2, else 1. `null` when the edge is <= 0 (`NO_POSITIVE_EDGE`) or there is no servable edge |
 | `side` | The side the projection picks on the displayed line (`*_best_edge_side`) |
 | `edge_prob` | Calibrated model P(side \| no push) minus the two-way no-vig market P on that line and book |
 | `status` | `OFFICIAL_ELIGIBLE` (the pick path's gate `fire_eligibility.fire_gate` passes), `RESEARCH_ONLY` (the gate withholds the market), `UNRATED` (`rating` is `null`) |
 | `official_eligible` | `status == "OFFICIAL_ELIGIBLE"`. Eligibility is not a bet: staking stays `PASS`, and official bets come only from `/api/nfl/picks` |
-| `reason` | `null` when eligible. Gate codes: `VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`, `MODEL_QUALITY_STUB`. Unrated codes: `NO_VALIDATED_SKILL`, `QB_DATA_QUALITY_BLOCK`, `WEATHER_DATA_QUALITY_BLOCK`, `STALE_QUOTE_GT_24H`, `NO_LINE`, `NO_PREDICTION`, `PROJECTION_ON_LINE`, `NO_TWO_SIDED_PRICE` |
+| `reason` | `null` when eligible. Gate codes: `VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`, `MODEL_QUALITY_STUB`. Unrated codes: `NO_VALIDATED_SKILL`, `QB_DATA_QUALITY_BLOCK`, `WEATHER_DATA_QUALITY_BLOCK`, `STALE_QUOTE_GT_24H`, `NO_POSITIVE_EDGE`, `NO_LINE`, `NO_PREDICTION`, `PROJECTION_ON_LINE`, `NO_TWO_SIDED_PRICE` |
 | `label` | Display text for the status and reason, e.g. "Research only: model not proven against the line" |
 
 - `preview.fire_ratings_schema` = `fire_ratings_v1`; `preview.fire_rating_method` states the formula.
@@ -243,6 +243,16 @@ One rating per market, computed one way; gating is a status flag, not a second r
   stats-derived market, and ungated "research" fire), and spread and total shared the headline
   bucket, so a total row could show the spread's rating (NYJ@LAC 2026-11-22: spread edge 5.6%
   -> 3, total edge 1.4% -> 1, but both rows showed research 3).
+- **Side vs edge (2026-11-22 follow-up):** the side is the projection vs the displayed line
+  (pick rule, unchanged). Its probability edge can still be <= 0 when the price is shaded past
+  the projection (MIN@SF spread: projection 0.4 pts over -3.5, edge -0.0004). That market is
+  `UNRATED` / `NO_POSITIVE_EDGE` with `rating: null` (it used to be 1); `edge_prob` is still
+  published. The side is never flipped.
+- **Displayed line:** team totals and 1H/1Q are priced at the board cell's line and book (the line
+  the dashboard displays) when that book has a two-sided snapshot there; otherwise at the line most
+  books quote. Before, they always used the most-quoted line, so the preview line could differ from
+  the displayed cell (MIN@SF away team total: betmgm 20.5 vs pinnacle 21.5) and the dashboard
+  correctly refused to attach the rating. The pick card reads the same preview quote.
 - **1H/1Q:** edges are withheld (no validated skill), so the canonical rating is `null` with
   reason `NO_VALIDATED_SKILL`, not a rating of 1.
 - **Unchanged:** fire cuts, eligibility gates, pick decisions, staking, freshness, training.
