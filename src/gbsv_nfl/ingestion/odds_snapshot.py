@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 KICKOFF_MATCH_TOLERANCE = timedelta(minutes=10)
 KICKOFF_MATCH_TOLERANCE_RELAXED = timedelta(minutes=30)
+# Same NFL week: a Thursday-to-Monday slate spans at most 4 days either way.
+KICKOFF_MATCH_SAME_WEEK = timedelta(days=4)
 
 # (record, event-odds payload, capture time) -> None; e.g. rec-yds quote recorder.
 PropsSink = Callable[["NflverseScheduleRecord", dict[str, Any], datetime], None]
@@ -894,6 +896,29 @@ def _match_event_to_schedule(
             offset,
         )
         return closest
+
+    # Kickoff moved (e.g. a league time change nflverse has not picked up yet): accept the
+    # event only when exactly one game with the same home and away teams is in the same
+    # NFL week window. Two or more candidates stay unmatched.
+    week_matches = tuple(
+        record
+        for record in schedule_records
+        if record.game.home_team_id == home_team_id
+        and record.game.away_team_id == away_team_id
+        and abs(record.game.scheduled_start_utc - kickoff) <= KICKOFF_MATCH_SAME_WEEK
+    )
+    if len(week_matches) == 1:
+        logger.warning(
+            "KICKOFF_MISMATCH: matched Odds API event to the only same-week game: "
+            "game_id=%s, %s@%s, schedule_kickoff=%s, provider_kickoff=%s, offset=%s",
+            week_matches[0].game.game_id,
+            away_team_id,
+            home_team_id,
+            week_matches[0].game.scheduled_start_utc.isoformat(),
+            kickoff.isoformat(),
+            abs(week_matches[0].game.scheduled_start_utc - kickoff),
+        )
+        return week_matches[0]
 
     raise ValueError(
         "Odds API event did not match exactly one canonical schedule game by teams and kickoff"

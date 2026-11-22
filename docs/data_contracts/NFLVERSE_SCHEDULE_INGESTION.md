@@ -56,3 +56,17 @@ point-in-time movement, and cannot satisfy the exact 15-cell direct-quote contra
 - `uv run mypy`
 - `uv run python -m pytest`
 - `uv run gbsv-nfl ingest schedule --season 2026`
+
+## Kickoff reconciliation (2026-11-21)
+
+nflverse can lag a league time change. For games that are not final and kick off between 6
+hours ago and 10 days from now, `NflverseSchedules.fetch` compares each kickoff with the ESPN
+scoreboard for the same season type and week (`providers/espn_schedule.py`).
+- When ESPN lists exactly one game with the same home and away teams at a different time,
+  ESPN's kickoff becomes `scheduled_start_utc`. The record is flagged
+  `kickoff_reconciled_espn` and `KICKOFF_RECONCILED` is logged.
+- No match, an ambiguous match, or an ESPN error keeps the nflverse kickoff.
+- The Odds API matcher also accepts the only same-teams game within 4 days when the kickoff
+  differs by more than 30 minutes, and logs `KICKOFF_MISMATCH`.
+
+See `docs/audits/KICKOFF_RECONCILIATION_2026-11-21.md`.

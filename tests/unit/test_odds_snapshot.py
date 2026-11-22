@@ -70,14 +70,28 @@ def test_event_match_requires_canonical_teams_and_kickoff_tolerance() -> None:
 
 
 def test_event_match_rejects_ambiguous_or_distant_kickoff() -> None:
+    # Two same-teams games in the week window, both > 30 minutes off: ambiguous.
+    record1 = _schedule_record()
+    game2 = record1.game.model_copy(
+        update={
+            "game_id": "game-2",
+            "scheduled_start_utc": datetime(2026, 9, 11, 0, 15, tzinfo=UTC),
+        }
+    )
+    record2 = cast(NflverseScheduleRecord, SimpleNamespace(game=game2))
     event = {
         "home_team": "Seattle Seahawks",
         "away_team": "New England Patriots",
-        "commence_time": "2026-09-10T00:46:00Z",  # 31 minutes after scheduled
+        "commence_time": "2026-09-10T12:15:00Z",
     }
 
     with pytest.raises(ValueError, match="exactly one"):
-        _match_event_to_schedule(event, (_schedule_record(),))
+        _match_event_to_schedule(event, (record1, record2))
+
+    # Same teams but outside the week window: no match.
+    far = {**event, "commence_time": "2026-09-17T00:15:00Z"}
+    with pytest.raises(ValueError, match="exactly one"):
+        _match_event_to_schedule(far, (_schedule_record(),))
 
 
 def test_event_match_accepts_15_minute_offset_with_relaxed_tolerance() -> None:
@@ -115,16 +129,57 @@ def test_event_match_picks_closest_candidate_when_multiple_within_relaxed_tolera
     assert result.game.game_id == "game-2"
 
 
-def test_event_match_still_rejects_beyond_30_minute_tolerance() -> None:
-    """Events beyond 30-minute tolerance should still be rejected."""
+def test_event_match_beyond_30_minutes_needs_unique_same_week_game(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Beyond 30 minutes, the only same-teams game in the week matches and is logged."""
     event = {
         "home_team": "Seattle Seahawks",
         "away_team": "New England Patriots",
         "commence_time": "2026-09-10T00:46:00Z",  # 31 minutes after scheduled 00:15
     }
 
-    with pytest.raises(ValueError, match="exactly one"):
-        _match_event_to_schedule(event, (_schedule_record(),))
+    with caplog.at_level("WARNING"):
+        result = _match_event_to_schedule(event, (_schedule_record(),))
+    assert result.game.game_id == "game-1"
+    assert "KICKOFF_MISMATCH" in caplog.text
+
+
+def _game(game_id: str, home: str, away: str, kickoff: datetime) -> NflverseScheduleRecord:
+    game = CanonicalGame(
+        game_id=game_id,
+        season=2026,
+        season_type="REG",
+        week=11,
+        scheduled_start_utc=kickoff,
+        home_team_id=home,
+        away_team_id=away,
+        status=GameStatus.SCHEDULED,
+        created_at_utc=datetime(2026, 11, 1, tzinfo=UTC),
+        updated_at_utc=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    return cast(NflverseScheduleRecord, SimpleNamespace(game=game))
+
+
+def test_event_match_handles_swapped_kickoffs_jax_nyg_pit_phi() -> None:
+    """2026-11-22: nflverse had JAX@NYG 18:00Z / PIT@PHI 21:25Z; the league swapped them."""
+    schedule = (
+        _game("jax-nyg", "NYG", "JAX", datetime(2026, 11, 22, 18, 0, tzinfo=UTC)),
+        _game("pit-phi", "PHI", "PIT", datetime(2026, 11, 22, 21, 25, tzinfo=UTC)),
+        _game("lv-den", "DEN", "LV", datetime(2026, 11, 22, 21, 25, tzinfo=UTC)),
+    )
+    pit_phi = {
+        "home_team": "Philadelphia Eagles",
+        "away_team": "Pittsburgh Steelers",
+        "commence_time": "2026-11-22T18:00:00Z",
+    }
+    jax_nyg = {
+        "home_team": "New York Giants",
+        "away_team": "Jacksonville Jaguars",
+        "commence_time": "2026-11-22T21:25:00Z",
+    }
+    assert _match_event_to_schedule(pit_phi, schedule).game.game_id == "pit-phi"
+    assert _match_event_to_schedule(jax_nyg, schedule).game.game_id == "jax-nyg"
 
 
 def test_select_upcoming_events_logs_unmatched_events(caplog: pytest.LogCaptureFixture) -> None:

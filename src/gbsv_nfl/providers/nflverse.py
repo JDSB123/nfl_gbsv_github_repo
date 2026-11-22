@@ -216,8 +216,19 @@ class NflverseSchedules:
         *,
         client: httpx.Client | None = None,
         timeout_seconds: float = 30.0,
+        espn_client: httpx.Client | None = None,
+        reconcile_kickoffs: bool | None = None,
     ) -> None:
         self._raw_store = raw_store
+        # ESPN kickoff reconciliation (providers/espn_schedule.py). On by default for the
+        # production client; an injected nflverse client (tests, replays) turns it off
+        # unless an ESPN client is injected too.
+        self._reconcile = (
+            reconcile_kickoffs
+            if reconcile_kickoffs is not None
+            else (client is None or espn_client is not None)
+        )
+        self._espn_client = espn_client
         self._client = client or create_resilient_instrumented_client(
             timeout=timeout_seconds,
             max_retries=3,
@@ -299,7 +310,27 @@ class NflverseSchedules:
             columns=columns,
         )
         records = normalize_schedule_csv(csv_payload, season=season, artifact=artifact)
+        if self._reconcile:
+            records = self._reconcile_kickoffs(records)
         return NflverseScheduleIngestion(artifact=artifact, season=season, records=records)
+
+    def _reconcile_kickoffs(
+        self, records: tuple[NflverseScheduleRecord, ...]
+    ) -> tuple[NflverseScheduleRecord, ...]:
+        from gbsv_nfl.providers.espn_schedule import reconcile_with_espn
+
+        try:
+            if self._espn_client is None:
+                self._espn_client = create_resilient_instrumented_client(
+                    timeout=10.0,
+                    max_retries=1,
+                    follow_redirects=True,
+                    headers={"User-Agent": "gbsv-nfl-schedule-ingestion/0.1"},
+                )
+            return reconcile_with_espn(records, self._espn_client)
+        except Exception as error:  # fail open: keep the nflverse kickoffs
+            logger.warning("ESPN kickoff reconciliation failed: %s", error)
+            return records
 
     def _get_stale_cache(self) -> _CommitCacheEntry | None:
         """Get cached commit even if expired, for stale-while-error fallback."""
