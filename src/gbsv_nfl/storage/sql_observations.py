@@ -511,7 +511,9 @@ class SqlObservationStore:
         rows = tuple(observations)
         if not rows:
             return ObservationWriteResult(inserted_count=0, duplicate_count=0)
-        
+        import time
+
+        started = time.monotonic()
         conn = self._get_connection()
         cursor = conn.cursor()
         
@@ -586,7 +588,11 @@ class SqlObservationStore:
                 duplicate_count += 1
         
         conn.commit()
-        if inserted_count:
+        # The typed MERGE already wrote quote_ts with the same TRY_CONVERT of the same
+        # timestamp string the fill would read back, so a post-insert UPDATE could only
+        # rewrite NULL with NULL -- yet it scanned every row of the quote date (one per
+        # event, per capture). Fill only for stores without typed columns in the MERGE.
+        if inserted_count and not typed:
             try:
                 self._fill_typed_for_dates(
                     cursor, (o.provider_timestamp_utc.date().isoformat() for o in rows)
@@ -597,6 +603,13 @@ class SqlObservationStore:
                 with contextlib.suppress(Exception):
                     conn.rollback()
 
+        logger.info(
+            "SQL_PERSIST: rows=%d inserted=%d duplicate=%d elapsed_s=%.1f",
+            len(rows),
+            inserted_count,
+            duplicate_count,
+            time.monotonic() - started,
+        )
         return ObservationWriteResult(
             inserted_count=inserted_count,
             duplicate_count=duplicate_count,
@@ -699,6 +712,42 @@ class SqlObservationStore:
         
         rows = cursor.fetchall()
         return tuple(OddsObservation.model_validate_json(row[0]) for row in rows)
+
+    def count_between_utc(self, start_utc: datetime, end_utc: datetime) -> int:
+        """Exact ``len(between_utc(start, end))`` without reading observation JSON.
+
+        ``check_odds_freshness`` only needs to know whether any quote exists in the
+        last few hours; materialising the whole window read every row of the UTC date
+        (~300 s per call on the serverless store). With the typed columns and the
+        quote_ts index this is an index-range count, plus the (normally empty) rows
+        whose typed columns are still NULL, read from canonical JSON.
+        """
+        if start_utc.tzinfo is None or end_utc.tzinfo is None:
+            raise ValueError("between_utc requires timezone-aware bounds")
+        start = start_utc.astimezone(UTC)
+        end = end_utc.astimezone(UTC)
+        if end < start:
+            raise ValueError("between_utc requires start_utc <= end_utc")
+        cursor = self._get_connection().cursor()
+        if not (self._typed_columns_exist(cursor) and self.readiness_index_ready(cursor)):
+            return sum(1 for _ in self.iter_between_utc(start, end))
+        bounds = (start.isoformat(), end.isoformat())
+        typed = cursor.execute(
+            "SELECT COUNT_BIG(*) FROM odds_observations "
+            f"WITH (INDEX({self.READINESS_INDEX})) "
+            "WHERE quote_ts >= CONVERT(datetimeoffset(7), ?, 127) "
+            "AND quote_ts <= CONVERT(datetimeoffset(7), ?, 127)",
+            bounds,
+        ).fetchone()
+        untyped = cursor.execute(
+            "SELECT COUNT_BIG(*) FROM odds_observations WHERE quote_ts IS NULL "
+            "AND provider_timestamp_date >= ? AND provider_timestamp_date <= ? "
+            "AND TRY_CONVERT(datetimeoffset(7), "
+            "JSON_VALUE(observation_json, '$.provider_timestamp_utc'), 127) "
+            "BETWEEN CONVERT(datetimeoffset(7), ?, 127) AND CONVERT(datetimeoffset(7), ?, 127)",
+            (start.date().isoformat(), end.date().isoformat(), *bounds),
+        ).fetchone()
+        return int(typed[0] if typed else 0) + int(untyped[0] if untyped else 0)
 
     def between_utc(
         self,

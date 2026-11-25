@@ -379,18 +379,32 @@ def _hydrate_wanted(name: str) -> bool:
     return name not in _HYDRATE_SKIP_NAMES and not name.startswith(_HYDRATE_SKIP_PREFIXES)
 
 
-def _list_blob_etags(client: BlobContainer) -> list[tuple[str, str | None, int]]:
-    """(name, etag, size); etag None/size 0 when the client cannot list properties."""
+def _list_blob_etags(
+    client: BlobContainer, prefixes: tuple[str, ...] | None = None
+) -> list[tuple[str, str | None, int]]:
+    """(name, etag, size); etag None/size 0 when the client cannot list properties.
+
+    ``prefixes`` lists only those name prefixes (server-side ``name_starts_with``)
+    instead of the whole container: the container holds ~84k blobs (77k raw odds
+    payloads), and a full listing is ~17 pages / 25-30 s per call.
+    """
     container_client = getattr(client, "container_client", None)
     list_fn = getattr(container_client, "list_blobs", None)
     if callable(list_fn):
         try:
-            return [
-                (str(b.name), str(b.etag) if b.etag else None, int(b.size or 0)) for b in list_fn()
-            ]
+            blobs: list[Any] = []
+            if prefixes is None:
+                blobs.extend(list_fn())
+            else:
+                for prefix in prefixes:
+                    blobs.extend(list_fn(name_starts_with=prefix))
+            return [(str(b.name), str(b.etag) if b.etag else None, int(b.size or 0)) for b in blobs]
         except Exception:  # pragma: no cover - fall back to names only
             logger.warning("blob property listing failed; hydrating by name", exc_info=True)
-    return [(name, None, 0) for name in client.list_blobs()]
+    names = client.list_blobs()
+    if prefixes is not None:
+        names = (n for n in names if n.startswith(prefixes))
+    return [(name, None, 0) for name in names]
 
 
 _ETAG_MANIFEST = ".hydrate_etags.json"
@@ -447,6 +461,9 @@ PICKS_SMALL_PREFIXES: tuple[str, ...] = (
 # The pick card reads odds from the configured store (Azure SQL in production);
 # the frozen SQLite copy is no longer hydrated for it.
 PICKS_NAMES: frozenset[str] = frozenset()
+# Server-side listing prefixes for the picks profile: everything picks_blob_filter can
+# select (its small prefixes, PICKS_NAMES and the pipeline/<date>/ artifacts).
+PICKS_LIST_PREFIXES: tuple[str, ...] = (*PICKS_SMALL_PREFIXES, *sorted(PICKS_NAMES), "pipeline/")
 
 
 def picks_blob_filter(names: list[str]) -> set[str]:
@@ -490,7 +507,7 @@ def hydrate_data_dir(
     count = 0
     small: list[tuple[str, str | None]] = []
     downloaded = 0
-    listing = _list_blob_etags(client)
+    listing = _list_blob_etags(client, PICKS_LIST_PREFIXES if profile == "picks" else None)
     allowed: set[str] | None = None
     if profile == "picks":
         allowed = picks_blob_filter([name for name, _, _ in listing])

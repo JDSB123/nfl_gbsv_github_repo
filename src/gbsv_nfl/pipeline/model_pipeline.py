@@ -159,13 +159,18 @@ def check_odds_freshness(
 ) -> bool:
     """Check if stored odds are fresh enough."""
     cutoff = now_utc - timedelta(hours=freshness_hours)
-    recent = obs_store.between_utc(cutoff, now_utc)
-    
-    if not recent:
+    counter = getattr(obs_store, "count_between_utc", None)
+    if callable(counter):
+        # Count only (SQL: index range); never materialise the window's observations.
+        count = int(counter(cutoff, now_utc))
+    else:
+        count = len(obs_store.between_utc(cutoff, now_utc))
+
+    if not count:
         logger.warning("No odds observations found in last %d hours", freshness_hours)
         return False
-    
-    logger.info("Found %d recent odds observations (last %d hours)", len(recent), freshness_hours)
+
+    logger.info("Found %d recent odds observations (last %d hours)", count, freshness_hours)
     return True
 
 

@@ -104,6 +104,35 @@ def attach_closing_lines(
     return updated_count
 
 
+def closing_quotes_needed(records: Sequence[BetRecord]) -> bool:
+    """Whether ``attach_closing_lines`` could change any of ``records``.
+
+    A record is skipped there when it already has a final same-book CLV, and it can
+    only use quotes when its side is known or reconstructible
+    (``recover_legacy_selection_side`` needs an integer entry price and, except for
+    moneylines, an entry line). When no record qualifies the game's quotes are never
+    read: the nightly enrichment read ~3-5 min of SQL per game for records that could
+    not be closed (2026-11: every record is a ``N/A`` blocked cell with no price).
+    """
+    for record in records:
+        if record.clv_method == CLV_METHOD and record.closing_source != "board_last_publish":
+            continue
+        try:
+            sides = market_sides(Market(record.market))
+            Segment(record.segment)
+        except ValueError:
+            continue
+        if record.selection_side is not None:
+            if record.selection_side in sides:
+                return True
+            continue
+        if not isinstance(record.american_price, int):
+            continue
+        if Market(record.market) is Market.MONEYLINE or record.line is not None:
+            return True
+    return False
+
+
 def recover_legacy_selection_side(
     record: BetRecord,
     observations: Sequence[OddsObservation],
