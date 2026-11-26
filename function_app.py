@@ -2365,7 +2365,7 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
     from gbsv_nfl.batch.aca_runner import batch_runner
 
     if batch_runner() == "aca":
-        _dispatch_batch_job("model", "Model pipeline timer")
+        _dispatch_or_fallback("model", "Model pipeline timer", run_model_pipeline_once)
         return
     run_model_pipeline_once()
 
@@ -2449,7 +2449,7 @@ def model_train_timer(timer: func.TimerRequest) -> None:
         logger.info("Model train timer skipped: decoupled training disabled")
         return
     if batch_runner() == "aca":
-        _dispatch_batch_job("train", "Model train timer")
+        _dispatch_or_fallback("train", "Model train timer", run_model_training_once)
         return
     run_model_training_once()
 
@@ -2500,6 +2500,42 @@ def run_model_training_once(*, runner: str = "function") -> str:
         record_model_run_duration(
             "model_train_timer", time.monotonic() - started, status=status, windows=windows
         )
+
+
+def _dispatch_or_fallback(kind: str, label: str, run_in_process: Any) -> None:
+    """Start the job; if the dispatch itself cannot run (config, ARM, permission), run
+    the body in-process under the same lease so serving never stops, then raise so the
+    timer-failure alert reports the broken dispatch."""
+    from gbsv_nfl.batch.aca_runner import BatchJobFailedError
+
+    try:
+        _dispatch_batch_job(kind, label)
+        return
+    except BatchJobFailedError:
+        raise
+    except Exception as error:
+        logger.error(
+            "BATCH_DISPATCH_FAILED: %s could not start the %s job (%s); running in-process",
+            label,
+            kind,
+            safe_error_text(error),
+            extra={"custom_dimensions": {"alert": "pipeline_timer_failure"}},
+        )
+        dispatch_error = error
+    run_in_process()
+    raise RuntimeError(f"{label}: Container Apps dispatch failed; ran in-process") from (
+        dispatch_error
+    )
+
+
+@app.route(route="api/admin/batch-preflight", methods=["GET"])
+def admin_batch_preflight(req: func.HttpRequest) -> func.HttpResponse:
+    """Read-only Container Apps cutover check (names and statuses only; starts nothing)."""
+    del req
+    from gbsv_nfl.batch.aca_runner import batch_preflight
+
+    report = batch_preflight()
+    return _json_response(report, 200 if report.get("ok") else 503)
 
 
 def _dispatch_batch_job(kind: str, label: str) -> None:

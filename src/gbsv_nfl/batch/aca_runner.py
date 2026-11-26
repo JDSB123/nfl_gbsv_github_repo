@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -71,17 +72,34 @@ def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def resolve_job_target(kind: str) -> AcaJobTarget:
-    """Job for ``kind`` from explicit settings or the Functions platform variables.
+# Pinned live NFL stack (same values as infra/main.parameters.json and pipeline 12).
+# Flex Consumption does not set WEBSITE_RESOURCE_GROUP, and its WEBSITE_OWNER_NAME is
+# "+flex-<hash>-webspace" without the subscription, so the platform variables cannot
+# be relied on (Azure/Azure-Functions#2593).
+DEFAULT_SUBSCRIPTION_ID = "3a1a4a94-45a5-4f7c-8ada-97978221052c"
+DEFAULT_RESOURCE_GROUP = "nfl_gbsv_v1.26_az_rg"
+_GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\Z")
 
-    ``WEBSITE_OWNER_NAME`` is ``<subscription>+<webspace>``; ``WEBSITE_RESOURCE_GROUP``
-    is the app's group. Job names follow ``azcaj-<kind>-<resourceToken>`` where the
-    token is the storage account suffix (``azst<token>``), as in ``jobs.bicep``.
+
+def _platform_subscription() -> str:
+    """Subscription from ``WEBSITE_OWNER_NAME`` (``<sub>+<webspace>``) when GUID-shaped."""
+    candidate = _env("WEBSITE_OWNER_NAME").split("+", 1)[0]
+    return candidate if _GUID.fullmatch(candidate) else ""
+
+
+def resolve_job_target(kind: str) -> AcaJobTarget:
+    """Job for ``kind``: explicit ``NFL_ACA_*`` settings, then platform variables when
+    valid, then the pinned NFL stack. Job names follow ``azcaj-<kind>-<resourceToken>``
+    (token = storage account suffix ``azst<token>``), as in ``infra/aca/jobs.bicep``.
     """
     if kind not in JOB_KINDS:
         raise BatchJobConfigError(f"unknown batch job kind: {kind}")
-    subscription = _env("NFL_ACA_SUBSCRIPTION_ID") or _env("WEBSITE_OWNER_NAME").split("+")[0]
-    resource_group = _env("NFL_ACA_RESOURCE_GROUP") or _env("WEBSITE_RESOURCE_GROUP")
+    subscription = (
+        _env("NFL_ACA_SUBSCRIPTION_ID") or _platform_subscription() or DEFAULT_SUBSCRIPTION_ID
+    )
+    resource_group = (
+        _env("NFL_ACA_RESOURCE_GROUP") or _env("WEBSITE_RESOURCE_GROUP") or DEFAULT_RESOURCE_GROUP
+    )
     job_name = _env(f"NFL_ACA_{kind.upper()}_JOB")
     if not job_name:
         token = _env("NFL_ACA_RESOURCE_TOKEN")
@@ -89,17 +107,10 @@ def resolve_job_target(kind: str) -> AcaJobTarget:
             account = _env("AzureWebJobsStorage__accountName")
             token = account.removeprefix("azst") if account.startswith("azst") else ""
         job_name = f"azcaj-{kind}-{token}" if token else ""
-    missing = [
-        name
-        for name, value in (
-            ("subscription", subscription),
-            ("resource_group", resource_group),
-            ("job_name", job_name),
-        )
-        if not value
-    ]
-    if missing:
-        raise BatchJobConfigError(f"cannot resolve {kind} job target: missing {missing}")
+    if not _GUID.fullmatch(subscription):
+        raise BatchJobConfigError(f"cannot resolve {kind} job target: invalid subscription")
+    if not job_name:
+        raise BatchJobConfigError(f"cannot resolve {kind} job target: missing job_name")
     return AcaJobTarget(subscription, resource_group, job_name)
 
 
@@ -199,3 +210,33 @@ def dispatch_batch_job(
     result.update(action="started", execution=started.get("name"))
     logger.info("BATCH_JOB_STARTED: %s execution=%s", target.job_name, started.get("name"))
     return result
+
+
+def batch_preflight(*, client: AcaJobsClient | None = None) -> dict[str, Any]:
+    """Read-only cutover check from the Functions host: runner, resolved targets, and
+    a ``list executions`` call per job with the Functions identity (proves the
+    Container Apps Jobs Operator grant). Never starts anything."""
+    report: dict[str, Any] = {"runner": batch_runner(), "jobs": {}}
+    ok = True
+    for kind in JOB_KINDS:
+        entry: dict[str, Any] = {}
+        try:
+            target = resolve_job_target(kind)
+            entry.update(job=target.job_name, resource_group=target.resource_group)
+            client = client or AcaJobsClient()
+            executions = sorted(client.list_executions(target), key=_start_time, reverse=True)
+            entry.update(
+                arm_read="ok",
+                executions=len(executions),
+                latest_status=_status(executions[0]) if executions else None,
+                active=sum(1 for item in executions if _status(item) in ACTIVE_STATES),
+            )
+        except Exception as error:
+            ok = False
+            entry.update(arm_read="failed", error=type(error).__name__)
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            if status is not None:
+                entry["http_status"] = status
+        report["jobs"][kind] = entry
+    report["ok"] = ok
+    return report

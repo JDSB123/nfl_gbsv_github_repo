@@ -53,29 +53,97 @@ def test_resolve_job_target_from_functions_platform_env(monkeypatch: pytest.Monk
         "NFL_ACA_RESOURCE_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("WEBSITE_OWNER_NAME", "sub-1+rg-1-CentralUSwebspace-Linux")
+    monkeypatch.setenv(
+        "WEBSITE_OWNER_NAME", "11111111-2222-3333-4444-555555555555+rg-1-CentralUSwebspace-Linux"
+    )
     monkeypatch.setenv("WEBSITE_RESOURCE_GROUP", "rg-1")
     monkeypatch.setenv("AzureWebJobsStorage__accountName", "azsttok12")
     target = resolve_job_target("train")
-    assert target == AcaJobTarget("sub-1", "rg-1", "azcaj-train-tok12")
+    assert target == AcaJobTarget(
+        "11111111-2222-3333-4444-555555555555", "rg-1", "azcaj-train-tok12"
+    )
     assert target.resource_id.endswith("/providers/Microsoft.App/jobs/azcaj-train-tok12")
 
     monkeypatch.setenv("NFL_ACA_MODEL_JOB", "custom-model")
     assert resolve_job_target("model").job_name == "custom-model"
 
 
-def test_resolve_job_target_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_job_target_on_flex_consumption(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flex sets WEBSITE_OWNER_NAME to '+flex-<hash>-webspace' and no resource group."""
     for name in (
         "NFL_ACA_SUBSCRIPTION_ID",
-        "WEBSITE_OWNER_NAME",
         "NFL_ACA_RESOURCE_GROUP",
         "WEBSITE_RESOURCE_GROUP",
+        "NFL_ACA_MODEL_JOB",
+        "NFL_ACA_RESOURCE_TOKEN",
     ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WEBSITE_OWNER_NAME", "+flex-99ddf98v18fee2c3d86cb4d0f3757309-webspace")
+    monkeypatch.setenv("AzureWebJobsStorage__accountName", "azstw4mvyt43ca5us")
+    target = resolve_job_target("model")
+    assert target == AcaJobTarget(
+        aca_runner.DEFAULT_SUBSCRIPTION_ID,
+        aca_runner.DEFAULT_RESOURCE_GROUP,
+        "azcaj-model-w4mvyt43ca5us",
+    )
+
+
+def test_resolve_job_target_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("NFL_ACA_MODEL_JOB", "NFL_ACA_RESOURCE_TOKEN", "AzureWebJobsStorage__accountName"):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(BatchJobConfigError):
         resolve_job_target("model")
     with pytest.raises(BatchJobConfigError):
         resolve_job_target("bogus")
+    monkeypatch.setenv("NFL_ACA_MODEL_JOB", "j")
+    monkeypatch.setenv("NFL_ACA_SUBSCRIPTION_ID", "not-a-guid")
+    with pytest.raises(BatchJobConfigError):
+        resolve_job_target("model")
+
+
+def test_dispatch_failure_falls_back_in_process_then_alerts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import function_app as fa
+
+    ran: list[str] = []
+
+    def broken(kind: str, label: str) -> None:
+        raise aca_runner.BatchJobConfigError("no target")
+
+    monkeypatch.setattr(fa, "_dispatch_batch_job", broken)
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        fa._dispatch_or_fallback("model", "Model pipeline timer", lambda: ran.append("body"))
+    assert ran == ["body"]
+
+    def failed_previous(kind: str, label: str) -> None:
+        raise aca_runner.BatchJobFailedError("previous failed")
+
+    monkeypatch.setattr(fa, "_dispatch_batch_job", failed_previous)
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_or_fallback("model", "Model pipeline timer", lambda: ran.append("again"))
+    assert ran == ["body"]
+
+
+def test_batch_preflight_reads_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NFL_ACA_SUBSCRIPTION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("NFL_ACA_RESOURCE_GROUP", "rg-1")
+    monkeypatch.setenv("NFL_ACA_RESOURCE_TOKEN", "tok12")
+    calls: list[str] = []
+    client = _client([_execution("e1", "Succeeded", "2026-11-25T10:00:00Z")], calls)
+    report = aca_runner.batch_preflight(client=client)
+    assert report["ok"] is True
+    assert report["jobs"]["model"]["latest_status"] == "Succeeded"
+    assert report["jobs"]["train"]["job"] == "azcaj-train-tok12"
+    assert all(call.startswith("GET") for call in calls)
+
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={})
+
+    denied = AcaJobsClient(lambda: "tkn", transport=httpx.MockTransport(forbidden))
+    report = aca_runner.batch_preflight(client=denied)
+    assert report["ok"] is False
+    assert report["jobs"]["model"]["http_status"] == 403
 
 
 def _client(executions: list[dict[str, Any]], calls: list[str]) -> AcaJobsClient:
