@@ -176,6 +176,43 @@ stages:
                       export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
                       scripts/ado/verify_postdeploy.sh
 
+  - stage: deploy_batch_jobs
+    displayName: Deploy NFL Batch Container Apps Jobs
+    # After the Function release is verified, so jobs always run the same revision.
+    # Dark until the Functions setting NFL_BATCH_RUNNER=aca; rollback = set it to function.
+    dependsOn: verify_production
+    condition: and(succeeded('verify_production'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: deploy_batch_jobs
+        displayName: Build the batch image in ACR and roll the jobs
+        timeoutInMinutes: 60
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download the validated release package
+            inputs:
+              artifact: validation
+              path: $(Pipeline.Workspace)/validation
+
+          - task: AzureCLI@2
+            displayName: Build image and deploy registry, environment and jobs (Bicep)
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export DEPLOYMENT_COMMIT_SHA="$(Build.SourceVersion)"
+                export FUNCTION_PACKAGE="$(Pipeline.Workspace)/validation/gbsv-nfl-function.zip"
+                bash scripts/ado/deploy_batch_jobs.sh
+
   - stage: rollback_gate
     displayName: Rollback Gate
     dependsOn:

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 APPINSIGHTS_CONNECTION_STRING_VAR = "APPLICATIONINSIGHTS_CONNECTION_STRING"
 APPINSIGHTS_AUTH_STRING_VAR = "APPLICATIONINSIGHTS_AUTHENTICATION_STRING"
 OTEL_LOGGER_NAME = "gbsv_nfl.otel"
+OTEL_EXPORT_ALL_LOGS_VAR = "GBSV_NFL_OTEL_EXPORT_ALL_LOGS"
 # Scoring ticks take 20-160 s; a train on the scoring timer took 35-44 min on
 # 2026-11-02. Above this a model run is logged MODEL_RUN_SLOW (alerted in Bicep).
 MODEL_RUN_SLOW_SECONDS = {"model_pipeline_timer": 600.0, "model_train_timer": 3300.0}
@@ -56,10 +57,13 @@ def configure_telemetry() -> bool:
 
         kwargs: dict[str, Any] = {
             "connection_string": os.environ[APPINSIGHTS_CONNECTION_STRING_VAR],
-            # Worker logs already reach App Insights through the Functions host.
-            "logger_name": OTEL_LOGGER_NAME,
             "enable_live_metrics": False,
         }
+        # Worker logs already reach App Insights through the Functions host. Outside
+        # it (Container Apps Jobs) every log must be exported, or MODEL_RUN_* and
+        # PIPELINE_*_FAILED traces would never reach the AppTraces alerts.
+        if not export_all_logs():
+            kwargs["logger_name"] = OTEL_LOGGER_NAME
         credential = _aad_credential()
         if credential is not None:
             kwargs["credential"] = credential
@@ -68,6 +72,29 @@ def configure_telemetry() -> bool:
     except Exception as error:  # telemetry must never block startup
         logger.warning("Failed to configure Azure Monitor OpenTelemetry: %s", type(error).__name__)
     return _telemetry_configured
+
+
+def export_all_logs() -> bool:
+    """True outside the Functions host (``GBSV_NFL_OTEL_EXPORT_ALL_LOGS=true``)."""
+    return os.environ.get(OTEL_EXPORT_ALL_LOGS_VAR, "").strip().lower() in {"1", "true", "yes"}
+
+
+def flush_telemetry(timeout_ms: int = 30_000) -> None:
+    """Flush OpenTelemetry providers before a short-lived process exits. Never raises."""
+    if not _telemetry_configured:
+        return
+    try:
+        from opentelemetry import metrics, trace
+        from opentelemetry._logs import get_logger_provider
+
+        for provider in (trace.get_tracer_provider(), metrics.get_meter_provider(),
+                         get_logger_provider()):
+            flush = getattr(provider, "force_flush", None)
+            if callable(flush):
+                with contextlib.suppress(Exception):
+                    flush(timeout_ms)
+    except Exception as error:
+        logger.warning("Telemetry flush failed: %s", type(error).__name__)
 
 
 def _histogram() -> Any:

@@ -1,0 +1,79 @@
+"""Container Apps Job entrypoint: ``python -m gbsv_nfl.batch_job {model|train|selfcheck}``.
+
+``model`` / ``train`` run the exact Functions timer bodies
+(``function_app.run_model_pipeline_once`` / ``run_model_training_once``) under the
+same blob leases. ``selfcheck`` (alias ``selfcheck-train`` adds training imports) is
+the read-only dark test. Exit code 0 = success or lock held, 1 = failure.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+
+KINDS = ("model", "train", "selfcheck", "selfcheck-train")
+
+
+def _configure_logging() -> None:
+    os.environ.setdefault("GBSV_NFL_OTEL_EXPORT_ALL_LOGS", "true")
+    # Never re-dispatch to Container Apps from inside a job.
+    os.environ["NFL_BATCH_RUNNER"] = "function"
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stdout,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    for noisy in (
+        "azure.core.pipeline.policies.http_logging_policy",
+        "azure.identity",
+        "azure.monitor.opentelemetry.exporter",
+    ):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    kind = (args[0] if args else os.environ.get("NFL_BATCH_JOB_KIND", "selfcheck")).strip()
+    if kind not in KINDS:
+        print(f"unknown batch job kind {kind!r}; expected one of {KINDS}", file=sys.stderr)
+        return 2
+    _configure_logging()
+    logger = logging.getLogger("gbsv_nfl.batch_job")
+    revision = os.environ.get("GBSV_NFL_SOURCE_REVISION", "unknown")
+    logger.info("BATCH_JOB_BEGIN kind=%s revision=%s", kind, revision)
+
+    from gbsv_nfl.telemetry import configure_telemetry, flush_telemetry
+
+    configure_telemetry()
+    code = 1
+    try:
+        if kind.startswith("selfcheck"):
+            from gbsv_nfl.batch.selfcheck import run_selfcheck
+
+            results = run_selfcheck("train" if kind == "selfcheck-train" else "model")
+            ok = all(item.get("ok") for item in results.values())
+            logger.info("SELFCHECK_RESULT ok=%s %s", ok, json.dumps(results, default=str))
+            code = 0 if ok else 1
+        else:
+            import function_app
+
+            runner = (
+                function_app.run_model_pipeline_once
+                if kind == "model"
+                else function_app.run_model_training_once
+            )
+            status = runner(runner="aca")
+            logger.info("BATCH_JOB_END kind=%s status=%s", kind, status)
+            code = 0
+    except Exception:
+        logger.exception("BATCH_JOB_FAILED kind=%s revision=%s", kind, revision)
+        code = 1
+    finally:
+        flush_telemetry()
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

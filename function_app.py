@@ -2358,8 +2358,23 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
     never trains: the daily window and queued train requests run on
     ``model_train_timer``; a stale cached model is served and a train is queued.
 
-    Uses idempotency per window to ensure each window runs exactly once.
-    Runs under distributed lock to prevent concurrent executions.
+    ``NFL_BATCH_RUNNER=aca`` starts the model Container Apps Job instead of running
+    the body in-process; the job runs :func:`run_model_pipeline_once` under the
+    same ``model-pipeline`` lease and writes the same blobs. Default: in-process.
+    """
+    from gbsv_nfl.batch.aca_runner import batch_runner
+
+    if batch_runner() == "aca":
+        _dispatch_batch_job("model", "Model pipeline timer")
+        return
+    run_model_pipeline_once()
+
+
+def run_model_pipeline_once(*, runner: str = "function") -> str:
+    """One scoring tick (windows, pregame odds checkpoint, board) under the lease.
+
+    Shared by the Functions timer and the ``model`` Container Apps Job. Returns
+    ``"succeeded"``, ``"lock_held"`` or ``"skipped"``; raises on failure.
     """
     from gbsv_nfl.pipeline.timers import check_and_run_model_pipeline_windows
 
@@ -2367,19 +2382,19 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
     now = datetime.now(UTC)
     started = time.monotonic()
 
-    logger.info("Model pipeline timer fired: %s", now.isoformat())
+    logger.info("Model pipeline timer fired: %s runner=%s", now.isoformat(), runner)
 
     container = open_container()
     if container is None:
         logger.warning("Model pipeline timer skipped: blob persistence not configured")
-        return
+        return "skipped"
 
     lock = _acquire_model_lock(settings, MODEL_PIPELINE_LOCK_SCOPE, "Model pipeline timer")
     if lock is None:
         record_model_run_duration(
             "model_pipeline_timer", time.monotonic() - started, status="lock_held"
         )
-        return
+        return "lock_held"
 
     status = "failed"
     windows: int | None = None
@@ -2392,6 +2407,7 @@ def model_pipeline_timer(timer: func.TimerRequest) -> None:
             "Model pipeline timer complete: windows_detected=%d",
             result["windows_detected"],
         )
+        return status
     except Exception as error:
         logger.error(
             "PIPELINE_TIMER_FAILED: Critical failure in model pipeline timer execution. "
@@ -2422,6 +2438,26 @@ def model_train_timer(timer: func.TimerRequest) -> None:
     Separate ``model-train`` lease, so a 35-45 min train never blocks the 15-minute
     scoring timer. Skips the train when the checkpoint's input signature is
     unchanged; deferred trains resume from the blob train checkpoint next hour.
+
+    ``NFL_BATCH_RUNNER=aca`` starts the train Container Apps Job (2 vCPU / 4 GiB)
+    instead; it runs :func:`run_model_training_once` under the same lease.
+    """
+    from gbsv_nfl.batch.aca_runner import batch_runner
+    from gbsv_nfl.pipeline.training_schedule import decoupled_training_enabled
+
+    if not decoupled_training_enabled():
+        logger.info("Model train timer skipped: decoupled training disabled")
+        return
+    if batch_runner() == "aca":
+        _dispatch_batch_job("train", "Model train timer")
+        return
+    run_model_training_once()
+
+
+def run_model_training_once(*, runner: str = "function") -> str:
+    """One training tick under the ``model-train`` lease (Functions timer or train job).
+
+    Returns ``"succeeded"``, ``"lock_held"`` or ``"skipped"``; raises on failure.
     """
     from gbsv_nfl.pipeline.timers import check_and_run_model_training
     from gbsv_nfl.pipeline.training_schedule import (
@@ -2431,17 +2467,18 @@ def model_train_timer(timer: func.TimerRequest) -> None:
 
     if not decoupled_training_enabled():
         logger.info("Model train timer skipped: decoupled training disabled")
-        return
+        return "skipped"
     settings = Settings()
     now = datetime.now(UTC)
     started = time.monotonic()
+    logger.info("Model train timer fired: %s runner=%s", now.isoformat(), runner)
     container = open_container()
     if container is None:
         logger.warning("Model train timer skipped: blob persistence not configured")
-        return
+        return "skipped"
     lock = _acquire_model_lock(settings, MODEL_TRAIN_LOCK_SCOPE, "Model train timer")
     if lock is None:
-        return
+        return "lock_held"
     status = "failed"
     windows: int | None = None
     try:
@@ -2449,6 +2486,7 @@ def model_train_timer(timer: func.TimerRequest) -> None:
         windows = int(result["windows_detected"])
         status = "succeeded"
         logger.info("Model train timer complete: windows_detected=%d", windows)
+        return status
     except Exception as error:
         logger.error(
             "PIPELINE_TRAIN_TIMER_FAILED: error=%s",
@@ -2461,6 +2499,32 @@ def model_train_timer(timer: func.TimerRequest) -> None:
         lock.release()
         record_model_run_duration(
             "model_train_timer", time.monotonic() - started, status=status, windows=windows
+        )
+
+
+def _dispatch_batch_job(kind: str, label: str) -> None:
+    """Start the ``kind`` Container Apps Job (NFL_BATCH_RUNNER=aca) and return.
+
+    Skips when an execution is still running (the job's blob lease is the real
+    guard). Raises after starting when the previous execution failed, so the
+    existing ``nfl-gbsv-timer-failures`` alert (failed ``*_timer`` requests) fires
+    for job failures exactly as it does for in-process failures.
+    """
+    from gbsv_nfl.batch.aca_runner import BatchJobFailedError, dispatch_batch_job
+
+    result = dispatch_batch_job(kind)
+    logger.info(
+        "%s dispatched to Container Apps: action=%s job=%s execution=%s previous=%s",
+        label,
+        result.get("action"),
+        result.get("job"),
+        result.get("execution"),
+        result.get("previous_status"),
+    )
+    if result.get("action") == "started" and result.get("previous_status") == "Failed":
+        raise BatchJobFailedError(
+            f"{label}: previous {kind} job execution "
+            f"{result.get('previous_execution')} failed (new execution started)"
         )
 
 

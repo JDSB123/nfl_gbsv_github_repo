@@ -92,6 +92,12 @@ steps:
           --outfile "${{ parameters.artifactStagingDirectory }}/infra/alerts.json"
       fi
       cp infra/*.json "${{ parameters.artifactStagingDirectory }}/infra/"
+      # Container Apps Jobs for model runs and training (scripts/ado/deploy_batch_jobs.sh).
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/infra/aca"
+      for template in registry jobs; do
+        az bicep build --file "infra/aca/${template}.bicep" \
+          --outfile "${{ parameters.artifactStagingDirectory }}/infra/aca/${template}.json"
+      done
     displayName: Compile Bicep
 
   - bash: |
