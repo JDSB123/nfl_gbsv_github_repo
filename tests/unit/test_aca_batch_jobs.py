@@ -327,6 +327,7 @@ def test_bicep_jobs_sizes_identity_and_least_privilege() -> None:
     assert "kind: 'model', cpu: json('1.0'), memory: '2Gi'" in jobs
     assert "kind: 'train', cpu: json('2.0'), memory: '4Gi'" in jobs
     assert "triggerType: 'Manual'" in jobs
+    assert "{ name: 'GBSV_NFL_TRAIN_BUDGET_MINUTES', value: '170' }" in jobs
     assert "b9a307c4-5aa3-4b52-ba60-2b17c136cd7b" in jobs  # Container Apps Jobs Operator
     assert "keyVaultUrl" in jobs and "secretRef: 'the-odds-api-key'" in jobs
     assert "{ name: 'NFL_BATCH_RUNNER', value: 'function' }" in jobs

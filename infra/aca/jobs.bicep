@@ -100,6 +100,14 @@ var jobSpecs = [
   { name: 'azcaj-train-${resourceToken}', kind: 'train', cpu: json('2.0'), memory: '4Gi', timeout: 10800 }
 ]
 
+// Per-kind env. Training may use the 3 h job timeout (owner-approved 2026-11-25 11:52 PM
+// ET): 170 min train budget leaves 10 min to checkpoint and publish before the replica
+// timeout. The Functions default stays 40 min (GBSV_NFL_TRAIN_BUDGET_MINUTES unset).
+var kindEnv = {
+  model: []
+  train: [ { name: 'GBSV_NFL_TRAIN_BUDGET_MINUTES', value: '170' } ]
+}
+
 resource jobs 'Microsoft.App/jobs@2024-03-01' = [for spec in jobSpecs: {
   name: spec.name
   location: location
@@ -142,7 +150,7 @@ resource jobs 'Microsoft.App/jobs@2024-03-01' = [for spec in jobSpecs: {
           env: concat(commonEnv, [
             { name: 'NFL_BATCH_JOB_KIND', value: spec.kind }
             { name: 'OTEL_SERVICE_NAME', value: 'nfl-batch-${spec.kind}' }
-          ])
+          ], kindEnv[spec.kind])
         }
       ]
     }
