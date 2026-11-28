@@ -22,6 +22,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.logging_redact import redact_any
 
 logger = logging.getLogger(__name__)
@@ -77,20 +78,22 @@ def enqueue_request(
 ) -> dict[str, Any]:
     if mode not in VALID_MODES:
         raise ValueError(f"mode must be one of {sorted(VALID_MODES)}")
-    request_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+    now = ensure_utc(now, "now")
+    request_id = f"{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
     request: dict[str, Any] = {
         "request_id": request_id,
         "mode": mode,
         "season": season,
         "force": force,
-        "requested_utc": now.astimezone(UTC).isoformat(),
+        "requested_utc": now.isoformat(),
     }
     if resume:
         # Queued by the timer after a deferred train; skipped if a newer train lands.
         request["resume"] = True
     if window_key is not None:
         request["window_key"] = window_key
-        request["idempotency_date_utc"] = (idempotency_date or now).astimezone(UTC).isoformat()
+        idempotency = ensure_utc(idempotency_date or now, "idempotency_date")
+        request["idempotency_date_utc"] = idempotency.isoformat()
     if publication_retry:
         request["publication_retry"] = True
     container.upload_blob(f"{PENDING}{request_id}.json", json.dumps(request).encode())

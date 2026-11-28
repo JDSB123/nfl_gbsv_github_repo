@@ -10,10 +10,35 @@ kickoffs render as CST without any manual offset bookkeeping.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 CENTRAL_ZONE = ZoneInfo("America/Chicago")
+
+
+def ensure_utc(instant: datetime, name: str = "timestamp") -> datetime:
+    """Return a timezone-aware ``instant`` converted to UTC; reject naive datetimes.
+
+    ``datetime.astimezone`` silently reads a naive value as the *host's* local time, so
+    the same replay would use different cutoffs on UTC and non-UTC hosts. Every
+    caller-supplied instant (``as_of``, ``now``, kickoff, capture time) must carry an
+    explicit offset.
+    """
+    if instant.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware (UTC)")
+    return instant.astimezone(UTC)
+
+
+def parse_utc(text: str) -> datetime:
+    """Parse a stored ISO-8601 timestamp deterministically as UTC.
+
+    Stored ``*_utc`` fields are UTC by contract; a value persisted without an offset
+    (or with a trailing ``Z``) is read as UTC, never as host-local time.
+    """
+    parsed = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    if parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def to_central(instant: datetime) -> datetime:

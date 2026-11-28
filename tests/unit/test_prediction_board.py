@@ -105,7 +105,7 @@ def test_locked_families_and_staking_gate() -> None:
 
 
 def test_prediction_cells_always_fifteen() -> None:
-    as_of = datetime(2026, 8, 31, tzinfo=UTC)
+    as_of = datetime(2026, 8, 30, 20, tzinfo=UTC)  # 5 h after the 15:00 quote
     away = _quote().model_copy(
         update={"observation_id": "obs-away", "side": "New England Patriots"}
     )

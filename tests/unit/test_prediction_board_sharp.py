@@ -52,7 +52,8 @@ def test_prediction_cell_exposes_sharp_vs_square() -> None:
             _quote("bovada", -3.0, -110, 8),
             _quote("draftkings", -3.0, -108, 7),
         ),
-        as_of_utc=datetime(2026, 8, 31, tzinfo=UTC),
+        # Within the 8 h quote-freshness limit of the 15:00-15:08 quotes.
+        as_of_utc=datetime(2026, 8, 30, 20, tzinfo=UTC),
     )
     fg_spread = next(
         cell

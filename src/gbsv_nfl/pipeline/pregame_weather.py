@@ -16,6 +16,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.canonical.venues import resolve_venue
 from gbsv_nfl.domain.models import GameStatus
 from gbsv_nfl.providers.virtual_crossing import VirtualCrossing, normalize_weather_response
@@ -47,7 +48,7 @@ def snapshot_blob_name(season: int, game_id: str) -> str:
 
 def due_games(records: Any, now_utc: datetime) -> list[Any]:
     """Scheduled games whose kickoff is 22-26 h after ``now_utc``."""
-    now = now_utc.astimezone(UTC)
+    now = ensure_utc(now_utc, "now_utc")
     return [
         record
         for record in records
@@ -72,7 +73,7 @@ def build_snapshot(
     venue_id: str,
     captured_at_utc: datetime,
 ) -> dict[str, Any]:
-    kickoff = record.game.scheduled_start_utc.astimezone(UTC)
+    kickoff = ensure_utc(record.game.scheduled_start_utc, "scheduled_start_utc")
     raw_ref = getattr(response, "raw_payload_ref", None) or ""
     data = getattr(response, "data", response)
     observations = normalize_weather_response(
@@ -85,7 +86,7 @@ def build_snapshot(
                 gusts[int(hour["datetimeEpoch"])] = hour.get("windgust")
     hours = [
         {
-            "forecast_for_utc": obs.observed_at_utc.astimezone(UTC).isoformat(),
+            "forecast_for_utc": ensure_utc(obs.observed_at_utc, "observed_at_utc").isoformat(),
             "temp_f": obs.temp,
             "wind_mph": obs.wind,
             "wind_gust_mph": gusts.get(int(obs.observed_at_utc.timestamp())),
@@ -104,7 +105,7 @@ def build_snapshot(
         "home_team_id": record.game.home_team_id,
         "away_team_id": record.game.away_team_id,
         "kickoff_utc": kickoff.isoformat(),
-        "captured_at_utc": captured_at_utc.astimezone(UTC).isoformat(),
+        "captured_at_utc": ensure_utc(captured_at_utc, "captured_at_utc").isoformat(),
         "lead_hours": round((kickoff - captured_at_utc).total_seconds() / 3600, 2),
         "venue_id": venue_id,
         "roof": getattr(roof, "value", roof),

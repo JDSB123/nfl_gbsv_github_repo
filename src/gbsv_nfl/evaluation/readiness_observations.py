@@ -18,6 +18,7 @@ from contextlib import closing
 from datetime import UTC, date, datetime
 from typing import Any
 
+from gbsv_nfl.canonical.clock import parse_utc
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, Market, Segment
 from gbsv_nfl.evaluation.coverage import (
     EventBookCoverageReport,
@@ -289,8 +290,8 @@ def _aggregate_rows(rows: Iterable[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     for game, source, book, segment, market, ts in rows:
         if any(v is None for v in (game, source, book, segment, market, ts)):
             raise ValueError("SQL observation summary contains missing required fields")
-        when = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-        key = (game, source, book, when.astimezone(UTC).date().isoformat(), segment, market)
+        when = parse_utc(str(ts))  # SQL datetime2 values arrive offset-less but are UTC
+        key = (game, source, book, when.date().isoformat(), segment, market)
         entry = groups.get(key)
         if entry is None:
             groups[key] = [1, when, str(ts)]

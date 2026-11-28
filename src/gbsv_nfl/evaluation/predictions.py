@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from gbsv_nfl.canonical.bookmakers import book_class
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, EXPECTED_CELLS_PER_GAME, Market, Segment
 from gbsv_nfl.domain.models import (
     AvailabilityStatus,
@@ -141,7 +142,7 @@ def build_prediction_cells(
     as_of_utc: datetime | None = None,
     model_version: str = MODEL_VERSION,
 ) -> tuple[PredictionCell, ...]:
-    as_of = (as_of_utc or datetime.now(UTC)).astimezone(UTC)
+    as_of = ensure_utc(as_of_utc, "as_of_utc") if as_of_utc is not None else datetime.now(UTC)
     states = build_game_cells(game, observations, as_of_utc=as_of)
     if len(states) != EXPECTED_CELLS_PER_GAME:
         raise RuntimeError("prediction board must contain exactly 15 cells")

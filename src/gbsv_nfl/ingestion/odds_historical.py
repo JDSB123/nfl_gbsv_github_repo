@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.domain.models import DroppedQuote, OddsObservation
 from gbsv_nfl.ingestion.odds_snapshot import KICKOFF_MATCH_TOLERANCE
@@ -83,7 +84,7 @@ def ingest_historical_featured_snapshot(
         dropped.extend(normalized.dropped)
     silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
-        as_of_utc=as_of_utc.astimezone(UTC),
+        as_of_utc=ensure_utc(as_of_utc, "as_of_utc"),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
         requested_markets=markets,
         event_count=len(events),
@@ -170,7 +171,7 @@ def remaining_quota(quota: dict[str, str]) -> int | None:
 
 
 def quote_dates(as_of_utc: datetime) -> date:
-    return as_of_utc.astimezone(UTC).date()
+    return ensure_utc(as_of_utc, "as_of_utc").date()
 
 
 def _payload_market_keys(events: list[Any]) -> set[str]:
@@ -269,7 +270,7 @@ def _ingest_event_list(
         dropped.extend(normalized.dropped)
     silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
-        as_of_utc=as_of_utc.astimezone(UTC),
+        as_of_utc=ensure_utc(as_of_utc, "as_of_utc"),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
         requested_markets=markets,
         event_count=len(events),
@@ -349,7 +350,7 @@ def _ingest_period_event_level(
         dropped.extend(normalized.dropped)
     silver = observation_store.persist_normalized(observations, dropped)
     return HistoricalOddsIngestion(
-        as_of_utc=as_of_utc.astimezone(UTC),
+        as_of_utc=ensure_utc(as_of_utc, "as_of_utc"),
         snapshot_timestamp=str(snapshot_timestamp) if snapshot_timestamp else None,
         requested_markets=markets,
         event_count=len(event_ids),

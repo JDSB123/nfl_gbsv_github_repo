@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.storage.weather import WeatherStore
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ def write_snapshot(
     ingestion per venue/hour.
     """
     store = WeatherStore(data_dir)
-    now = now.astimezone(UTC)
+    now = ensure_utc(now, "now")
     sources: list[Any] = list(carry)
     target = pipeline_dir / SNAPSHOT_NAME
     if target.exists():
@@ -97,7 +98,7 @@ def write_snapshot(
         return None
     latest: dict[tuple[str, datetime], Any] = {}
     for obs in sources:
-        observed = obs.observed_at_utc.astimezone(UTC)
+        observed = ensure_utc(obs.observed_at_utc, "observed_at_utc")
         if obs.ingested_at_utc > now or observed < now - KEEP_PAST:
             continue
         key = (obs.venue_id, observed)
@@ -107,7 +108,7 @@ def write_snapshot(
     rows = [
         {
             "venue_id": o.venue_id,
-            "observed_at_utc": o.observed_at_utc.astimezone(UTC).isoformat(),
+            "observed_at_utc": ensure_utc(o.observed_at_utc, "observed_at_utc").isoformat(),
             "ingested_at_utc": o.ingested_at_utc.isoformat(),
             "temp": o.temp,
             "wind": o.wind,
@@ -139,7 +140,7 @@ def _parse(payload: bytes) -> tuple[datetime, list[_Obs]]:
 
 def load_snapshot(data_dir: Path, now: datetime, container: _Blob | None = None) -> list[_Obs]:
     """Merge eligible local/blob snapshots, keeping the newest ingestion per venue/hour."""
-    now = now.astimezone(UTC)
+    now = ensure_utc(now, "now")
     found: list[tuple[datetime, list[_Obs]]] = []
     for path in sorted((data_dir / "pipeline").glob(f"*/{SNAPSHOT_NAME}")):
         try:
@@ -296,7 +297,7 @@ def fill_missing_forecasts(
             ingested_at_utc=ingested,
         ):
             new_rows.append(
-                _Obs(venue.venue_id, hour.observed_at_utc.astimezone(UTC), ingested,
+                _Obs(venue.venue_id, ensure_utc(hour.observed_at_utc, "observed_at_utc"), ingested,
                      hour.temp, hour.wind)
             )
     if new_rows:

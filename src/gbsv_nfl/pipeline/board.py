@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from gbsv_nfl.canonical.clock import parse_utc
 from gbsv_nfl.canonical.venues import pregame_roof_value
 from gbsv_nfl.dashboard.render import write_cells_csv, write_cells_html
 from gbsv_nfl.domain.markets import EXPECTED_CELLS_PER_GAME
@@ -142,7 +143,7 @@ def _apply_weather_integrity(
     game = entry.get("game") or {}
     kickoff_raw = game.get("kickoff_utc")
     try:
-        kickoff = datetime.fromisoformat(str(kickoff_raw)).astimezone(UTC)
+        kickoff = parse_utc(str(kickoff_raw))
     except (ValueError, TypeError):
         kickoff = None
     in_window = (

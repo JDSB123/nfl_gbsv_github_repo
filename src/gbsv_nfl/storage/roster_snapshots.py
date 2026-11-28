@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
+from gbsv_nfl.canonical.clock import ensure_utc, parse_utc
 from gbsv_nfl.canonical.teams import NFL_TEAMS
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ Lister = Callable[[str], Iterable[str]]
 
 
 def snapshot_blob_name(captured_at_utc: datetime) -> str:
-    ts = captured_at_utc.astimezone(UTC)
+    ts = ensure_utc(captured_at_utc, "captured_at_utc")
     return f"{BLOB_PREFIX}/{ts:%Y-%m-%d}/{ts:%H%M%S}Z.json"
 
 
@@ -206,7 +207,7 @@ def build_snapshot(get: Getter, *, season: int, captured_at_utc: datetime) -> di
         raise SourceUnavailable(f"{type(error).__name__}: {error}") from error
     return {
         "schema": SCHEMA,
-        "captured_at_utc": captured_at_utc.astimezone(UTC).isoformat(),
+        "captured_at_utc": ensure_utc(captured_at_utc, "captured_at_utc").isoformat(),
         "season": season,
         "team_count": len(espn_rosters),
         "sources": {
@@ -277,9 +278,9 @@ def capture_due(
     Daily: no snapshot yet for today's UTC date. Pre-kickoff: a game kicks off 30-90 min
     from now; with an hourly timer every kickoff falls in exactly one run's window.
     """
-    now = now_utc.astimezone(UTC)
+    now = ensure_utc(now_utc, "now_utc")
     for kickoff in kickoffs_utc:
-        if PREKICK_EARLY <= kickoff.astimezone(UTC) - now < PREKICK_LATE:
+        if PREKICK_EARLY <= ensure_utc(kickoff, "kickoff") - now < PREKICK_LATE:
             return "prekick"
     today = now.date()
     for name in existing_names:
@@ -290,7 +291,7 @@ def capture_due(
 
 
 def todays_prefix(now_utc: datetime) -> str:
-    return f"{BLOB_PREFIX}/{now_utc.astimezone(UTC):%Y-%m-%d}/"
+    return f"{BLOB_PREFIX}/{ensure_utc(now_utc, 'now_utc'):%Y-%m-%d}/"
 
 
 # ---------------------------------------------------------------------------- loader
@@ -298,7 +299,7 @@ def todays_prefix(now_utc: datetime) -> str:
 
 def latest_snapshot_name(names: Iterable[str], as_of_utc: datetime) -> str | None:
     """Name of the newest snapshot captured at or before ``as_of_utc``."""
-    cutoff = as_of_utc.astimezone(UTC)
+    cutoff = ensure_utc(as_of_utc, "as_of_utc")
     best: tuple[datetime, str] | None = None
     for name in names:
         ts = parse_snapshot_time(name)
@@ -324,7 +325,7 @@ def load_snapshot_as_of(
     The returned document's ``captured_at_utc`` is re-checked against ``as_of_utc`` so a
     misnamed blob can never leak later information.
     """
-    cutoff = as_of_utc.astimezone(UTC)
+    cutoff = ensure_utc(as_of_utc, "as_of_utc")
     for prefix in reversed(
         date_prefixes((cutoff - timedelta(days=max_lookback_days)).date(), cutoff.date())
     ):
@@ -335,7 +336,7 @@ def load_snapshot_as_of(
         if payload is None:
             continue
         doc: dict[str, Any] = json.loads(payload)
-        captured = datetime.fromisoformat(doc["captured_at_utc"]).astimezone(UTC)
+        captured = parse_utc(str(doc["captured_at_utc"]))
         if captured > cutoff:
             raise ValueError(f"snapshot {name} captured after its name's time")
         doc["blob_name"] = name

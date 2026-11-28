@@ -10,6 +10,7 @@ from typing import Annotated, Any
 import httpx
 import typer
 
+from gbsv_nfl.canonical.clock import parse_utc
 from gbsv_nfl.ingestion.odds_historical import ingest_historical_period_snapshot
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.normalization import normalize_event_odds
@@ -640,9 +641,7 @@ def _persist_historical_events(
         try:
             home_team_id = resolve_team(str(event["home_team"])).team_id
             away_team_id = resolve_team(str(event["away_team"])).team_id
-            kickoff = datetime.fromisoformat(
-                str(event["commence_time"]).replace("Z", "+00:00")
-            ).astimezone(UTC)
+            kickoff = parse_utc(str(event["commence_time"]))
         except (KeyError, TypeError, ValueError) as error:
             # Log unmatched events
             event_id = event.get("id", "unknown")

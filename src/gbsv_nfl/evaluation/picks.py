@@ -26,6 +26,7 @@ from typing import Any, cast
 from gbsv_nfl.canonical.clock import central_label, central_slate_date
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import GameStatus, OddsObservation
+from gbsv_nfl.evaluation.cells import DEFAULT_MAX_QUOTE_AGE_HOURS as DEFAULT_MAX_QUOTE_AGE_HOURS
 from gbsv_nfl.evaluation.market_quotes import (
     MarketQuoteUnavailable,
     TwoSidedConsensus,
@@ -52,7 +53,6 @@ from gbsv_nfl.storage.raw import RawObjectStore
 
 MIN_TRACKING_EDGE = 0.03
 DEFAULT_LOOKAHEAD_HOURS = 120
-DEFAULT_MAX_QUOTE_AGE_HOURS = 8
 DEFAULT_MAX_PREDICTION_AGE_HOURS = 168
 MAX_CANDIDATE_GAMES = 16
 PASS_STAKING_POLICY = "PASS"
