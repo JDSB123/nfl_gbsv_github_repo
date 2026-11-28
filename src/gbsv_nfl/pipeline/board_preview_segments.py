@@ -297,6 +297,13 @@ def calibrated_signal(seg: str, name: str, p: float) -> float:
     information) is combined with the market (``board_pricing.market_anchored_prob``).
     A zero slope (no skill) returns 0.5, i.e. exactly the market probability after
     combination: no phantom edge from flattening the raw probability.
+
+    Approximation (2026-11-28): SEGMENT_CALIBRATION was fitted on the Monte Carlo
+    P(side | no push), while ``_block`` now prices segments analytically
+    (``cover_probs``, Normal with the segment SDs). The slope is applied to that
+    analytic probability until the slopes are refit on analytic outputs; the intercept
+    (which absorbed the MC's home/over skew) is dropped. Every 1H/1Q market stays
+    gated (no validated skill) regardless.
     """
     a, _b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
     p = min(max(p, 1e-4), 1 - 1e-4)

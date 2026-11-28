@@ -34,6 +34,7 @@ _VALID_SELECTIONS: frozenset[str] = frozenset({"home", "away", "over", "under"})
 REASON_NO_OBSERVATIONS = "no_observations"
 REASON_INSUFFICIENT_SNAPSHOTS = "insufficient_snapshots"
 REASON_LINE_CHANGED = "line_changed"
+REASON_NO_DECISION_SNAPSHOT = "no_snapshot_at_decision_time"
 REASON_OTHER = "other"
 
 
@@ -44,6 +45,8 @@ def _classify_reason(reason: str | None) -> str:
         return REASON_INSUFFICIENT_SNAPSHOTS
     if "line changed" in reason:
         return REASON_LINE_CHANGED
+    if "at or before the decision time" in reason:
+        return REASON_NO_DECISION_SNAPSHOT
     return REASON_OTHER
 
 
@@ -78,6 +81,19 @@ class CellClvSummary:
     lose_close_games: int = 0
     # beat / (beat + lose): ties (unchanged price) are neither a beat nor a loss.
     beat_rate_excluding_ties: float | None = None
+    # decision_time | earliest_snapshot | mixed, over the predictions in this cell.
+    entry_anchor: str | None = None
+
+
+def _anchor_label(anchors: set[bool]) -> str | None:
+    """Summarise which entry method produced a set of scored values."""
+    if not anchors:
+        return None
+    if anchors == {True}:
+        return "decision_time"
+    if anchors == {False}:
+        return "earliest_snapshot"
+    return "mixed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +267,7 @@ def build_clv_report(
     cell_reasons: dict[tuple[Segment, Market], dict[str, int]] = defaultdict(
         lambda: defaultdict(int)
     )
+    cell_anchors: dict[tuple[Segment, Market], set[bool]] = defaultdict(set)
 
     for prediction in predictions:
         target = prediction.get("target")
@@ -279,6 +296,7 @@ def build_clv_report(
         )
         if outcome.signed_clv is not None:
             cell_scored[(segment, market)].append(outcome.signed_clv)
+            cell_anchors[(segment, market)].add(meta.entry_as_of_utc is not None)
         else:
             cell_reasons[(segment, market)][outcome.unavailable_reason or REASON_OTHER] += 1
 
@@ -311,17 +329,15 @@ def build_clv_report(
                     tie_close_games=tie,
                     lose_close_games=lose,
                     beat_rate_excluding_ties=beat_ex_ties,
+                    entry_anchor=_anchor_label(cell_anchors.get(key, set())),
                 )
             )
 
     beat_total, tie_total, lose_total, beat_ex_ties_total = _outcome_counts(all_signed)
-    anchored = [m for m in game_meta.values() if m.entry_as_of_utc is not None]
-    if anchored and len(anchored) == len(game_meta):
-        entry_anchor = "decision_time"
-    elif anchored:
-        entry_anchor = "mixed"
-    else:
-        entry_anchor = "earliest_snapshot"
+    entry_anchor = (
+        _anchor_label(set().union(*cell_anchors.values()) if cell_anchors else set())
+        or "earliest_snapshot"
+    )
     return ClvReport(
         cells=tuple(cells),
         games_with_meta=total_with_meta,

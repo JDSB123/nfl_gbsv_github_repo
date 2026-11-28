@@ -121,7 +121,18 @@ def same_book_two_sided_clv(
     else:
         anchor = "decision_time"
         entry_at = ensure_utc(entry_as_of_utc, "entry_as_of_utc")
-        at_or_before = [item for item in complete if item[0] <= entry_at]
+        # The entry snapshot must have been locally observable at the decision time
+        # (provider AND ingestion/availability <= decision), not merely carry an older
+        # provider timestamp; the close keeps the kickoff availability cutoff.
+        at_or_before = [
+            (timestamp, snapshot)
+            for timestamp, snapshot in complete
+            if timestamp <= entry_at
+            and all(
+                is_pre_event_available(quote, as_of_utc=entry_at, kickoff_utc=kickoff_utc)
+                for quote in snapshot.values()
+            )
+        ]
         if not at_or_before:
             return _unavailable(
                 bookmaker,

@@ -108,3 +108,64 @@ def test_report_counts_ties_separately_and_records_anchor() -> None:
     assert anchored.beat_close_rate == 0.0  # pre-registered definition unchanged
     legacy = build_clv_report(predictions, {"g1": GameMeta("IND", "BAL", KICKOFF)}, OBS)
     assert legacy.entry_anchor == "earliest_snapshot" and legacy.beat_close_games == 1
+
+
+def test_entry_ignores_a_quote_ingested_after_the_decision() -> None:
+    # The 13h price was only ingested 1h after the decision: the picker could not see
+    # it, so the entry falls back to the opener the picker could see.
+    late = tuple(
+        q.model_copy(update={"ingested_at_utc": DECISION + timedelta(hours=1)})
+        if q.provider_timestamp_utc == MID
+        else q
+        for q in OBS
+    )
+    result = _clv(DECISION, late)
+    assert result.entry_anchor == "decision_time"
+    assert result.open_timestamp_utc == EARLY.isoformat()
+
+
+def test_cells_record_their_entry_anchor_and_decision_gap_reason() -> None:
+    from gbsv_nfl.evaluation.clv_report import REASON_NO_DECISION_SNAPSHOT
+
+    predictions = [{"game_id": "g1", "target": "home_win", "side": "home"}]
+    report = build_clv_report(
+        predictions, {"g1": GameMeta("IND", "BAL", KICKOFF, entry_as_of_utc=DECISION)}, OBS
+    )
+    cell = next(c for c in report.cells if c.segment == "FG" and c.market == "moneyline")
+    assert cell.entry_anchor == "decision_time"
+    gap = build_clv_report(
+        predictions,
+        {"g1": GameMeta("IND", "BAL", KICKOFF, entry_as_of_utc=EARLY - timedelta(hours=1))},
+        OBS,
+    )
+    assert gap.unavailable_reasons == {REASON_NO_DECISION_SNAPSHOT: 1}
+
+
+def test_walk_forward_rows_featurized_at_kickoff_keep_the_legacy_measure() -> None:
+    from gbsv_nfl.cli import _game_meta_from_feature_rows
+
+    rows: list[dict[str, object]] = [
+        {  # historical walk-forward row: feature_as_of == kickoff
+            "game_id": "hist",
+            "home_team_id": "IND",
+            "away_team_id": "BAL",
+            "kickoff_utc": KICKOFF.isoformat(),
+            "feature_as_of_utc": KICKOFF.isoformat(),
+        },
+        {  # live row decided 12h before kickoff
+            "game_id": "live",
+            "home_team_id": "IND",
+            "away_team_id": "BAL",
+            "kickoff_utc": KICKOFF.isoformat(),
+            "feature_as_of_utc": DECISION.isoformat(),
+        },
+    ]
+    meta = _game_meta_from_feature_rows(rows)
+    assert meta["hist"].entry_as_of_utc is None
+    assert meta["live"].entry_as_of_utc == DECISION
+    # The historical game still scores (legacy, labelled), instead of disappearing.
+    report = build_clv_report(
+        [{"game_id": "hist", "target": "home_win", "side": "home"}], {"hist": meta["hist"]},
+        tuple(q.model_copy(update={"game_id": "hist"}) for q in OBS),
+    )
+    assert report.games_scored == 1 and report.entry_anchor == "earliest_snapshot"

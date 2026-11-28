@@ -1240,13 +1240,18 @@ def _game_meta_from_feature_rows(
         kickoff_raw = feature_row.get("kickoff_utc")
         if not (game_id and home_team_id and away_team_id and kickoff_raw):
             continue
+        kickoff = parse_utc(str(kickoff_raw))
         entry_raw = feature_row.get("feature_as_of_utc")
+        entry = parse_utc(str(entry_raw)) if entry_raw else None
         game_meta[str(game_id)] = GameMeta(
             home_team_id=str(home_team_id),
             away_team_id=str(away_team_id),
-            kickoff_utc=parse_utc(str(kickoff_raw)),
+            kickoff_utc=kickoff,
             # CLV entry price = the price available when this game's pick was decided.
-            entry_as_of_utc=parse_utc(str(entry_raw)) if entry_raw else None,
+            # Walk-forward rows are featurized at kickoff (feature_as_of = min(kickoff,
+            # dataset as-of)); such a pick has no pre-close decision price, so it keeps
+            # the legacy earliest-snapshot measure, labelled entry_anchor=earliest_snapshot.
+            entry_as_of_utc=entry if entry is not None and entry < kickoff else None,
         )
     return game_meta
 

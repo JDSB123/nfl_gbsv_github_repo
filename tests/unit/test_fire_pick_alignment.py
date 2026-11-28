@@ -240,7 +240,9 @@ def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
     assert preview["research_moneyline_fire_rating"] == fire(ml_edge) == 5
     home_edge = preview["home_team_total_over_edge_prob"]
     # FG team totals: fitted slope 0.106 (weak skill), so the calibrated edge is small.
-    assert isinstance(home_edge, float) and home_edge > 0
+    # The raw Normal edge for this fixture is >= 0.12; anything that large means the
+    # segment calibration was skipped.
+    assert isinstance(home_edge, float) and 0 < home_edge < 0.05
     assert preview["home_team_total_fire_rating"] == 1
     assert preview["research_home_team_total_fire_rating"] == fire(home_edge) >= 2
     assert preview["staking_policy"] == "PASS_GATE_NOT_MET"
@@ -265,7 +267,7 @@ def test_validated_status_official_fire_matches_research_fire() -> None:
         == fire(ml_edge)
     )
     home_edge = preview["home_team_total_over_edge_prob"]
-    assert isinstance(home_edge, float) and home_edge > 0
+    assert isinstance(home_edge, float) and 0 < home_edge < 0.05  # raw Normal >= 0.12
     assert (
         preview["home_team_total_fire_rating"]
         == preview["research_home_team_total_fire_rating"]

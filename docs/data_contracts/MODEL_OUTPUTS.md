@@ -211,7 +211,12 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `predicted_*` / `model_margin` / `model_total` / `model_spread` | Coherent model projection |
 | `lean_vs_market_spread` / `market_home_spread` | Posted market home spread |
 | `lean_vs_market_side` / `projected_spread_side` | Cover side vs the market line |
-| `home_cover_prob` / `over_prob` | **Normal** projection (`board_pricing`; 2018-2022 residual SDs) |
+| `home_cover_prob` / `over_prob` | **Value probability** (2026-11-28): `sigmoid(logit(market two-way no-vig) + logit(p_calibrated))`, where `p_calibrated` is the walk-forward Platt map of the points edge (`stats_joint_coefs` CAL_COVER / CAL_OVER, b=0). Unconditional: `× (1 - push)`, push mass from Normal(edge, residual SD). Without a two-way price it is `p_calibrated`. See `board_pricing.market_anchored_prob` |
+| `*_edge_prob` / `best_edge_prob` | Value probability minus the same book's no-vig probability, both conditional on no push. Sign always equals projection minus line; ~0 where the calibrated signal has no skill |
+| `stats_calibrated_home_cover_prob` / `stats_calibrated_over_prob` | Calibrated stats-only P(side \| no push), before the market combination |
+| `raw_normal_home_cover_prob_diagnostic` / `raw_normal_over_prob_diagnostic` | Uncalibrated Normal(projection - line, sigma), P(side \| no push): diagnostic only, overconfident |
+| `calibration_method` / `probability_source` / `probability_combination` | `platt_walk_forward_2018_2022` / same / `market_logit_plus_calibrated_stats_signal` |
+| `segments.*.{stats_calibrated_prob, raw_normal_prob_diagnostic}` | Segment equivalents: slope-only `SEGMENT_CALIBRATION` signal (`segment_platt_logit_slope_2023_24`) combined with the market the same way |
 | `fire_ratings` / `segments.{1H,1Q}.fire_ratings` | **Canonical fire rating per market** (see "Fire rating contract" below) |
 | `fire_rating` (headline), `moneyline_fire_rating`, `{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy gated value: the canonical rating when `official_eligible`, else 1. The headline is the larger of spread and total |
 | `research_fire_rating`, `research_moneyline_fire_rating`, `research_{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy ungated value. The headline `research_fire_rating` is the larger of spread and total, so it is not the total's (or the spread's) own rating. 1H/1Q keep 1 when the edge is withheld |
