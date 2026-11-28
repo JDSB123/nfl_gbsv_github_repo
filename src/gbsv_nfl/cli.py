@@ -1151,14 +1151,17 @@ def weekly_dry_run(
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
-    # Also write features
+    # Also write features. Keep this run's exact rows in memory too: CLV enrichment
+    # must use the decision times of THIS run's features, never a features.json that a
+    # concurrent same-day run may have overwritten in the shared date directory.
     df.to_json(out_dir / "features.json", orient="records", indent=2)
+    run_features = json.loads(df.to_json(orient="records"))
 
     # Join captured same-book two-sided prints to populate real per-prediction CLV,
     # replacing the modelling-stage ``clv=None`` placeholders where the silver store
     # has comparable prints. This enrichment itself is informational; the separately
     # documented Option B gate is applied below after quality metrics are recomputed.
-    _enrich_predictions_with_clv(settings, out_dir, preds)
+    _enrich_predictions_with_clv(settings, out_dir, preds, features=run_features)
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
@@ -1257,7 +1260,11 @@ def _game_meta_from_feature_rows(
 
 
 def _enrich_predictions_with_clv(
-    settings: Settings, run_dir: Path, predictions: list[dict[str, object]]
+    settings: Settings,
+    run_dir: Path,
+    predictions: list[dict[str, object]],
+    *,
+    features: list[dict[str, object]] | None = None,
 ) -> None:
     """Populate real per-prediction ``clv`` from captured same-book prints.
 
@@ -1270,7 +1277,8 @@ def _enrich_predictions_with_clv(
     try:
         from gbsv_nfl.evaluation.clv_report import per_prediction_clv
 
-        features = json.loads((run_dir / "features.json").read_text())
+        if features is None:
+            features = json.loads((run_dir / "features.json").read_text())
         game_meta = _game_meta_from_feature_rows(features)
         observations = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings).all()
         outcomes = per_prediction_clv(predictions, game_meta, observations)
