@@ -1,0 +1,279 @@
+"""Flat per-game preview row for predictions/latest.json (``games[].preview``).
+
+Always emitted, even when the staking gate fails (``status="preview"``), so the
+dashboard can show model numbers without a published pick. Never changes staking.
+
+Market inputs are the FG cells on the board (sharp book). The cell's
+``american_price`` is the home (spread, moneyline) or over (total) side and
+``opposite_american_price`` is the same book's away/under price at the same line.
+Market probability is a two-way no-vig: p_a / (p_a + p_b) from both break-even
+probabilities. If the matching opposite price is unavailable, no-vig probability
+and price edge remain unavailable; a single quote does not establish the vig.
+
+Scores, margin, total and model spread share one public projection
+(``board_projection.public_projection``): ``home_spread = -(home - away)`` at one
+precision. Platt-shrunk cover/over probs are diagnostics only; display and fire use
+the Normal projection below.
+
+Model probabilities come from the projection: P(side | no push) = normal(projection -
+line, sigma) with the 2018-2022 residual SDs (``board_pricing``). The former Platt map
+(over slope ~0.03) flattened every total to ~0.50, so a projection under the line could
+show an Over edge. Lines/prices are the board cell's own book. Published side
+probabilities are unconditional and symmetric:
+    home_cover = p * (1 - push), away_cover = (1 - p) * (1 - push)
+    over = q * (1 - push_t),     under = (1 - q) * (1 - push_t)
+Edge probability compares like with like (both conditional on no push):
+    edge = model P(side | no push) - market no-vig P(side).
+
+Fire rating (1-5) buckets ``best_edge_prob`` (max over the four spread/total
+sides) with ``board_pricing.fire``. ``research_fire_rating`` is that same bucket
+before the eligibility gate. Official ``fire_rating`` is forced to 1 when the
+pick path would withhold the market. A missing edge leaves research fire absent
+(``None``); official ``fire(None)`` stays 1.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from gbsv_nfl.pipeline.board_pricing import (
+    FG_SIGMA_MARGIN,
+    FG_SIGMA_TOTAL,
+    cover_probs,
+    fire,
+    research_fire,
+)
+from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
+from gbsv_nfl.pipeline.fire_eligibility import copy_fire_gate_fields, is_fire_eligible
+
+FIRE_THRESHOLDS: tuple[tuple[float, int], ...] = ((0.037, 5), (0.025, 4), (0.016, 3), (0.009, 2))
+
+
+def fire_rating(edge_prob: float | None) -> int:
+    if edge_prob is None:
+        return 1
+    for cut, rating in FIRE_THRESHOLDS:
+        if edge_prob >= cut:
+            return rating
+    return 1
+
+
+
+
+def _breakeven(american: Any) -> float | None:
+    if not isinstance(american, (int, float)) or isinstance(american, bool) or american == 0:
+        return None
+    a = float(american)
+    return 100.0 / (a + 100.0) if a > 0 else -a / (-a + 100.0)
+
+
+def no_vig(price: Any, opposite: Any) -> tuple[float | None, str | None]:
+    """Market probability of the quoted side and the method used."""
+    pa, pb = _breakeven(price), _breakeven(opposite)
+    if pa is not None and pb is not None and pa + pb > 0:
+        return pa / (pa + pb), "two_way"
+    return None, None
+
+
+def _r(x: float | None, n: int = 4) -> float | None:
+    return None if x is None else round(x, n)
+
+
+def _fire_target(best_side: str | None) -> str | None:
+    """Pick-card target for the spread or total side that produced the headline edge."""
+    if best_side in {"home_cover", "away_cover"}:
+        return "home_cover"
+    if best_side in {"over", "under"}:
+        return "over"
+    return None
+
+
+def build_game_preview(
+    game: dict[str, Any], cells: list[dict[str, Any]], prediction: dict[str, Any] | None
+) -> dict[str, Any]:
+    fg = {c.get("market"): c for c in cells if c.get("segment") == "FG"}
+    spread_cell = fg.get("spread") or {}
+    total_cell = fg.get("total") or {}
+    ml_cell = fg.get("moneyline") or {}
+    pred = prediction or {}
+    publish_public_projection(pred)
+    ens = pred.get("ensemble") or {}
+    cmp = pred.get("market_comparison") or {}
+    proj = public_projection(ens) or {}
+    _diag = ens.get("diagnostics")
+    diag_ens: dict[str, Any] = _diag if isinstance(_diag, dict) else {}
+    _platt = cmp.get("platt_diagnostics")
+    if not isinstance(_platt, dict):
+        _platt = cmp.get("calibrated")
+    platt: dict[str, Any] = _platt if isinstance(_platt, dict) else {}
+
+    # Price against the exact line shown (the board cell's book), never the schedule line.
+    market_home_spread = spread_cell.get("line")
+    if market_home_spread is None:
+        market_home_spread = cmp.get("home_spread")
+    total_line = total_cell.get("line")
+    if total_line is None:
+        total_line = cmp.get("total")
+    margin = proj.get("home_margin")
+    total = proj.get("total")
+    model_spread = proj.get("home_spread")
+    pts = (proj.get("home_points"), proj.get("away_points"))
+
+    spread_edge = (
+        round(margin + market_home_spread, 2)
+        if margin is not None and market_home_spread is not None
+        else None
+    )
+    total_edge = (
+        round(total - total_line, 2) if total is not None and total_line is not None else None
+    )
+
+    # Conditional (no-push) probabilities straight from the projection: N(edge, sigma).
+    p_home: float | None = None
+    q_over: float | None = None
+    push = push_t = 0.0
+    if spread_edge is not None:
+        p_home, push = cover_probs(spread_edge, FG_SIGMA_MARGIN, market_home_spread)
+    if total_edge is not None:
+        q_over, push_t = cover_probs(total_edge, FG_SIGMA_TOTAL, total_line)
+    calibrated = p_home is not None or q_over is not None
+
+    mkt_home, spread_method = (
+        no_vig(spread_cell.get("american_price"), spread_cell.get("opposite_american_price"))
+        if market_home_spread is not None
+        else (None, None)
+    )
+    mkt_over, total_method = (
+        no_vig(total_cell.get("american_price"), total_cell.get("opposite_american_price"))
+        if total_line is not None
+        else (None, None)
+    )
+    mkt_home_ml, ml_method = no_vig(
+        ml_cell.get("american_price"), ml_cell.get("opposite_american_price")
+    )
+
+    def edge(p: float | None, m: float | None) -> float | None:
+        return None if p is None or m is None else p - m
+
+    edges = {
+        "home_cover": edge(p_home, mkt_home),
+        "away_cover": edge(
+            None if p_home is None else 1 - p_home, None if mkt_home is None else 1 - mkt_home
+        ),
+        "over": edge(q_over, mkt_over),
+        "under": edge(
+            None if q_over is None else 1 - q_over, None if mkt_over is None else 1 - mkt_over
+        ),
+    }
+    # One projection drives every side: the shown side is the one the predicted score
+    # points to against the displayed line (spread first, then total); its edge and fire
+    # follow from N(projection - line, sigma). Nothing is hidden; a negative edge is fire 1.
+    projected = []
+    if spread_edge is not None and spread_edge != 0:
+        projected.append("home_cover" if spread_edge > 0 else "away_cover")
+    if total_edge is not None and total_edge != 0:
+        projected.append("over" if total_edge > 0 else "under")
+    known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
+    best_side = max(known, key=known.__getitem__) if known else None
+    best = known.get(best_side) if best_side else None
+    # Official fire is gated below. Research fire is this same bucket, ungated.
+    fire_rating_value = fire(best)
+    research_fire_value = research_fire(best)
+    # Full-game moneyline uses the same Normal public projection as spread/total.
+    # Keep the ensemble Platt estimate as diagnostics only.
+    hwp = (
+        None
+        if margin is None
+        else _r(0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0)))))
+    )
+    methods = {m for m in (spread_method, total_method) if m}
+
+    lean_side = projected[0] if projected and projected[0].endswith("cover") else None
+    preview = {
+        "status": "preview",
+        "game_id": game.get("game_id"),
+        "week": game.get("week"),
+        "kickoff_utc": game.get("kickoff_utc"),
+        "home_team_id": game.get("home_team_id"),
+        "away_team_id": game.get("away_team_id"),
+        "model_id": pred.get("model_id"),
+        "predicted_home_score": pts[0],
+        "predicted_away_score": pts[1],
+        "predicted_margin": margin,
+        "predicted_total": total,
+        # Explicit labels (aliases of the coherent projection / market line).
+        "model_margin": margin,
+        "model_spread": model_spread,
+        "model_total": total,
+        "lean_vs_market_spread": market_home_spread,
+        "lean_vs_market_side": lean_side,
+        "home_win_prob": hwp,
+        "home_win_prob_method": "normal_public_margin" if hwp is not None else None,
+        "platt_home_win_prob_diagnostic": ens.get("home_win_prob"),
+        "market_home_spread": market_home_spread,
+        "market_home_spread_price": (
+            spread_cell.get("american_price") if market_home_spread is not None else None
+        ),
+        "market_away_spread_price": (
+            spread_cell.get("opposite_american_price") if market_home_spread is not None else None
+        ),
+        "market_total": total_line,
+        "market_over_price": total_cell.get("american_price") if total_line is not None else None,
+        "market_under_price": (
+            total_cell.get("opposite_american_price") if total_line is not None else None
+        ),
+        "market_home_ml": ml_cell.get("american_price"),
+        "market_away_ml": ml_cell.get("opposite_american_price"),
+        "market_bookmaker": spread_cell.get("bookmaker") or total_cell.get("bookmaker"),
+        "market_spread_bookmaker": spread_cell.get("bookmaker"),
+        "market_total_bookmaker": total_cell.get("bookmaker"),
+        "market_ml_bookmaker": ml_cell.get("bookmaker"),
+        "market_spread_quote_asof_utc": spread_cell.get("quote_timestamp_utc"),
+        "market_total_quote_asof_utc": total_cell.get("quote_timestamp_utc"),
+        "market_ml_quote_asof_utc": ml_cell.get("quote_timestamp_utc"),
+        "market_devig_method": "two_way" if methods == {"two_way"} else None,
+        "home_cover_prob": _r(None if p_home is None else p_home * (1 - push)),
+        "away_cover_prob": _r(None if p_home is None else (1 - p_home) * (1 - push)),
+        "push_prob": _r(push),
+        "over_prob": _r(None if q_over is None else q_over * (1 - push_t)),
+        "under_prob": _r(None if q_over is None else (1 - q_over) * (1 - push_t)),
+        "total_push_prob": _r(push_t),
+        "probs_calibrated": calibrated,
+        "calibration_method": "normal_projection_sigma_2018_2022" if calibrated else None,
+        "spread_edge_pts": spread_edge,
+        "total_edge_pts": total_edge,
+        "market_home_cover_prob": _r(mkt_home),
+        "market_over_prob": _r(mkt_over),
+        "market_home_ml_prob": _r(mkt_home_ml),
+        "market_ml_devig_method": ml_method,
+        "home_cover_edge_prob": _r(edges["home_cover"]),
+        "away_cover_edge_prob": _r(edges["away_cover"]),
+        "over_edge_prob": _r(edges["over"]),
+        "under_edge_prob": _r(edges["under"]),
+        "home_ml_edge_prob": _r(edge(hwp, mkt_home_ml)),
+        "best_edge_side": best_side,
+        "best_edge_prob": _r(best),
+        "fire_rating": fire_rating_value,
+        "research_fire_rating": research_fire_value,
+        "pick_rule": "side_from_projected_score_vs_displayed_line",
+        "projected_spread_side": lean_side,
+        "staking_policy": pred.get("staking_policy", "PASS"),
+        "probability_source": "normal_projection_sigma_2018_2022" if calibrated else None,
+        "diagnostics": {
+            "monte_carlo_home_points": diag_ens.get("monte_carlo_home_points"),
+            "monte_carlo_away_points": diag_ens.get("monte_carlo_away_points"),
+            "analytic_home_margin": diag_ens.get("analytic_home_margin"),
+            "analytic_total": diag_ens.get("analytic_total"),
+            "platt_home_cover_prob": platt.get("home_cover_prob"),
+            "platt_over_prob": platt.get("over_prob"),
+            "platt_method": platt.get("method"),
+        },
+    }
+    copy_fire_gate_fields(pred, preview)
+    # Gate the market that produced best_edge_prob (spread vs total), using the
+    # same overlay status the pick path would assign to that target.
+    target = _fire_target(best_side)
+    if target is not None and not is_fire_eligible(preview, segment="FG", target=target):
+        preview["fire_rating"] = 1
+    return preview

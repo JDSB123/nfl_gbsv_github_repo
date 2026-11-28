@@ -1,0 +1,17 @@
+import json,gzip,glob,collections,os,sys
+rows=collections.defaultdict(lambda: collections.Counter())
+games=collections.defaultdict(set); books=collections.defaultdict(set)
+for d,tags in (('/workspace/soft/raw',('t24','close')),('/workspace/soft/raw2',('t24','close')),('/workspace/tackle_coverage/hist',('t6','t24us2','closeus2'))):
+    for f in glob.glob(d+'/*.json.gz'):
+        gid,tag=os.path.basename(f)[:-8].split('__')
+        season=int(gid[:4])
+        try: data=json.load(gzip.open(f,'rt')).get('data') or {}
+        except Exception: continue
+        for b in data.get('bookmakers',[]):
+            for m in b.get('markets',[]):
+                k=(m['key'],tag); rows[k][season]+=len(m.get('outcomes',[])); games[(k,season)].add(gid); books[m['key']].add(b['key'])
+out=[]
+for (mk,tag),c in sorted(rows.items()):
+    out.append(dict(market=mk,snapshot=tag,**{f'outcomes_{s}':c.get(s,0) for s in (2023,2024,2025,2026)},**{f'games_{s}':len(games[((mk,tag),s)]) for s in (2023,2024,2025,2026)}))
+json.dump(dict(rows=out,books={k:sorted(v) for k,v in books.items()}),open('inventory_oddsapi.json','w'),indent=1)
+for r in out: print(r['market'],r['snapshot'],[r[f'games_{s}'] for s in (2023,2024,2025,2026)],[r[f'outcomes_{s}'] for s in (2023,2024,2025)])

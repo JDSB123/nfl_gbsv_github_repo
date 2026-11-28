@@ -1,0 +1,68 @@
+{
+  "audit_date": "2026-08-21",
+  "verdict": "NO_GO",
+  "all_local_gates_passed": true,
+  "providers": {
+    "the_odds_api": {
+      "health_status": 200,
+      "nfl_event_count": 272,
+      "quota_headers_present": [
+        "x-requests-last",
+        "x-requests-remaining",
+        "x-requests-used"
+      ]
+    },
+    "virtual_crossing": {
+      "live_ok_venues": 2,
+      "total_probe_venues": 2
+    }
+  },
+  "latest_snapshot": {
+    "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+    "observed_count": 72,
+    "inserted_count": 72,
+    "duplicate_count": 0,
+    "provider_quote_dates": [
+      "2026-08-21"
+    ],
+    "requested_market_keys": [
+      "spreads_q1",
+      "totals_q1",
+      "h2h_q1",
+      "team_totals_q1",
+      "spreads_h1",
+      "totals_h1",
+      "h2h_h1",
+      "team_totals_h1",
+      "spreads",
+      "totals",
+      "h2h"
+    ]
+  },
+  "latest_coverage": {
+    "provider_timestamp_date": "2026-08-21",
+    "report_count": 9,
+    "min_quoted_cells": 2,
+    "max_quoted_cells": 13,
+    "full_15_count": 0,
+    "freshness_observation_count": 72,
+    "freshness_games_covered": 1,
+    "quoted_cell_count_distribution": {
+      "2": 1,
+      "3": 7,
+      "13": 1
+    }
+  },
+  "pipeline": {
+    "latest_pipeline_dir": "2026-08-21",
+    "prediction_count": 541,
+    "sample_model_quality": "walk_forward_logistic_stub",
+    "sample_clv_is_none": true
+  },
+  "blockers": [
+    "No bookmaker/game coverage group reached all 15 quoted cells on latest live quote date.",
+    "Model output is still marked as walk_forward_logistic_stub (baseline/stub quality marker).",
+    "CLV is null in pipeline sample output (no pre-close quotes available in sample).",
+    "Historical odds entitlement and backfill remain unproven in executable evidence for this run."
+  ]
+}

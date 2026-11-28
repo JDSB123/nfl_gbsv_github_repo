@@ -1,0 +1,534 @@
+# NFL GBSV Deployment Pipeline
+# Manual maintenance entry point for the same dedicated LIVE NFL production stack.
+# Shares the active pipeline quality gates; infrastructure provisioning is opt-in.
+#
+# CONCURRENCY CONTROL:
+# - Existing Azure DevOps environment check enforces an exclusive deployment lock
+# - A deployment marker avoids duplicate attempts; runtime manifest checks still run
+# - Manual runs during CI-triggered deploys are queued by environment lock
+
+trigger: none # Unregistered manual maintenance workflow; not invoked by main CI
+
+pr: none
+
+parameters:
+  - name: environment
+    displayName: Target Environment
+    type: string
+    default: production
+    values:
+      - production
+  
+  - name: skipProvision
+    displayName: Skip Infrastructure Provisioning
+    type: boolean
+    default: true
+
+  - name: skipDeploy
+    displayName: Skip Function App Deployment
+    type: boolean
+    default: false
+
+variables:
+  - name: pythonVersion
+    value: "3.14"
+  - name: uvVersion
+    value: "0.11.24"
+  - name: azureServiceConnection
+    value: "gbsv-dashboard-wif"
+  
+  # Environment-specific variables
+  - name: azdEnvironmentName
+    value: "nfl-gbsv-v126-dev"
+  - name: azureLocation
+    value: "centralus"
+  - name: azureResourceGroup
+    value: "nfl_gbsv_v1.26_az_rg"
+  - name: azureFunctionName
+    value: "azfnw4mvyt43ca5us"
+  - name: bicepParameterFile
+    value: "infra/main.parameters.json"
+  - name: azdEnvironmentApproval
+    value: "nfl-gbsv-dev"
+
+stages:
+  - stage: build
+    displayName: Build and Validate NFL Production Release
+    jobs:
+      - job: build_package
+        displayName: Validate and Package Function App
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - template: templates/ci-steps.yml
+            parameters:
+              pythonVersion: $(pythonVersion)
+              uvVersion: $(uvVersion)
+              artifactName: drop
+
+  - stage: validate_infra
+    displayName: Validate Infrastructure
+    dependsOn: build
+    condition: and(succeeded('build'), eq(${{ parameters.skipProvision }}, false))
+    jobs:
+      - job: bicep_validate
+        displayName: Bicep Validation and What-If
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download build artifacts
+            inputs:
+              artifact: drop
+              path: $(Pipeline.Workspace)/drop
+
+          - task: AzureCLI@2
+            displayName: Bicep validate and what-if
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                subscription_id="$(az account show --query id -o tsv)"
+                
+                echo "Running bicep validation..."
+                az deployment sub validate \
+                  --location $(azureLocation) \
+                  --template-file infra/main.bicep \
+                  --parameters $(bicepParameterFile) \
+                  --parameters environmentName=$(azdEnvironmentName) \
+                  --parameters location=$(azureLocation) \
+                  --parameters resourceGroupName=$(azureResourceGroup)
+                
+                echo "Running what-if analysis..."
+                az deployment sub what-if \
+                  --location $(azureLocation) \
+                  --template-file infra/main.bicep \
+                  --parameters $(bicepParameterFile) \
+                  --parameters environmentName=$(azdEnvironmentName) \
+                  --parameters location=$(azureLocation) \
+                  --parameters resourceGroupName=$(azureResourceGroup) \
+                  --no-pretty-print \
+                  | tee "$(Build.ArtifactStagingDirectory)/what-if-output.txt"
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish what-if output
+            condition: succeededOrFailed()
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/what-if-output.txt
+              artifact: what-if
+              publishLocation: pipeline
+
+  - stage: deploy
+    displayName: Deploy to ${{ parameters.environment }}
+    dependsOn:
+      - build
+      - validate_infra
+    condition: and(succeeded('build'), in(dependencies.validate_infra.result, 'Succeeded', 'Skipped'), eq(${{ parameters.skipDeploy }}, false))
+    jobs:
+      - deployment: deploy_function
+        displayName: Provision and Deploy Function App
+        pool:
+          vmImage: ubuntu-latest
+        environment: $(azdEnvironmentApproval)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # Check if this commit is already deployed (skip duplicate deploys)
+                - task: AzureCLI@2
+                  name: check_deployed
+                  displayName: Check if commit already deployed
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      
+                      function_app="$(azureFunctionName)"
+                      storage_account="azstw4mvyt43ca5us"
+                      container="gbsv-nfl-data"
+                      commit_sha="$(Build.SourceVersion)"
+                      
+                      if [ -z "$function_app" ]; then
+                        echo "Function app name not set; cannot check deployment status"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]false"
+                        exit 0
+                      fi
+                      
+                      # Get currently deployed commit from blob storage
+                      deployed_commit=$(az storage blob download \
+                        --account-name "$storage_account" \
+                        --container-name "$container" \
+                        --name ".deployment/latest-deployment.json" \
+                        --auth-mode login \
+                        --no-progress \
+                        -o tsv 2>/dev/null | python3 -c "import sys, json; print(json.load(sys.stdin).get('deployment_commit_sha', ''))" || echo "")
+                      
+                      if [ "$deployed_commit" == "$commit_sha" ]; then
+                        echo "Commit $commit_sha already deployed to $function_app"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]true"
+                        echo "##vso[task.logissue type=warning]Skipping deployment: commit already deployed"
+                      else
+                        echo "Current commit: $commit_sha"
+                        echo "Deployed commit: ${deployed_commit:-none}"
+                        echo "##vso[task.setvariable variable=alreadyDeployed;isOutput=true]false"
+                      fi
+                - checkout: self
+                  clean: true
+                  fetchDepth: 1
+                  persistCredentials: false
+
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for package verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download build artifacts
+                  inputs:
+                    artifact: drop
+                    path: $(Pipeline.Workspace)/drop
+
+                - task: AzureCLI@2
+                  name: deploy_function_app
+                  displayName: azd provision and deploy
+                  condition: ne(variables['check_deployed.alreadyDeployed'], 'true')
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      chmod +x scripts/ado/deploy_production.sh
+                      
+                      subscription_id="$(az account show --query id -o tsv)"
+                      tenant_id="$(az account show --query tenantId -o tsv)"
+                      commit_sha="$(Build.SourceVersion)"
+                      
+                      export AZURE_SUBSCRIPTION_ID="$subscription_id"
+                      export AZURE_TENANT_ID="$tenant_id"
+                      export AZD_ENV_NAME="$(azdEnvironmentName)"
+                      export AZURE_LOCATION="$(azureLocation)"
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export AZD_PREVIEW="false"
+                      export AZD_SKIP_PROVISION="${{ parameters.skipProvision }}"
+                      export DEPLOYMENT_COMMIT_SHA="$commit_sha"
+                      
+                      export FUNCTION_PACKAGE="$(Pipeline.Workspace)/drop/gbsv-nfl-function.zip"
+                      bash scripts/ado/deploy_production.sh
+                      
+                      # Write deployment markers to blob storage (not app settings)
+                      if [ -n "$(azureFunctionName)" ]; then
+                        storage_account="azstw4mvyt43ca5us"
+                        container="gbsv-nfl-data"
+                        
+                        echo "Writing deployment metadata to blob storage..."
+                        cat > /tmp/deployment-metadata.json <<EOF
+                      {
+                        "deployment_commit_sha": "$commit_sha",
+                        "deployment_build_id": "$(Build.BuildId)",
+                        "deployment_time_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                        "function_app_name": "$(azureFunctionName)",
+                        "pipeline_run_id": "$(Build.BuildNumber)"
+                      }
+                      EOF
+                        
+                        az storage blob upload \
+                          --account-name "$storage_account" \
+                          --container-name "$container" \
+                          --name ".deployment/latest-deployment.json" \
+                          --file /tmp/deployment-metadata.json \
+                          --auth-mode login \
+                          --overwrite \
+                          >/dev/null 2>&1 || echo "Warning: failed to write deployment metadata to blob"
+                      fi
+                      
+                      echo "##vso[task.setvariable variable=deployedFunctionName;isOutput=true]$(azureFunctionName)"
+                      echo "##vso[task.setvariable variable=deploymentSucceeded;isOutput=true]true"
+
+                - bash: |
+                    if [ "$(check_deployed.alreadyDeployed)" == "true" ]; then
+                      echo "⏭️  Deployment skipped: commit $(Build.SourceVersion) already deployed"
+                    else
+                      echo "✅ Deployment complete"
+                    fi
+                    echo "Environment: ${{ parameters.environment }}"
+                    echo "Resource Group: $(azureResourceGroup)"
+                    echo "Function App: $(azureFunctionName)"
+                    echo "Commit: $(Build.SourceVersion)"
+                    echo "Build: $(Build.BuildId)"
+                  displayName: Report deployment details
+
+  - stage: smoke_tests
+    displayName: Post-Deploy Smoke Tests
+    dependsOn: deploy
+    condition: succeeded('deploy')
+    jobs:
+      - job: smoke_test
+        displayName: Smoke Test Endpoints
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion) for serving verification
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download the expected release manifest
+            inputs:
+              artifact: drop
+              path: $(Pipeline.Workspace)/drop
+
+          - task: AzureCLI@2
+            displayName: Rebuild the release board from stored odds without capture
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/drop/gbsv-nfl-function.manifest.json"
+                bash scripts/ado/refresh_release_board.sh
+
+          - task: AzureCLI@2
+            displayName: Run smoke tests
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                chmod +x scripts/ado/verify_postdeploy.sh
+                
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/drop/gbsv-nfl-function.manifest.json"
+
+                scripts/ado/verify_postdeploy.sh
+
+          - bash: |
+              echo "Smoke tests passed"
+              echo "Health endpoint: verified"
+              echo "Scope endpoint: 15 cells verified"
+              echo "Predictions endpoint: schema verified"
+              echo "Dashboard API: verified"
+            displayName: Report smoke test results
+
+          - task: AzureCLI@2
+            displayName: Record last-known-good build after smoke tests
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                storage_account="azstw4mvyt43ca5us"
+                container="gbsv-nfl-data"
+                
+                if [ -z "$function_app" ]; then
+                  echo "Function app name not set; skipping last-known-good recording"
+                  exit 0
+                fi
+                
+                echo "Recording Build $(Build.BuildId) as last-known-good after successful smoke tests"
+                
+                cat > /tmp/last-known-good.json <<EOF
+                {
+                  "last_known_good_build_id": "$(Build.BuildId)",
+                  "last_known_good_commit_sha": "$(Build.SourceVersion)",
+                  "verified_time_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                  "function_app_name": "$function_app"
+                }
+                EOF
+                
+                az storage blob upload \
+                  --account-name "$storage_account" \
+                  --container-name "$container" \
+                  --name ".deployment/last-known-good.json" \
+                  --file /tmp/last-known-good.json \
+                  --auth-mode login \
+                  --overwrite \
+                  >/dev/null 2>&1 || echo "Warning: failed to write last-known-good to blob"
+
+  - stage: auto_rollback
+    displayName: Automatic Rollback on Failure
+    dependsOn:
+      - deploy
+      - smoke_tests
+    condition: failed('smoke_tests')
+    jobs:
+      - job: rollback_to_previous
+        displayName: Rollback to Last Known-Good Package
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 10
+            persistCredentials: false
+
+          - task: UsePythonVersion@0
+            displayName: Use Python $(pythonVersion)
+            inputs:
+              versionSpec: $(pythonVersion)
+              architecture: x64
+
+          - task: AzureCLI@2
+            name: fetch_last_good
+            displayName: Fetch last known-good build ID
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                storage_account="azstw4mvyt43ca5us"
+                container="gbsv-nfl-data"
+                current_commit="$(Build.SourceVersion)"
+                
+                echo "##[error]Smoke tests failed for commit $current_commit"
+                echo "##[error]Attempting automatic rollback to last known-good deployment"
+                
+                # Get last known-good build ID from blob storage
+                last_good_build=$(az storage blob download \
+                  --account-name "$storage_account" \
+                  --container-name "$container" \
+                  --name ".deployment/last-known-good.json" \
+                  --auth-mode login \
+                  --no-progress \
+                  -o tsv 2>/dev/null | python3 -c "import sys, json; print(json.load(sys.stdin).get('last_known_good_build_id', ''))" || echo "")
+                
+                if [ -z "$last_good_build" ] || [ "$last_good_build" == "null" ]; then
+                  echo "##[error]No previous successful deployment found (.deployment/last-known-good.json not found)"
+                  echo "##[error]Manual intervention required: re-run pipeline from a known-good commit"
+                  exit 1
+                fi
+                
+                echo "Last known-good build ID: $last_good_build"
+                echo "##vso[task.setvariable variable=lastGoodBuildId;isOutput=true]$last_good_build"
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download last known-good package
+            inputs:
+              source: specific
+              project: $(System.TeamProject)
+              pipeline: $(System.DefinitionId)
+              runId: $(fetch_last_good.lastGoodBuildId)
+              artifact: drop
+              path: $(Pipeline.Workspace)/rollback
+
+          - task: AzureCLI@2
+            displayName: Redeploy last known-good package
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                
+                function_app="$(azureFunctionName)"
+                rg="$(azureResourceGroup)"
+                rollback_package="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.zip"
+                
+                if [ ! -f "$rollback_package" ]; then
+                  echo "##[error]Rollback package not found: $rollback_package"
+                  exit 1
+                fi
+                
+                echo "Deploying rollback package: $rollback_package"
+                
+                export AZD_ENV_NAME="$(azdEnvironmentName)"
+                export AZURE_LOCATION="$(azureLocation)"
+                export AZURE_RESOURCE_GROUP="$rg"
+                export AZURE_FUNCTION_NAME="$function_app"
+                export AZD_SKIP_PROVISION="true"
+                export AZD_PREVIEW="false"
+                export FUNCTION_PACKAGE="$rollback_package"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                DEPLOYMENT_COMMIT_SHA="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export DEPLOYMENT_COMMIT_SHA
+                bash scripts/ado/deploy_production.sh
+                
+                echo "Rollback deployment complete; waiting for function app to restart..."
+                sleep 30
+
+          - task: AzureCLI@2
+            displayName: Rebuild the rollback board from stored odds without capture
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                EXPECTED_SOURCE_REVISION="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export EXPECTED_SOURCE_REVISION
+                bash scripts/ado/refresh_release_board.sh
+
+          - task: AzureCLI@2
+            displayName: Re-verify smoke tests after rollback
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                chmod +x scripts/ado/verify_postdeploy.sh
+                
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/rollback/gbsv-nfl-function.manifest.json"
+                EXPECTED_SOURCE_REVISION="$(python -c 'import json, os; print(json.load(open(os.environ["EXPECTED_RELEASE_MANIFEST"]))["source_revision"])')"
+                export EXPECTED_SOURCE_REVISION
+
+                echo "Re-running smoke tests after rollback..."
+                scripts/ado/verify_postdeploy.sh
+                
+                echo "##[warning]Rollback successful; smoke tests passed with previous deployment"
+                echo "##[error]Current commit failed smoke tests: $(Build.SourceVersion)"
+                echo "##vso[task.logissue type=error]Deployment rolled back - fix and retry"
+                
+                # Exit with failure to mark the pipeline as failed
+                exit 1

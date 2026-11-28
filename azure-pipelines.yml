@@ -1,0 +1,236 @@
+trigger:
+  # batch: true silently dropped CI for merges that landed while another main run was
+  # in progress (26e2344, f57cb2e, cf07e43 on 2026-10-21 never got a main build).
+  # Every merge now gets its own run; deploys stay serialized by the nfl-gbsv-dev
+  # environment's Exclusive Lock check (runLatest: the newest queued deploy wins).
+  batch: false
+  branches:
+    include:
+      - main
+
+pr:
+  autoCancel: true
+  branches:
+    include:
+      - main
+
+variables:
+  pythonVersion: "3.14"
+  uvVersion: "0.13.4"
+  azureServiceConnection: "gbsv-dashboard-wif"
+  azdEnvironmentName: "nfl-gbsv-v126-dev"
+  azureLocation: "centralus"
+  azureResourceGroup: "nfl_gbsv_v1.26_az_rg"
+  azureFunctionName: "azfnw4mvyt43ca5us"
+  runDeploy: "true"
+
+stages:
+  - stage: validate
+    displayName: Validate
+    jobs:
+      - job: ci
+        displayName: CI quality and package checks
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - template: .pipelines/templates/ci-steps.yml
+            parameters:
+              pythonVersion: $(pythonVersion)
+              uvVersion: $(uvVersion)
+  - stage: deploy_production
+    displayName: Deploy NFL Production
+    dependsOn: validate
+    condition: and(succeeded('validate'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['runDeploy'], 'true'))
+    jobs:
+      - deployment: deploy_production
+        displayName: Deploy the validated package with azd
+        pool:
+          vmImage: ubuntu-latest
+        # Existing Azure DevOps environment name; it protects the live NFL stack.
+        environment: nfl-gbsv-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  clean: true
+                  fetchDepth: 1
+                  persistCredentials: false
+
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for package verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download the validated release package
+                  inputs:
+                    artifact: validation
+                    path: $(Pipeline.Workspace)/validation
+
+                - task: AzureCLI@2
+                  displayName: Deploy validated NFL production code
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      AZURE_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                      AZURE_TENANT_ID="$(az account show --query tenantId -o tsv)"
+                      export AZURE_SUBSCRIPTION_ID
+                      export AZURE_TENANT_ID
+                      export AZD_ENV_NAME="$(azdEnvironmentName)"
+                      export AZURE_LOCATION="$(azureLocation)"
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export AZD_PREVIEW="false"
+                      export AZD_SKIP_PROVISION="true"
+                      export BUILD_SOURCEBRANCH="$(Build.SourceBranch)"
+                      export FUNCTION_PACKAGE="$(Pipeline.Workspace)/validation/gbsv-nfl-function.zip"
+                      export DEPLOYMENT_COMMIT_SHA="$(Build.SourceVersion)"
+                      bash scripts/ado/deploy_production.sh
+
+  - stage: verify_production
+    displayName: Verify NFL Production Release and Fresh Data
+    dependsOn: deploy_production
+    condition: succeeded('deploy_production')
+    jobs:
+      # The board rebuild and endpoint verification share the deployment
+      # environment's Exclusive Lock (runLatest). Superseded queued releases
+      # must not contend for the same model writer lease.
+      - deployment: verify_production
+        displayName: Verify release identity, scope, predictions, and quote freshness
+        # Allow the bounded 30-minute migration step, the 90-minute writer wait,
+        # plus setup and endpoint verification.
+        timeoutInMinutes: 150
+        pool:
+          vmImage: ubuntu-latest
+        environment: nfl-gbsv-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  clean: true
+                  fetchDepth: 1
+                  persistCredentials: false
+
+                - task: UsePythonVersion@0
+                  displayName: Use Python $(pythonVersion) for serving verification
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                    architecture: x64
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download the expected release manifest
+                  inputs:
+                    artifact: validation
+                    path: $(Pipeline.Workspace)/validation
+
+                - task: AzureCLI@2
+                  displayName: Apply versioned SQL observation-store migrations
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      bash scripts/ado/apply_sql_migrations.sh
+
+                - task: AzureCLI@2
+                  displayName: Rebuild the release board from stored odds without capture
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                      export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
+                      bash scripts/ado/refresh_release_board.sh
+
+                - task: AzureCLI@2
+                  displayName: Verify deployed function endpoints
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      chmod +x scripts/ado/verify_postdeploy.sh
+                      export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                      export AZURE_FUNCTION_NAME="$(azureFunctionName)"
+                      export EXPECTED_SOURCE_REVISION="$(Build.SourceVersion)"
+                      export EXPECTED_RELEASE_MANIFEST="$(Pipeline.Workspace)/validation/gbsv-nfl-function.manifest.json"
+                      scripts/ado/verify_postdeploy.sh
+
+  - stage: deploy_batch_jobs
+    displayName: Deploy NFL Batch Container Apps Jobs
+    # After the Function release is verified, so jobs always run the same revision.
+    # Dark until the Functions setting NFL_BATCH_RUNNER=aca; rollback = set it to function.
+    dependsOn: verify_production
+    condition: and(succeeded('verify_production'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: deploy_batch_jobs
+        displayName: Build the batch image in ACR and roll the jobs
+        timeoutInMinutes: 60
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 1
+            persistCredentials: false
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download the validated release package
+            inputs:
+              artifact: validation
+              path: $(Pipeline.Workspace)/validation
+
+          - task: AzureCLI@2
+            displayName: Build image and deploy registry, environment and jobs (Bicep)
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                export AZURE_RESOURCE_GROUP="$(azureResourceGroup)"
+                export DEPLOYMENT_COMMIT_SHA="$(Build.SourceVersion)"
+                export FUNCTION_PACKAGE="$(Pipeline.Workspace)/validation/gbsv-nfl-function.zip"
+                bash scripts/ado/deploy_batch_jobs.sh
+
+  - stage: rollback_gate
+    displayName: Rollback Gate
+    dependsOn:
+      - deploy_production
+      - verify_production
+    condition: or(failed('deploy_production'), failed('verify_production'))
+    jobs:
+      - job: rollback_gate
+        displayName: Manual rollback decision gate
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@1
+            timeoutInMinutes: 1440
+            inputs:
+              notifyUsers: ''
+              instructions: |
+                Deployment or post-deploy verification failed.
+                Follow docs/runbooks/DEPLOYMENT.md rollback guidance.
+                If rollback is approved, redeploy the last known-good commit with the same pipeline.
+              onTimeout: reject

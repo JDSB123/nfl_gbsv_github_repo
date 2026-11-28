@@ -1,0 +1,13 @@
+{
+  "provider": "nflverse",
+  "season": 2025,
+  "record_count": 285,
+  "neutral_site_count": 8,
+  "venue_observation_count": 285,
+  "commit_sha": "raw-master-unresolved",
+  "source_sha256": "a1e2db465f65fc117bccd4d45f5af20e30c0900f6491d5e572aa6f4555992b4e",
+  "retrieved_at_utc": "2026-08-30T15:37:41.342628+00:00",
+  "raw_csv_ref": "raw/provider=nflverse/date=2026-08-30/sha256=a1e2db465f65fc117bccd4d45f5af20e30c0900f6491d5e572aa6f4555992b4e.csv.gz",
+  "commit_metadata_ref": "raw/provider=nflverse/date=2026-08-30/sha256=1998fa486d955f2e9b75845218b6d26772e29ea184d4096971d14ee25bfe0b65.json.gz",
+  "schedule_odds_treatment": "excluded_from_direct_quote_models"
+}

@@ -1,0 +1,17 @@
+.venv
+.git
+.tools
+.azurite
+.azure
+.mypy_cache
+.pytest_cache
+.ruff_cache
+__pycache__
+node_modules
+data
+.env
+.env.*
+!.env.example
+configs_apis_jb.txt
+local.settings.json
+*.log

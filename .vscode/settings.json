@@ -1,0 +1,43 @@
+{
+    "python.defaultInterpreterPath": "/workspace/.venv/bin/python",
+    "python.terminal.useEnvFile": true,
+    "flake8.enabled": false,
+    "mypy-type-checker.importStrategy": "fromEnvironment",
+    "mypy-type-checker.interpreter": [
+        "/workspace/.venv/bin/python"
+    ],
+    "mypy-type-checker.args": [
+        "--config-file=${workspaceFolder}/pyproject.toml"
+    ],
+    "azureFunctions.projectLanguage": "Python",
+    "azureFunctions.projectLanguageModel": 2,
+    "azureFunctions.projectRuntime": "~4",
+    "azureFunctions.pythonVenv": ".venv",
+    "azureFunctions.funcCliPath": "/workspace/.tools/functions-core-tools/node_modules/.bin/func",
+    "azureFunctions.deploySubpath": ".",
+    "azureFunctions.scmDoBuildDuringDeployment": true,
+    "debug.internalConsoleOptions": "neverOpen",
+    "terminal.integrated.cwd": "${workspaceFolder}",
+    "workbench.panel.defaultLocation": "right",
+    "cSpell.words": [
+        "azd",
+        "Entra",
+        "gitleaks",
+        "gzip",
+        "IaC",
+        "lockfile",
+        "Moneyline",
+        "mypy",
+        "nflfastR",
+        "nflverse",
+        "npm",
+        "pytest",
+        "Sportradar",
+        "timezone",
+        "trufflehog",
+        "uv",
+        "vig"
+    ],
+    "audioCues.enabled": false,
+    "accessibility.signals.enabled": false
+}

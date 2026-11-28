@@ -1,0 +1,425 @@
+{
+ "weather_params": {
+  "lo": 55,
+  "hi": 80,
+  "pmax": 0.2,
+  "wmax": 15,
+  "venues": [
+   "ATL",
+   "IND"
+  ]
+ },
+ "periods": {
+  "tune_2018_22": {
+   "games": 207,
+   "open_games": 30,
+   "open_rate": 0.14492753623188406,
+   "by_venue_open": {
+    "ARI": [
+     6,
+     40
+    ],
+    "ATL": [
+     14,
+     40
+    ],
+    "DAL": [
+     2,
+     43
+    ],
+    "HOU": [
+     1,
+     43
+    ],
+    "IND": [
+     7,
+     41
+    ]
+   },
+   "current_outdoor": {
+    "n": 207,
+    "roof_acc": 0.14492753623188406,
+    "mae_total": 11.153616919207336,
+    "bias_total": -3.281722390958541,
+    "mae_vs_close": 2.498126131853921,
+    "bias_vs_close": -1.5691620044851107,
+    "ou_hit": 0.47342995169082125,
+    "ou_n": 207,
+    "pred_open": 207
+   },
+   "always_closed": {
+    "n": 207,
+    "roof_acc": 0.855072463768116,
+    "mae_total": 11.053664714534143,
+    "bias_total": -2.247618456314782,
+    "mae_vs_close": 2.2134850439199614,
+    "bias_vs_close": -0.5350580698413522,
+    "ou_hit": 0.4827586206896552,
+    "ou_n": 203,
+    "pred_open": 0
+   },
+   "venue_modal_prior_seasons": {
+    "n": 207,
+    "roof_acc": 0.855072463768116,
+    "mae_total": 11.053664714534143,
+    "bias_total": -2.247618456314782,
+    "mae_vs_close": 2.2134850439199614,
+    "bias_vs_close": -0.5350580698413522,
+    "ou_hit": 0.4827586206896552,
+    "ou_n": 203,
+    "pred_open": 0
+   },
+   "weather_tuned": {
+    "n": 207,
+    "roof_acc": 0.8985507246376812,
+    "mae_total": 10.999243785655535,
+    "bias_total": -2.358890489453773,
+    "mae_vs_close": 2.2338129914388483,
+    "bias_vs_close": -0.646330102980344,
+    "ou_hit": 0.4827586206896552,
+    "ou_n": 203,
+    "pred_open": 23
+   },
+   "oracle_actual_roof": {
+    "n": 207,
+    "roof_acc": 1.0,
+    "mae_total": 11.02021044273129,
+    "bias_total": -2.3890633044175993,
+    "mae_vs_close": 2.2658904894668677,
+    "bias_vs_close": -0.6765029179441701,
+    "ou_hit": 0.47783251231527096,
+    "ou_n": 203,
+    "pred_open": 30
+   }
+  },
+  "hold_2023_25": {
+   "games": 130,
+   "open_games": 11,
+   "open_rate": 0.08461538461538462,
+   "by_venue_open": {
+    "ARI": [
+     2,
+     25
+    ],
+    "ATL": [
+     3,
+     25
+    ],
+    "DAL": [
+     1,
+     26
+    ],
+    "HOU": [
+     2,
+     28
+    ],
+    "IND": [
+     3,
+     26
+    ]
+   },
+   "current_outdoor": {
+    "n": 130,
+    "roof_acc": 0.08461538461538462,
+    "mae_total": 10.055377052746461,
+    "bias_total": -4.244142864191349,
+    "mae_vs_close": 2.0682466210490342,
+    "bias_vs_close": -0.25952747957596484,
+    "ou_hit": 0.5038759689922481,
+    "ou_n": 129,
+    "pred_open": 130
+   },
+   "always_closed": {
+    "n": 130,
+    "roof_acc": 0.9153846153846154,
+    "mae_total": 10.022296671912093,
+    "bias_total": -3.2637249294945536,
+    "mae_vs_close": 2.185461758153816,
+    "bias_vs_close": 0.7208904551208313,
+    "ou_hit": 0.5078125,
+    "ou_n": 128,
+    "pred_open": 0
+   },
+   "venue_modal_prior_seasons": {
+    "n": 130,
+    "roof_acc": 0.9153846153846154,
+    "mae_total": 10.022296671912093,
+    "bias_total": -3.2637249294945536,
+    "mae_vs_close": 2.185461758153816,
+    "bias_vs_close": 0.7208904551208313,
+    "ou_hit": 0.5078125,
+    "ou_n": 128,
+    "pred_open": 0
+   },
+   "weather_tuned": {
+    "n": 130,
+    "roof_acc": 0.7923076923076923,
+    "mae_total": 9.984674765332155,
+    "bias_total": -3.4289285326561414,
+    "mae_vs_close": 2.1383414010606465,
+    "bias_vs_close": 0.5556868519592432,
+    "ou_hit": 0.5625,
+    "ou_n": 128,
+    "pred_open": 22
+   },
+   "oracle_actual_roof": {
+    "n": 130,
+    "roof_acc": 1.0,
+    "mae_total": 10.026672947443712,
+    "bias_total": -3.345634744863981,
+    "mae_vs_close": 2.1528267935975567,
+    "bias_vs_close": 0.6389806397514034,
+    "ou_hit": 0.5,
+    "ou_n": 128,
+    "pred_open": 11
+   }
+  },
+  "hold_2026": {
+   "games": 23,
+   "open_games": 7,
+   "open_rate": 0.30434782608695654,
+   "by_venue_open": {
+    "ARI": [
+     1,
+     4
+    ],
+    "ATL": [
+     2,
+     5
+    ],
+    "DAL": [
+     0,
+     4
+    ],
+    "HOU": [
+     1,
+     5
+    ],
+    "IND": [
+     3,
+     5
+    ]
+   },
+   "current_outdoor": {
+    "n": 22,
+    "roof_acc": 0.30434782608695654,
+    "mae_total": 9.788308287107567,
+    "bias_total": -4.697920160354111,
+    "mae_vs_close": 3.4880478050297454,
+    "bias_vs_close": -0.4251928876268384,
+    "ou_hit": 0.45454545454545453,
+    "ou_n": 22,
+    "pred_open": 23
+   },
+   "always_closed": {
+    "n": 22,
+    "roof_acc": 0.6956521739130435,
+    "mae_total": 9.431818181818183,
+    "bias_total": -3.7859729132469084,
+    "mae_vs_close": 3.422987754805091,
+    "bias_vs_close": 0.4867543594803643,
+    "ou_hit": 0.42857142857142855,
+    "ou_n": 21,
+    "pred_open": 0
+   },
+   "venue_modal_prior_seasons": {
+    "n": 22,
+    "roof_acc": 0.6956521739130435,
+    "mae_total": 9.431818181818183,
+    "bias_total": -3.7859729132469084,
+    "mae_vs_close": 3.422987754805091,
+    "bias_vs_close": 0.4867543594803643,
+    "ou_hit": 0.42857142857142855,
+    "ou_n": 21,
+    "pred_open": 0
+   },
+   "weather_tuned": {
+    "n": 22,
+    "roof_acc": 0.8695652173913043,
+    "mae_total": 9.53486914387909,
+    "bias_total": -4.034738902840181,
+    "mae_vs_close": 3.4621418711518186,
+    "bias_vs_close": 0.23798836988709093,
+    "ou_hit": 0.42857142857142855,
+    "ou_n": 21,
+    "pred_open": 6
+   },
+   "oracle_actual_roof": {
+    "n": 22,
+    "roof_acc": 1.0,
+    "mae_total": 9.4505841442044,
+    "bias_total": -4.0324023260225825,
+    "mae_vs_close": 3.3778568714771278,
+    "bias_vs_close": 0.24032494670469068,
+    "ou_hit": 0.42857142857142855,
+    "ou_n": 21,
+    "pred_open": 7
+   }
+  }
+ },
+ "upcoming": [
+  {
+   "game_id": "2026_11_TEN_DAL",
+   "kickoff_utc": "2026-11-22T18:00:00+00:00",
+   "home": "DAL",
+   "away": "TEN",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_12_PHI_DAL",
+   "kickoff_utc": "2026-11-26T21:30:00+00:00",
+   "home": "DAL",
+   "away": "PHI",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_12_BAL_HOU",
+   "kickoff_utc": "2026-11-29T18:00:00+00:00",
+   "home": "HOU",
+   "away": "BAL",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_12_NYG_IND",
+   "kickoff_utc": "2026-11-29T18:00:00+00:00",
+   "home": "IND",
+   "away": "NYG",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_12_WAS_ARI",
+   "kickoff_utc": "2026-11-29T21:25:00+00:00",
+   "home": "ARI",
+   "away": "WAS",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_13_DET_ATL",
+   "kickoff_utc": "2026-12-06T18:00:00+00:00",
+   "home": "ATL",
+   "away": "DET",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_13_PHI_ARI",
+   "kickoff_utc": "2026-12-06T21:05:00+00:00",
+   "home": "ARI",
+   "away": "PHI",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_15_JAX_HOU",
+   "kickoff_utc": "2026-12-20T18:00:00+00:00",
+   "home": "HOU",
+   "away": "JAX",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_15_NYJ_ARI",
+   "kickoff_utc": "2026-12-20T21:05:00+00:00",
+   "home": "ARI",
+   "away": "NYJ",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_16_TB_ATL",
+   "kickoff_utc": "2026-12-27T18:00:00+00:00",
+   "home": "ATL",
+   "away": "TB",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_16_CIN_IND",
+   "kickoff_utc": "2026-12-27T18:00:00+00:00",
+   "home": "IND",
+   "away": "CIN",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_16_JAX_DAL",
+   "kickoff_utc": "2026-12-28T01:20:00+00:00",
+   "home": "DAL",
+   "away": "JAX",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_17_NO_ATL",
+   "kickoff_utc": "2027-01-03T18:00:00+00:00",
+   "home": "ATL",
+   "away": "NO",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_17_NYG_DAL",
+   "kickoff_utc": "2027-01-03T18:00:00+00:00",
+   "home": "DAL",
+   "away": "NYG",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_17_LV_ARI",
+   "kickoff_utc": "2027-01-03T21:05:00+00:00",
+   "home": "ARI",
+   "away": "LV",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_18_SF_ARI",
+   "kickoff_utc": "2027-01-10T18:00:00+00:00",
+   "home": "ARI",
+   "away": "SF",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_18_TEN_HOU",
+   "kickoff_utc": "2027-01-10T18:00:00+00:00",
+   "home": "HOU",
+   "away": "TEN",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  },
+  {
+   "game_id": "2026_18_JAX_IND",
+   "kickoff_utc": "2027-01-10T18:00:00+00:00",
+   "home": "IND",
+   "away": "JAX",
+   "temp": NaN,
+   "wind": NaN,
+   "precip_win": NaN
+  }
+ ],
+ "n_upcoming": 18
+}

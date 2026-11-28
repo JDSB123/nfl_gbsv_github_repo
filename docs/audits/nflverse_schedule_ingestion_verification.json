@@ -1,0 +1,22 @@
+{
+  "provider": "nflverse",
+  "verified_at_utc": "2026-08-15T00:29:23.143107Z",
+  "season": 2026,
+  "record_count": 272,
+  "neutral_site_count": 8,
+  "venue_observation_count": 272,
+  "commit_sha": "3f376514919d24fa00430b0160f44d9cf1134435",
+  "source_sha256": "3d7705dcc824361e2e65803d3abedc2f1b554b71eb777963d985dd13a4b29b2a",
+  "schema_column_count": 46,
+  "source_timezone": "America/New_York",
+  "persisted_timestamp_timezone": "UTC",
+  "schedule_odds_treatment": "excluded_from_direct_quote_models",
+  "commercial_provider_credits_consumed": 0,
+  "azure_resources_mutated": 0,
+  "quality": {
+    "tests_passed": 49,
+    "coverage_percent": 93.79,
+    "ruff": "passed",
+    "mypy_strict": "passed"
+  }
+}

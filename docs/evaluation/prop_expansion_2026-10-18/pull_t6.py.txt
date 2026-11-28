@@ -1,0 +1,37 @@
+"""KO-6h historical snapshots (Odds API, region us) for the prop-expansion sweep, 2023-2025.
+Key from env THE_ODDS_API_KEY (never printed or saved). Raw payloads stay on the box."""
+import os,sys,json,gzip,glob,time,threading
+from concurrent.futures import ThreadPoolExecutor
+import requests,datetime as dt
+K=os.environ["THE_ODDS_API_KEY"]; B="https://api.the-odds-api.com/v4/historical/sports/americanfootball_nfl"
+MK=("player_pass_yds,player_pass_attempts,player_pass_completions,player_pass_tds,player_pass_interceptions,"
+    "player_pass_longest_completion,player_rush_yds,player_rush_attempts,player_rush_longest,player_receptions,"
+    "player_reception_yds,player_reception_longest,player_anytime_td,player_sacks,player_kicking_points,"
+    "player_field_goals,player_pats,player_rush_reception_yds,player_pass_rush_yds")
+CAP=int(sys.argv[1]); OUT="/workspace/propexp/t6"; lock=threading.Lock(); st={"used":0,"calls":0,"err":0,"rem":None}
+jobs=[]
+for f in sorted(glob.glob("/workspace/soft/raw2/*__t24.json.gz")):
+    gid=os.path.basename(f).split("__")[0]
+    if int(gid[:4])>2025: continue
+    d=json.load(gzip.open(f,"rt")).get("data") or {}
+    if not d.get("id"): continue
+    ko=dt.datetime.fromisoformat(d["commence_time"].replace("Z","+00:00"))
+    jobs.append((gid,d["id"],ko-dt.timedelta(hours=6)))
+def job(j):
+    gid,eid,ts=j; fn=f"{OUT}/{gid}__t6.json.gz"
+    if os.path.exists(fn) or st["used"]>=CAP: return
+    for i in range(4):
+        r=requests.get(f"{B}/events/{eid}/odds",params={"apiKey":K,"date":ts.strftime("%Y-%m-%dT%H:%M:%SZ"),"regions":"us","markets":MK,"oddsFormat":"american"},timeout=60)
+        if r.status_code==429: time.sleep(2+3*i); continue
+        break
+    with lock:
+        st["calls"]+=1; st["used"]+=int(r.headers.get("x-requests-last",0) or 0); st["rem"]=r.headers.get("x-requests-remaining")
+    if not r.ok:
+        with lock: st["err"]+=1
+        return
+    with gzip.open(fn,"wt") as fh: json.dump(r.json(),fh)
+print("jobs",len(jobs),flush=True)
+with ThreadPoolExecutor(6) as ex:
+    for i,_ in enumerate(ex.map(job,jobs)):
+        if i%100==0: print(i,{k:v for k,v in st.items()},flush=True)
+print("done",st,flush=True)

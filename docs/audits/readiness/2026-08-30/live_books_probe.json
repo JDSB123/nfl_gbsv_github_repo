@@ -1,0 +1,186 @@
+{
+  "provider": "the_odds_api",
+  "probe": "live_books",
+  "event_id": "8c94552d022acec4a0458d70c19d3da9",
+  "home_team": "Seattle Seahawks",
+  "away_team": "New England Patriots",
+  "commence_time": "2026-09-10T00:15:00Z",
+  "regions": "us,eu",
+  "markets": [
+    "h2h"
+  ],
+  "book_count": 27,
+  "bookmakers": [
+    {
+      "key": "draftkings",
+      "class": "square",
+      "region": "us",
+      "name": "DraftKings"
+    },
+    {
+      "key": "betus",
+      "class": "square",
+      "region": "us",
+      "name": "BetUS"
+    },
+    {
+      "key": "unibet_se",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "unibet_se"
+    },
+    {
+      "key": "fanduel",
+      "class": "square",
+      "region": "us",
+      "name": "FanDuel"
+    },
+    {
+      "key": "fanatics",
+      "class": "square",
+      "region": "us",
+      "name": "Fanatics"
+    },
+    {
+      "key": "unibet_nl",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "unibet_nl"
+    },
+    {
+      "key": "leovegas_se",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "leovegas_se"
+    },
+    {
+      "key": "lowvig",
+      "class": "reduced_juice",
+      "region": "us",
+      "name": "LowVig"
+    },
+    {
+      "key": "betonlineag",
+      "class": "square",
+      "region": "us",
+      "name": "BetOnline"
+    },
+    {
+      "key": "williamhill_us",
+      "class": "square",
+      "region": "us",
+      "name": "Caesars"
+    },
+    {
+      "key": "betrivers",
+      "class": "square",
+      "region": "us",
+      "name": "BetRivers"
+    },
+    {
+      "key": "gtbets",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "gtbets"
+    },
+    {
+      "key": "betmgm",
+      "class": "square",
+      "region": "us",
+      "name": "BetMGM"
+    },
+    {
+      "key": "nordicbet",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "nordicbet"
+    },
+    {
+      "key": "betsson",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "betsson"
+    },
+    {
+      "key": "bovada",
+      "class": "square",
+      "region": "us",
+      "name": "Bovada"
+    },
+    {
+      "key": "betclic_fr",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "betclic_fr"
+    },
+    {
+      "key": "williamhill",
+      "class": "square",
+      "region": "uk",
+      "name": "William Hill"
+    },
+    {
+      "key": "tipico_de",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "tipico_de"
+    },
+    {
+      "key": "pinnacle",
+      "class": "sharp",
+      "region": "eu",
+      "name": "Pinnacle"
+    },
+    {
+      "key": "marathonbet",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "marathonbet"
+    },
+    {
+      "key": "mybookieag",
+      "class": "square",
+      "region": "us",
+      "name": "MyBookie"
+    },
+    {
+      "key": "coolbet",
+      "class": "square",
+      "region": "eu",
+      "name": "Coolbet"
+    },
+    {
+      "key": "betfair_ex_eu",
+      "class": "exchange",
+      "region": "eu",
+      "name": "Betfair Exchange EU"
+    },
+    {
+      "key": "everygame",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "everygame"
+    },
+    {
+      "key": "pmu_fr",
+      "class": "unknown",
+      "region": "unknown",
+      "name": "pmu_fr"
+    },
+    {
+      "key": "betanysports",
+      "class": "square",
+      "region": "us2",
+      "name": "BetAnySports"
+    }
+  ],
+  "pinnacle_present": true,
+  "sharp_present": true,
+  "reduced_juice_present": true,
+  "quota_headers_present": [
+    "x-requests-last",
+    "x-requests-remaining",
+    "x-requests-used"
+  ],
+  "status_code": 200
+}

@@ -1,0 +1,294 @@
+{
+  "recorded_at_utc": "2026-10-19T22:52:49.680957+00:00",
+  "base_revision": "590d5a84b7a0156b662ab536a00ce9209a30dc8c",
+  "scope": "Tests and audit only; production source, model policy, player-prop targets and CI configuration unchanged by this correction.",
+  "baseline": {
+    "command": "PYTHONPATH=src .venv/bin/python -m pytest tests/contracts/test_nfl_dashboard_contract.py -q -rs --no-cov",
+    "passed": 0,
+    "skipped": 7,
+    "duration_seconds": 1.93,
+    "reason": "fixture checked a new empty tmp_path for a pre-existing odds database; it also converted all builder exceptions to skip",
+    "source_sha256": "fa4bed7ff5cbd186d2cfd91b9e819f31f99e09cd24397ad6c7f5d4dd4f496419"
+  },
+  "validation": {
+    "command": "PYTHONPATH=src .venv/bin/python -m pytest tests/contracts/test_nfl_dashboard_contract.py -q -rs --no-cov --junitxml=/tmp/nfl-dashboard-contract-tests.xml",
+    "collected": 18,
+    "passed": 18,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "duration_seconds": 2.39,
+    "junit_sha256": "f0af58986ac2e033f95a303b0a9dd76023efe9d72bc42d75e677f9f0766d80a7",
+    "source_sha256": "d6f46fd1f57fb581f74d0b4bb30cd67724e95f6d451b32acc69795d8cf600895",
+    "ruff": "passed",
+    "strict_mypy": "passed: 1 source file"
+  },
+  "isolation": {
+    "data_location": "pytest tmp_path only",
+    "fixture_label": "TEST_ONLY",
+    "fixed_now_utc": "2026-09-10T23:00:00+00:00",
+    "fixed_quote_time_utc": "2026-09-10T22:50:00+00:00",
+    "schedule_transport": "replaced with normalized test-only schedule ingestion",
+    "network_connections": "socket.connect and connect_ex raise AssertionError",
+    "actual_components": [
+      "NFL schedule canonicalization",
+      "on-disk artifact parsing",
+      "SQLite observation persistence and query",
+      "stats projection overlay",
+      "two-sided bookmaker snapshot pricing",
+      "research/promotion and staking guards",
+      "15-cell model diagnostics",
+      "JSON serialization"
+    ]
+  },
+  "validated_scenario": {
+    "games": 1,
+    "segment_market_cells": 15,
+    "persisted_quote_observations": 28,
+    "quoted_research_rows": 13,
+    "missing_quote_cells": 1,
+    "missing_model_cells": 1,
+    "staking_policy": "PASS",
+    "official_bets": 0,
+    "tracking_leans": 0,
+    "cells": [
+      {
+        "segment": "1Q",
+        "market": "spread",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1Q",
+        "market": "total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1Q",
+        "market": "moneyline",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1Q",
+        "market": "away_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1Q",
+        "market": "home_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": false,
+        "state": "missing_quote"
+      },
+      {
+        "segment": "1H",
+        "market": "spread",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1H",
+        "market": "total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1H",
+        "market": "moneyline",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "1H",
+        "market": "away_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": false,
+        "quote_available": false,
+        "state": "missing_model"
+      },
+      {
+        "segment": "1H",
+        "market": "home_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "FG",
+        "market": "spread",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "FG",
+        "market": "total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "FG",
+        "market": "moneyline",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "FG",
+        "market": "away_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      },
+      {
+        "segment": "FG",
+        "market": "home_team_total",
+        "decision": "DATA_QUALITY_BLOCK",
+        "model_available": true,
+        "quote_available": true,
+        "state": "quoted_research_requires_revalidation"
+      }
+    ],
+    "quote_checks": [
+      "exact persisted bookmaker",
+      "exact selected American price",
+      "home-side market line",
+      "two-sided no-vig probability",
+      "UTC quote timestamp",
+      "existing raw payload reference"
+    ]
+  },
+  "negative_cases": [
+    "duplicate prediction rows",
+    "out-of-scope second-half target",
+    "non-object artifact row",
+    "invalid JSON",
+    "naive completion timestamp",
+    "future completion timestamp",
+    "stale completion timestamp",
+    "missing required artifact",
+    "empty odds store retains all cells with explicit unavailability",
+    "newer one-sided quote cannot reuse an older opposite side",
+    "requested staking override remains rejected"
+  ],
+  "test_cases": [
+    {
+      "name": "test_pick_card_top_level_structure",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_pick_has_required_dashboard_fields",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_blocked_pick_has_block_reasons_array",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_pick_text_format_examples",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_all_segments_have_consistent_structure",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_dashboard_facade_compatible_json_serialization",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_pick_card_respects_decision_semantics[False]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_pick_card_respects_decision_semantics[True]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_malformed_artifacts_fail_instead_of_skipping[duplicate]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_malformed_artifacts_fail_instead_of_skipping[unknown_segment]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_malformed_artifacts_fail_instead_of_skipping[non_object]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_malformed_artifacts_fail_instead_of_skipping[invalid_json]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_invalid_artifact_timestamps_fail_instead_of_skipping[naive]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_invalid_artifact_timestamps_fail_instead_of_skipping[future]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_invalid_artifact_timestamps_fail_instead_of_skipping[stale]",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_missing_required_artifact_is_a_failure",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_missing_odds_keeps_all_cells_explicitly_unavailable",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    },
+    {
+      "name": "test_newer_one_sided_quote_cannot_reuse_previous_opposite",
+      "class_name": "tests.contracts.test_nfl_dashboard_contract",
+      "status": "passed"
+    }
+  ],
+  "ci_recommendation": {
+    "status": "sent to parent; not implemented in this change",
+    "policy": "Hosted CI must reject any skipped/xfail JUnit testcase and a missing or empty report while preserving pytest and coverage failure statuses. Current hosted dependencies justify zero allowed skips; local Azure CLI absence can remain a visible local-only skip."
+  }
+}

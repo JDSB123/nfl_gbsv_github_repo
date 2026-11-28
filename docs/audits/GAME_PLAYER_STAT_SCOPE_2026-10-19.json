@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-10-19",
+  "base_revision": "590d5a84b7a0156b662ab536a00ce9209a30dc8c",
+  "status": "IMPLEMENTED_AND_LOCALLY_VALIDATED",
+  "deployment_verified": false,
+  "intent": "Player statistics inform game and segment predictions; standalone player-prop predictions are outside the default pipeline.",
+  "prediction_scope": {
+    "segments": ["1Q", "1H", "FG"],
+    "markets": ["spread", "total", "moneyline", "away_team_total", "home_team_total"],
+    "expected_cells_per_game": 15,
+    "new_prediction_targets": []
+  },
+  "default_board": {
+    "entrypoint": "src/gbsv_nfl/pipeline/board.py::run_prediction_board",
+    "standalone_prop_publishers_called": [],
+    "player_props_output_present": false,
+    "game_ledger_publication_retained": true,
+    "game_feature_pipeline_retained": true,
+    "model_coefficients_changed": false,
+    "model_family_changed": false
+  },
+  "capture_settings": [
+    {
+      "field": "odds_capture_enable_player_props",
+      "environment": "ODDS_CAPTURE_ENABLE_PLAYER_PROPS",
+      "default": false,
+      "explicit_iac_enablement_found": false
+    },
+    {
+      "field": "odds_capture_tackle_extra_books",
+      "environment": "ODDS_CAPTURE_TACKLE_EXTRA_BOOKS",
+      "default": false,
+      "explicit_iac_enablement_found": false
+    },
+    {
+      "field": "betsapi_props_capture_enabled",
+      "environment": "BETSAPI_PROPS_CAPTURE_ENABLED",
+      "default": false,
+      "explicit_iac_enablement_found": false
+    }
+  ],
+  "runtime_configuration": {
+    "azure_settings_inspected": false,
+    "azure_settings_modified": false,
+    "iac_preserves_existing_app_settings": true,
+    "iac_enables_general_scheduled_ingestion": true,
+    "existing_explicit_prop_overrides_survive_deployment": true,
+    "note": "Source defaults do not establish actual runtime flag values. The removal of board prop forecasts is unconditional."
+  },
+  "retained_game_player_sources": [
+    "src/gbsv_nfl/providers/nflverse_pbp_efficiency.py",
+    "src/gbsv_nfl/providers/nflverse_qb_context.py",
+    "src/gbsv_nfl/providers/nflverse_snap_counts.py",
+    "src/gbsv_nfl/providers/nflverse_injuries.py"
+  ],
+  "retained_manual_research_modules": [
+    "src/gbsv_nfl/props/rec_yds_over.py",
+    "src/gbsv_nfl/props/solo_tackles_under.py",
+    "src/gbsv_nfl/props/tackles_assists_under.py",
+    "src/gbsv_nfl/ingestion/betsapi_props.py",
+    "src/gbsv_nfl/props/bet365_quotes.py",
+    "src/gbsv_nfl/props/bet365_tackles.py"
+  ],
+  "reusable_actual_player_adapters": [
+    {
+      "source": "props/rec_yds_over.py::_load_week_stats / load_player_history",
+      "actual_fields": ["season", "week", "game_id", "team", "name", "targets", "receiving_yards"],
+      "identity": "raw nflverse player_id dictionary key",
+      "used_as_individual_game_model_feature": false
+    },
+    {
+      "source": "props/solo_tackles_under.py::parse_box_score",
+      "actual_fields": ["season", "week", "team", "name", "solo", "total", "espn_id"],
+      "identity": "raw ESPN athlete ID when available; name and team otherwise",
+      "used_as_individual_game_model_feature": false
+    },
+    {
+      "source": "props/tackles_assists_under.py::load_snap_weeks / week_totals",
+      "actual_fields": ["week", "normalized_name", "positive_snap_appearance", "total_tackles"],
+      "identity": "normalized player name; enrichment retains separate ESPN and nflverse IDs",
+      "used_as_individual_game_model_feature": false
+    }
+  ],
+  "data_preservation": {
+    "historical_raw_data_deleted": false,
+    "existing_prop_ledgers_rewritten": false,
+    "bundled_history_removed": false,
+    "prop_only_actual_caches_refreshed_by_default_board": false,
+    "existing_game_player_stat_fetches_retained": true
+  },
+  "validation": {
+    "focused_pytest_passed": 43,
+    "focused_pytest_failed": 0,
+    "focused_pytest_skipped": 0,
+    "test_files": [
+      "tests/unit/test_prediction_board.py",
+      "tests/unit/test_feature_health.py",
+      "tests/unit/test_review_scheduled_props.py",
+      "tests/unit/test_scheduled_odds.py"
+    ],
+    "ruff": "PASS",
+    "strict_mypy": "PASS",
+    "checked_python_files": 6,
+    "default_schedule_cases": ["T24", "T6", "close", "forced_close"],
+    "real_board_and_stats_scorer_exercised": true,
+    "test_provider_transport": "mocked or blocked",
+    "external_provider_requests": 0,
+    "paid_captures": 0
+  }
+}

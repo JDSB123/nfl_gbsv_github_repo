@@ -1,0 +1,19 @@
+import json, os, datetime as dt, collections
+exec(open('probe.py').read().split('EV = ')[0])
+os.makedirs('snap', exist_ok=True); rows=[]
+d=dt.date(2026,9,14)
+while d<=dt.date(2026,10,17):
+    j=call('v3/events/ended', sport_id=12, league_id=459, day=d.strftime('%Y%m%d'))
+    for e in j.get('results') or []:
+        fi=call('v1/event/view', event_id=e['id'])['results'][0].get('bet365_id')
+        p=call('v4/bet365/prematch', FI=fi); r=(p.get('results') or [{}])[0]
+        json.dump(p, open(f"snap/{e['id']}_{fi}.json",'w'))
+        mk=collections.Counter()
+        for g in ('passing','rushing','receiving','d_st','td_scorer','others'):
+            v=r.get(g)
+            if isinstance(v,dict): mk.update({f"{g}:{k}":1 for k in v if k!='updated_at'})
+            elif isinstance(v,list): mk.update({f"{g}:{x.get('name','?')}":1 for x in v if isinstance(x,dict)})
+        rows.append(dict(day=str(d), event=e['id'], FI=fi, teams=f"{e['away']['name']}@{e['home']['name']}", has_props=len(r)>3, markets=sorted(mk)))
+    d+=dt.timedelta(days=1)
+json.dump(rows, open('archive_index.json','w'), indent=1); json.dump(log, open('archive_log.json','w'))
+print(len(rows), sum(r['has_props'] for r in rows))

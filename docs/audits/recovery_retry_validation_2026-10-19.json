@@ -1,0 +1,35 @@
+{
+  "review_base_commit": "37ec66b30f41466c429b65a74c95a136396c6e73",
+  "date": "2026-10-19",
+  "scope": "logging redaction and computation/publication retry",
+  "tests": {
+    "command": ".venv/bin/pytest tests/unit/test_review_publication_retry.py tests/unit/test_pipeline_upload.py tests/unit/test_pipeline_run_requests.py tests/unit/test_concurrency_idempotency.py tests/unit/test_review_recovery_and_serving.py tests/unit/test_train_checkpoint.py tests/unit/test_logging_redact.py tests/unit/test_telemetry.py -q",
+    "passed": 95,
+    "failed": 0,
+    "duration_seconds": 3.05,
+    "fixtures": "synthetic test-only"
+  },
+  "checks": {
+    "ruff_passed": true,
+    "format_passed": true,
+    "mypy_passed": true,
+    "mypy_targeted_file_count": 8
+  },
+  "verified_behavior": {
+    "late_logging_handler_extras_redacted": true,
+    "interpolated_and_split_query_secrets_redacted": true,
+    "unsanitized_exception_exporter_input_cleared": true,
+    "computation_and_publication_receipts_separate": true,
+    "partial_upload_retried_without_recomputation": true,
+    "missing_or_replaced_bundle_recomputed": true,
+    "incomplete_new_bundle_cannot_report_publication_success": true,
+    "retry_identity_preserved_across_midnight": true,
+    "forced_request_publication_retry_does_not_reforce_computation": true,
+    "publication_attempt_limit": 6,
+    "local_no_target_is_explicit_success": true,
+    "sync_publication_failure_http_status": 503,
+    "existing_distributed_lock_calls_preserved": true
+  },
+  "external_publication_performed": false,
+  "real_azure_runtime_validation": "not performed by these local tests"
+}

@@ -1,0 +1,20 @@
+{
+  "season": 2026,
+  "window_start": "2026-09-09",
+  "window_end": "2026-09-09",
+  "processed_days": [
+    {
+      "date": "2026-09-09",
+      "matched_events": 5,
+      "observed_count": 920,
+      "inserted_count": 776,
+      "duplicate_count": 144
+    }
+  ],
+  "blocked_days": [],
+  "totals": {
+    "observed_count": 920,
+    "inserted_count": 776,
+    "duplicate_count": 144
+  }
+}

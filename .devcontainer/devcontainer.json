@@ -1,0 +1,46 @@
+{
+    "name": "nfl_gbsv_local",
+    "build": {
+        "dockerfile": "Dockerfile",
+        "context": ".."
+    },
+    "workspaceFolder": "/workspace",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+    "mounts": [
+        "source=nfl_gbsv_local_venv,target=/workspace/.venv,type=volume"
+    ],
+    "remoteUser": "root",
+    "forwardPorts": [7072, 9091, 10000, 10001, 10002],
+    "portsAttributes": {
+        "7072": { "label": "Azure Functions host" },
+        "9091": { "label": "debugpy attach" },
+        "10000": { "label": "Azurite blob" },
+        "10001": { "label": "Azurite queue" },
+        "10002": { "label": "Azurite table" }
+    },
+    "postCreateCommand": "uv sync --frozen --all-groups",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "ms-python.python",
+                "ms-python.mypy-type-checker",
+                "charliermarsh.ruff",
+                "ms-azuretools.vscode-azurefunctions",
+                "ms-azuretools.azure-dev",
+                "ms-azuretools.vscode-bicep"
+            ],
+            "settings": {
+                "python.defaultInterpreterPath": "/workspace/.venv/bin/python",
+                "mypy-type-checker.interpreter": [
+                    "/workspace/.venv/bin/python"
+                ],
+                "azureFunctions.pythonVenv": ".venv",
+                "azureFunctions.funcCliPath": "func",
+                "terminal.integrated.defaultProfile.linux": "bash"
+            }
+        }
+    },
+    "remoteEnv": {
+        "PATH": "/workspace/.venv/bin:${containerEnv:PATH}"
+    }
+}

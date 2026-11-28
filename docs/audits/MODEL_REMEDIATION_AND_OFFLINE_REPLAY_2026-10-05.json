@@ -1,0 +1,150 @@
+{
+  "audit_id": "nfl-model-remediation-and-offline-replay-2026-10-05",
+  "scope": {
+    "sport": "NFL",
+    "segments": ["1Q", "1H", "FG"],
+    "markets_per_segment": [
+      "spread",
+      "total",
+      "moneyline",
+      "away_team_total",
+      "home_team_total"
+    ],
+    "required_cell_count": 15
+  },
+  "remediations": [
+    {
+      "id": "SEGMENT-ML-ANCHOR",
+      "status": "implemented",
+      "control": "each moneyline target selects only its matching FG, 1H, or 1Q no-vig market anchor"
+    },
+    {
+      "id": "SEGMENT-ML-FALLBACK",
+      "status": "implemented",
+      "control": "a missing matching segment quote retains a model-only probability; no FG substitution or neutral market proxy"
+    },
+    {
+      "id": "SEGMENT-LINE-PROVENANCE",
+      "status": "implemented",
+      "control": "direct line records preserve books, observation IDs, provider time, and local ingestion time; schedule closes are explicit"
+    },
+    {
+      "id": "FG-TOTAL-SOURCE",
+      "status": "implemented",
+      "control": "direct quote diagnostics cannot erase a historical schedule-close source tag"
+    },
+    {
+      "id": "REGRESSION-SIGMA",
+      "status": "implemented",
+      "control": "degenerate residual uncertainty is skipped before normal-distribution pricing"
+    },
+    {
+      "id": "OFFLINE-REPLAY",
+      "status": "implemented",
+      "control": "explicit raw manifest, content-hash validation, provider normalization, no HTTP adapters, and immutable output directory"
+    }
+  ],
+  "offline_replay": {
+    "status": "completed_evaluation_only_not_promoted",
+    "manifest_path": "data/replays/2026-10-05-offline-raw-replay.manifest.json",
+    "result_dir": "data/replays/2026-10-05-offline-raw-replay-r3",
+    "report_path": "data/replays/2026-10-05-offline-raw-replay-r3/backtest_report.json",
+    "seasons": [2022, 2023, 2024, 2025, 2026],
+    "as_of_utc": "2026-10-05T23:59:59+00:00",
+    "raw_reference_count": 20,
+    "feature_rows": 1411,
+    "source_gaps": [],
+    "availability_assurance": {
+      "odds": "strict provider and local-ingestion timing enforced",
+      "schedule_stats_injuries_pbp": "chronological prior-event selection only; historical local availability is not row-level certified",
+      "eligible_for_promotion": false
+    },
+    "provider_network_calls": 0,
+    "promotion_or_staking_authorized": false
+  },
+  "results": {
+    "moneyline": {
+      "home_win": {
+        "quality": "walk_forward_logistic_stub",
+        "labeled_rows": 1167,
+        "matching_market_rows": 1167,
+        "logloss_model": 0.6097830143342732,
+        "logloss_market": 0.6072594559261022,
+        "skill_vs_market": -0.004155651070632427
+      },
+      "home_win_1h": {
+        "quality": "walk_forward_logistic_stub",
+        "labeled_rows": 1069,
+        "matching_market_rows": 22,
+        "skill_vs_training_mean": -0.02737959794558842,
+        "blocker": "insufficient matching direct 1H no-vig market rows"
+      },
+      "home_win_1q": {
+        "quality": "walk_forward_logistic_stub",
+        "labeled_rows": 899,
+        "matching_market_rows": 20,
+        "skill_vs_training_mean": -0.044380070956956175,
+        "blocker": "insufficient matching direct 1Q no-vig market rows"
+      }
+    },
+    "regression": {
+      "scored_rows_per_target": 1169,
+      "full_game_spread": {
+        "quality": "candidate_v2_ridgecv_market_anchor",
+        "lower_95_paired_mse_gain": 18.549822321790778,
+        "direct_line_rows": 264,
+        "schedule_close_rows": 1107
+      },
+      "full_game_total": {
+        "quality": "walk_forward_ridgecv_stub",
+        "lower_95_paired_mse_gain": -0.9729112227604286,
+        "direct_line_rows": 264,
+        "schedule_close_rows": 1107
+      },
+      "candidate_score_only_targets": [
+        "away_team_total",
+        "home_team_total",
+        "home_cover_1h",
+        "home_team_total_1h"
+      ],
+      "stub_targets": [
+        "over",
+        "over_1h",
+        "away_team_total_1h",
+        "home_cover_1q",
+        "over_1q",
+        "away_team_total_1q",
+        "home_team_total_1q"
+      ],
+      "market_edge_established": false
+    }
+  },
+  "safety_outcome": {
+    "staking_policy": "PASS",
+    "regression_serving_policy": "DATA_QUALITY_BLOCK",
+    "cloud_or_deployment_action": false,
+    "remote_push": false
+  },
+  "validation": {
+    "focused_tests": "passed",
+    "full_local_gates": {
+      "status": "passed",
+      "ruff": "passed",
+      "mypy": {
+        "status": "passed",
+        "source_file_count": 124
+      },
+      "pytest": {
+        "status": "passed",
+        "test_count": 352,
+        "duration_seconds": 93.92,
+        "coverage_percent": 84.29,
+        "required_coverage_percent": 80
+      },
+      "secret_scan": {
+        "status": "passed",
+        "findings": 0
+      }
+    }
+  }
+}

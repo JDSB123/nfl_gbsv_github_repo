@@ -1,0 +1,337 @@
+"""Container Apps batch runner: dispatch, entrypoint, selfcheck, telemetry, Bicep."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from gbsv_nfl.batch import aca_runner
+from gbsv_nfl.batch.aca_runner import (
+    AcaJobsClient,
+    AcaJobTarget,
+    BatchJobConfigError,
+    batch_runner,
+    dispatch_batch_job,
+    resolve_job_target,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = AcaJobTarget("sub-1", "rg-1", "azcaj-model-tok12")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, "function"),
+        ("", "function"),
+        ("aca", "aca"),
+        (" ACA ", "aca"),
+        ("function", "function"),
+        ("bogus", "function"),
+    ],
+)
+def test_batch_runner_defaults_to_function(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: str
+) -> None:
+    if raw is None:
+        monkeypatch.delenv("NFL_BATCH_RUNNER", raising=False)
+    else:
+        monkeypatch.setenv("NFL_BATCH_RUNNER", raw)
+    assert batch_runner() == expected
+
+
+def test_resolve_job_target_from_functions_platform_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "NFL_ACA_SUBSCRIPTION_ID",
+        "NFL_ACA_RESOURCE_GROUP",
+        "NFL_ACA_MODEL_JOB",
+        "NFL_ACA_TRAIN_JOB",
+        "NFL_ACA_RESOURCE_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(
+        "WEBSITE_OWNER_NAME", "11111111-2222-3333-4444-555555555555+rg-1-CentralUSwebspace-Linux"
+    )
+    monkeypatch.setenv("WEBSITE_RESOURCE_GROUP", "rg-1")
+    monkeypatch.setenv("AzureWebJobsStorage__accountName", "azsttok12")
+    target = resolve_job_target("train")
+    assert target == AcaJobTarget(
+        "11111111-2222-3333-4444-555555555555", "rg-1", "azcaj-train-tok12"
+    )
+    assert target.resource_id.endswith("/providers/Microsoft.App/jobs/azcaj-train-tok12")
+
+    monkeypatch.setenv("NFL_ACA_MODEL_JOB", "custom-model")
+    assert resolve_job_target("model").job_name == "custom-model"
+
+
+def test_resolve_job_target_on_flex_consumption(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flex sets WEBSITE_OWNER_NAME to '+flex-<hash>-webspace' and no resource group."""
+    for name in (
+        "NFL_ACA_SUBSCRIPTION_ID",
+        "NFL_ACA_RESOURCE_GROUP",
+        "WEBSITE_RESOURCE_GROUP",
+        "NFL_ACA_MODEL_JOB",
+        "NFL_ACA_RESOURCE_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WEBSITE_OWNER_NAME", "+flex-99ddf98v18fee2c3d86cb4d0f3757309-webspace")
+    monkeypatch.setenv("AzureWebJobsStorage__accountName", "azstw4mvyt43ca5us")
+    target = resolve_job_target("model")
+    assert target == AcaJobTarget(
+        aca_runner.DEFAULT_SUBSCRIPTION_ID,
+        aca_runner.DEFAULT_RESOURCE_GROUP,
+        "azcaj-model-w4mvyt43ca5us",
+    )
+
+
+def test_resolve_job_target_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("NFL_ACA_MODEL_JOB", "NFL_ACA_RESOURCE_TOKEN", "AzureWebJobsStorage__accountName"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(BatchJobConfigError):
+        resolve_job_target("model")
+    with pytest.raises(BatchJobConfigError):
+        resolve_job_target("bogus")
+    monkeypatch.setenv("NFL_ACA_MODEL_JOB", "j")
+    monkeypatch.setenv("NFL_ACA_SUBSCRIPTION_ID", "not-a-guid")
+    with pytest.raises(BatchJobConfigError):
+        resolve_job_target("model")
+
+
+def test_dispatch_failure_falls_back_in_process_then_alerts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import function_app as fa
+
+    ran: list[str] = []
+
+    def broken(kind: str, label: str) -> None:
+        raise aca_runner.BatchJobConfigError("no target")
+
+    monkeypatch.setattr(fa, "_dispatch_batch_job", broken)
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        fa._dispatch_or_fallback("model", "Model pipeline timer", lambda: ran.append("body"))
+    assert ran == ["body"]
+
+    def failed_previous(kind: str, label: str) -> None:
+        raise aca_runner.BatchJobFailedError("previous failed")
+
+    monkeypatch.setattr(fa, "_dispatch_batch_job", failed_previous)
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_or_fallback("model", "Model pipeline timer", lambda: ran.append("again"))
+    assert ran == ["body"]
+
+
+def test_batch_preflight_reads_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NFL_ACA_SUBSCRIPTION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("NFL_ACA_RESOURCE_GROUP", "rg-1")
+    monkeypatch.setenv("NFL_ACA_RESOURCE_TOKEN", "tok12")
+    calls: list[str] = []
+    client = _client([_execution("e1", "Succeeded", "2026-11-25T10:00:00Z")], calls)
+    report = aca_runner.batch_preflight(client=client)
+    assert report["ok"] is True
+    assert report["jobs"]["model"]["latest_status"] == "Succeeded"
+    assert report["jobs"]["train"]["job"] == "azcaj-train-tok12"
+    assert all(call.startswith("GET") for call in calls)
+
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={})
+
+    denied = AcaJobsClient(lambda: "tkn", transport=httpx.MockTransport(forbidden))
+    report = aca_runner.batch_preflight(client=denied)
+    assert report["ok"] is False
+    assert report["jobs"]["model"]["http_status"] == 403
+
+
+def _client(executions: list[dict[str, Any]], calls: list[str]) -> AcaJobsClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        assert request.headers["Authorization"] == "Bearer tkn"
+        assert request.url.params["api-version"] == aca_runner.ARM_API_VERSION
+        if request.method == "GET":
+            return httpx.Response(200, json={"value": executions})
+        return httpx.Response(202, json={"name": "azcaj-model-tok12-new"})
+
+    return AcaJobsClient(lambda: "tkn", transport=httpx.MockTransport(handler))
+
+
+def _execution(name: str, status: str, start: str) -> dict[str, Any]:
+    return {"name": name, "properties": {"status": status, "startTime": start}}
+
+
+def test_dispatch_starts_and_reports_previous_status() -> None:
+    calls: list[str] = []
+    client = _client(
+        [
+            _execution("old", "Succeeded", "2026-11-25T10:00:00Z"),
+            _execution("newer", "Failed", "2026-11-25T11:00:00Z"),
+        ],
+        calls,
+    )
+    result = dispatch_batch_job("model", client=client, target=TARGET)
+    assert result["action"] == "started"
+    assert result["execution"] == "azcaj-model-tok12-new"
+    assert result["previous_status"] == "Failed"
+    assert result["previous_execution"] == "newer"
+    assert calls == [f"GET {TARGET.resource_id}/executions", f"POST {TARGET.resource_id}/start"]
+
+
+def test_dispatch_skips_while_an_execution_is_running() -> None:
+    calls: list[str] = []
+    client = _client([_execution("busy", "Running", "2026-11-25T11:00:00Z")], calls)
+    result = dispatch_batch_job("model", client=client, target=TARGET)
+    assert result["action"] == "skipped_running"
+    assert result["execution"] == "busy"
+    assert all(not call.startswith("POST") for call in calls)
+
+
+def test_model_timer_default_runs_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    import function_app as fa
+
+    monkeypatch.delenv("NFL_BATCH_RUNNER", raising=False)
+    ran: list[str] = []
+
+    def body() -> str:
+        ran.append("body")
+        return "ok"
+
+    monkeypatch.setattr(fa, "run_model_pipeline_once", body)
+    monkeypatch.setattr(fa, "_dispatch_batch_job", lambda *a: ran.append("aca"))
+    _call_timer(fa.model_pipeline_timer)
+    assert ran == ["body"]
+
+
+def _call_timer(timer: Any) -> None:
+    fn = getattr(timer, "_function", None)
+    target = fn.get_user_function() if fn is not None else timer
+    target(None)
+
+
+def test_timers_dispatch_to_aca_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    import function_app as fa
+
+    monkeypatch.setenv("NFL_BATCH_RUNNER", "aca")
+    monkeypatch.setenv("GBSV_NFL_DECOUPLED_TRAINING", "true")
+    ran: list[str] = []
+    monkeypatch.setattr(fa, "run_model_pipeline_once", lambda: ran.append("body"))
+    monkeypatch.setattr(fa, "run_model_training_once", lambda: ran.append("train-body"))
+    monkeypatch.setattr(fa, "_dispatch_batch_job", lambda kind, label: ran.append(kind))
+    _call_timer(fa.model_pipeline_timer)
+    _call_timer(fa.model_train_timer)
+    assert ran == ["model", "train"]
+
+
+def test_dispatch_raises_after_start_when_previous_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import function_app as fa
+
+    results = iter(
+        [
+            {"action": "started", "previous_status": "Failed", "previous_execution": "x"},
+            {"action": "skipped_running", "previous_status": "Failed"},
+            {"action": "started", "previous_status": "Succeeded"},
+        ]
+    )
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: next(results))
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    fa._dispatch_batch_job("model", "Model pipeline timer")
+    fa._dispatch_batch_job("model", "Model pipeline timer")
+
+
+def test_run_model_pipeline_once_lock_held_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    import function_app as fa
+
+    monkeypatch.setattr(fa, "open_container", lambda: object())
+    monkeypatch.setattr(fa, "_acquire_model_lock", lambda *a: None)
+    recorded: list[str] = []
+    monkeypatch.setattr(
+        fa, "record_model_run_duration", lambda name, elapsed, **kw: recorded.append(kw["status"])
+    )
+    assert fa.run_model_pipeline_once(runner="aca") == "lock_held"
+    assert recorded == ["lock_held"]
+
+
+def test_batch_job_entrypoint_runs_shared_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    import function_app as fa
+    from gbsv_nfl import batch_job
+
+    calls: list[str] = []
+    monkeypatch.setenv("NFL_BATCH_RUNNER", "aca")
+
+    def body(runner: str) -> str:
+        calls.append(runner)
+        return "ok"
+
+    monkeypatch.setattr(fa, "run_model_pipeline_once", body)
+    monkeypatch.setattr("gbsv_nfl.telemetry.configure_telemetry", lambda: False)
+    assert batch_job.main(["model"]) == 0
+    assert calls == ["aca"]
+    import os
+
+    assert os.environ["NFL_BATCH_RUNNER"] == "function"
+
+    def boom(runner: str) -> str:
+        raise RuntimeError("fail")
+
+    monkeypatch.setattr(fa, "run_model_training_once", boom)
+    assert batch_job.main(["train"]) == 1
+    assert batch_job.main(["nope"]) == 2
+
+
+def test_selfcheck_reports_without_secret_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gbsv_nfl.batch import selfcheck
+
+    for name in selfcheck.SECRET_ENV_NAMES:
+        monkeypatch.setenv(name, "super-secret-value")
+    present = selfcheck._secrets_present()
+    assert set(present.values()) == {True}
+    assert "super-secret-value" not in json.dumps(present)
+
+    results: dict[str, Any] = {}
+    selfcheck._check(results, "bad", lambda: (_ for _ in ()).throw(RuntimeError("nope")))
+    assert results["bad"]["ok"] is False
+    assert "nope" in results["bad"]["error"]
+    assert selfcheck.SELFCHECK_LOCK_SCOPE not in {"model-pipeline", "model-train"}
+
+
+def test_telemetry_exports_all_logs_only_outside_functions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from gbsv_nfl import telemetry
+
+    captured: list[dict[str, Any]] = []
+    fake = types.ModuleType("azure.monitor.opentelemetry")
+    fake.configure_azure_monitor = lambda **kw: captured.append(kw)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "azure.monitor.opentelemetry", fake)
+    monkeypatch.setenv("APPLICATIONINSIGHTS_CONNECTION_STRING", "InstrumentationKey=x")
+    monkeypatch.delenv("APPLICATIONINSIGHTS_AUTHENTICATION_STRING", raising=False)
+    for flag, expect_logger in (("", True), ("true", False)):
+        monkeypatch.setattr(telemetry, "_telemetry_configured", False)
+        monkeypatch.setenv("GBSV_NFL_OTEL_EXPORT_ALL_LOGS", flag)
+        assert telemetry.configure_telemetry() is True
+        assert ("logger_name" in captured[-1]) is expect_logger
+    monkeypatch.setattr(telemetry, "_telemetry_configured", False)
+
+
+def test_bicep_jobs_sizes_identity_and_least_privilege() -> None:
+    jobs = (ROOT / "infra/aca/jobs.bicep").read_text(encoding="utf-8")
+    registry = (ROOT / "infra/aca/registry.bicep").read_text(encoding="utf-8")
+    assert "kind: 'model', cpu: json('1.0'), memory: '2Gi'" in jobs
+    assert "kind: 'train', cpu: json('2.0'), memory: '4Gi'" in jobs
+    assert "triggerType: 'Manual'" in jobs
+    assert "{ name: 'GBSV_NFL_TRAIN_BUDGET_MINUTES', value: '170' }" in jobs
+    assert "b9a307c4-5aa3-4b52-ba60-2b17c136cd7b" in jobs  # Container Apps Jobs Operator
+    assert "keyVaultUrl" in jobs and "secretRef: 'the-odds-api-key'" in jobs
+    assert "{ name: 'NFL_BATCH_RUNNER', value: 'function' }" in jobs
+    assert "name: 'Basic'" in registry and "adminUserEnabled: false" in registry
+    assert "7f951dda-4ed3-4680-a7ca-43fe172d538d" in registry  # AcrPull
+    pipeline = (ROOT / "azure-pipelines.yml").read_text(encoding="utf-8")
+    assert "scripts/ado/deploy_batch_jobs.sh" in pipeline

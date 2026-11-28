@@ -1,0 +1,10 @@
+import json, sys
+exec(open('probe.py').read().split('EV = ')[0])
+out={}
+for day in ('20260208','20260909','20260910','20260913','20260920','20260927','20261004'):
+    j=call('v3/events/ended', sport_id=12, league_id=459, day=day)
+    for e in (j.get('results') or [])[:1]:
+        fi=call('v1/event/view', event_id=e['id'])['results'][0].get('bet365_id')
+        p=call('v4/bet365/prematch', FI=fi); r=(p.get('results') or [{}])[0]
+        out[day]=(e['home']['name'], fi, len(r.keys())>3)
+print(out); json.dump(log, open('probe3_log.json','w'), indent=1)

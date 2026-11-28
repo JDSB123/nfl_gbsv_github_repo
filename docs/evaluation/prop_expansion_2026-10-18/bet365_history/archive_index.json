@@ -1,0 +1,1274 @@
+[
+ {
+  "day": "2026-09-14",
+  "event": "11876177",
+  "FI": "197328181",
+  "teams": "NY Giants@DAL Cowboys",
+  "has_props": false,
+  "markets": []
+ },
+ {
+  "day": "2026-09-15",
+  "event": "11882648",
+  "FI": "197328185",
+  "teams": "KC Chiefs@DEN Broncos",
+  "has_props": false,
+  "markets": []
+ },
+ {
+  "day": "2026-09-18",
+  "event": "11880590",
+  "FI": "197328188",
+  "teams": "BUF Bills@DET Lions",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893258",
+  "FI": "200846285",
+  "teams": "ARZ Cardinals@SEA Seahawks",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893257",
+  "FI": "200846282",
+  "teams": "DAL Cowboys@WAS Commanders",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893048",
+  "FI": "200846288",
+  "teams": "SF 49ers@MIA Dolphins",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893259",
+  "FI": "200846276",
+  "teams": "LA Chargers@LV Raiders",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893121",
+  "FI": "200846279",
+  "teams": "DEN Broncos@JAX Jaguars",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893290",
+  "FI": "200846273",
+  "teams": "TEN Titans@PHI Eagles",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893264",
+  "FI": "200846261",
+  "teams": "ATL Falcons@CAR Panthers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893263",
+  "FI": "200846270",
+  "teams": "BAL Ravens@NO Saints",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893262",
+  "FI": "200846254",
+  "teams": "CHI Bears@MIN Vikings",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893261",
+  "FI": "200846251",
+  "teams": "NY Jets@GB Packers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893260",
+  "FI": "200846264",
+  "teams": "TB Buccaneers@CLE Browns",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893078",
+  "FI": "200846258",
+  "teams": "NE Patriots@PIT Steelers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-20",
+  "event": "11893064",
+  "FI": "200846267",
+  "teams": "HOU Texans@CIN Bengals",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-21",
+  "event": "11893256",
+  "FI": "200846291",
+  "teams": "KC Chiefs@IND Colts",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-22",
+  "event": "11893120",
+  "FI": "200846294",
+  "teams": "LA Rams@NY Giants",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-25",
+  "event": "11893255",
+  "FI": "201319500",
+  "teams": "GB Packers@ATL Falcons",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893250",
+  "FI": "201319536",
+  "teams": "NO Saints@LV Raiders",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11877997",
+  "FI": "201319539",
+  "teams": "DAL Cowboys@BAL Ravens",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893252",
+  "FI": "201319530",
+  "teams": "SF 49ers@ARZ Cardinals",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893251",
+  "FI": "201319533",
+  "teams": "TB Buccaneers@MIN Vikings",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893289",
+  "FI": "201319521",
+  "teams": "NY Giants@TEN Titans",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893288",
+  "FI": "201319527",
+  "teams": "WAS Commanders@SEA Seahawks",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893254",
+  "FI": "201319506",
+  "teams": "CLE Browns@CAR Panthers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893253",
+  "FI": "201319509",
+  "teams": "DET Lions@NY Jets",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893119",
+  "FI": "201319503",
+  "teams": "BUF Bills@LA Chargers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893118",
+  "FI": "201319515",
+  "teams": "JAX Jaguars@NE Patriots",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893077",
+  "FI": "201319524",
+  "teams": "PIT Steelers@CIN Bengals",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893063",
+  "FI": "201319512",
+  "teams": "IND Colts@HOU Texans",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-27",
+  "event": "11893047",
+  "FI": "201319518",
+  "teams": "MIA Dolphins@KC Chiefs",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-28",
+  "event": "11893117",
+  "FI": "201319542",
+  "teams": "DEN Broncos@LA Rams",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-09-29",
+  "event": "11893249",
+  "FI": "201319545",
+  "teams": "CHI Bears@PHI Eagles",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-02",
+  "event": "11893076",
+  "FI": "201714799",
+  "teams": "CLE Browns@PIT Steelers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11896402",
+  "FI": "201714833",
+  "teams": "SF 49ers@DEN Broncos",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893287",
+  "FI": "201714839",
+  "teams": "SEA Seahawks@LA Chargers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893243",
+  "FI": "201714836",
+  "teams": "LV Raiders@KC Chiefs",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893046",
+  "FI": "201714830",
+  "teams": "MIN Vikings@MIA Dolphins",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893248",
+  "FI": "201714827",
+  "teams": "BAL Ravens@TEN Titans",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893247",
+  "FI": "201714808",
+  "teams": "CHI Bears@NY Jets",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893246",
+  "FI": "201714811",
+  "teams": "NY Giants@ARZ Cardinals",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893245",
+  "FI": "201714821",
+  "teams": "TB Buccaneers@GB Packers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893116",
+  "FI": "201714805",
+  "teams": "BUF Bills@NE Patriots",
+  "has_props": false,
+  "markets": []
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893115",
+  "FI": "201714818",
+  "teams": "CIN Bengals@JAX Jaguars",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893114",
+  "FI": "202024546",
+  "teams": "PHI Eagles@LA Rams",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11893062",
+  "FI": "201714815",
+  "teams": "HOU Texans@DAL Cowboys",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-04",
+  "event": "11885941",
+  "FI": "197328194",
+  "teams": "WAS Commanders@IND Colts",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-05",
+  "event": "11893241",
+  "FI": "201714842",
+  "teams": "CAR Panthers@DET Lions",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-06",
+  "event": "11893240",
+  "FI": "201714845",
+  "teams": "NO Saints@ATL Falcons",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-09",
+  "event": "11893239",
+  "FI": "202096477",
+  "teams": "DAL Cowboys@TB Buccaneers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893235",
+  "FI": "202096510",
+  "teams": "ARZ Cardinals@DET Lions",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893233",
+  "FI": "202096507",
+  "teams": "SEA Seahawks@SF 49ers",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893236",
+  "FI": "202096504",
+  "teams": "LA Chargers@DEN Broncos",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "13219612",
+  "FI": "202096513",
+  "teams": "GB Packers@CHI Bears",
+  "has_props": false,
+  "markets": []
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893286",
+  "FI": "202096486",
+  "teams": "NO Saints@MIN Vikings",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893285",
+  "FI": "202096498",
+  "teams": "WAS Commanders@NY Giants",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893238",
+  "FI": "202096495",
+  "teams": "NE Patriots@LV Raiders",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893237",
+  "FI": "202096489",
+  "teams": "NY Jets@CLE Browns",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893075",
+  "FI": "202096483",
+  "teams": "PIT Steelers@IND Colts",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893061",
+  "FI": "202096501",
+  "teams": "TEN Titans@HOU Texans",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11893045",
+  "FI": "202096492",
+  "teams": "MIA Dolphins@CIN Bengals",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-11",
+  "event": "11886242",
+  "FI": "202096480",
+  "teams": "JAX Jaguars@PHI Eagles",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-12",
+  "event": "11893232",
+  "FI": "202096516",
+  "teams": "ATL Falcons@BAL Ravens",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-13",
+  "event": "11893113",
+  "FI": "202096519",
+  "teams": "LA Rams@BUF Bills",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ },
+ {
+  "day": "2026-10-16",
+  "event": "11893231",
+  "FI": "202477504",
+  "teams": "DEN Broncos@SEA Seahawks",
+  "has_props": true,
+  "markets": [
+   "d_st:key",
+   "d_st:sp",
+   "others:?",
+   "passing:key",
+   "passing:sp",
+   "receiving:key",
+   "receiving:sp",
+   "rushing:key",
+   "rushing:sp",
+   "td_scorer:key",
+   "td_scorer:sp"
+  ]
+ }
+]

@@ -1,0 +1,144 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "local: bootstrap locked tools",
+            "type": "process",
+            "command": "pwsh",
+            "args": [
+                "-NoProfile",
+                "-File",
+                "${workspaceFolder}/scripts/bootstrap_local.ps1"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "local: azurite start",
+            "type": "process",
+            "command": "${workspaceFolder}/.tools/functions-core-tools/node_modules/.bin/azurite",
+            "args": [
+                "--location",
+                "${workspaceFolder}/.azurite"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
+            "problemMatcher": {
+                "owner": "azurite",
+                "pattern": {
+                    "regexp": "^(?!)$"
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "Azurite Blob service is starting",
+                    "endsPattern": "Azurite Table service is successfully listening"
+                }
+            }
+        },
+        {
+            "label": "local: stop services",
+            "type": "process",
+            "command": "pwsh",
+            "args": [
+                "-NoProfile",
+                "-File",
+                "${workspaceFolder}/scripts/stop_local.ps1"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "type": "func",
+            "label": "func: host start",
+            "command": "host start --port 7072",
+            "problemMatcher": "$func-python-watch",
+            "isBackground": true,
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "local: bootstrap locked tools",
+                "local: azurite start"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "VIRTUAL_ENV": "${workspaceFolder}/.venv",
+                    "PATH": "${workspaceFolder}/.venv/bin:${workspaceFolder}/.tools/functions-core-tools/node_modules/.bin:${env:PATH}"
+                }
+            }
+        },
+        {
+            "label": "quality: ruff",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run",
+                "ruff",
+                "check",
+                "."
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "quality: mypy",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run",
+                "mypy"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "quality: tests",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run",
+                "python",
+                "-m",
+                "pytest"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "quality: secret scan",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run",
+                "python",
+                "scripts/secret_scan.py"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "quality: all local gates",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "quality: ruff",
+                "quality: mypy",
+                "quality: tests",
+                "quality: secret scan"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}

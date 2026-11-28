@@ -1,0 +1,565 @@
+{
+ "protocol": "Walk-forward derivation + backtest for the five stub-quality card targets.\n\nTargets: home_win, home_win_1h, home_win_1q (classification, ties excluded like the\ntraining labels), over_1q (1Q total points), away_team_total_1q (away 1Q points).\n\nInputs are the stats-only stats_ensemble_v5_joint pregame predictions (pred_margin,\npred_total); market lines never enter. Protocol:\n  * tune on expanding walk-forward folds 2018-2022 (fit on seasons < S, score season S;\n    the stats predictions themselves are walk-forward from 2015 data);\n  * freeze coefficients fit on 2017-2022;\n  * report 2023-2025 (must not be worse than baseline) and 2026 (primary holdout) once.\nBaselines: the card's current derivation (FG: platt_margin_2018_2022; 1H/1Q win:\nnormal CDF of the FG-share segment margin; 1Q totals: FG-share means with\nSEGMENT_PARAMS sigmas), the training-mean/base rate, and the current stub artifact\n(market-anchored family) where it published a value.",
+ "targets": {
+  "home_win": {
+   "tune_logloss_by_C": {
+    "0.01": 0.6262348224657067,
+    "0.1": 0.6264436173507347,
+    "1.0": 0.6264725080309315,
+    "10.0": 0.6264754759044561
+   },
+   "chosen_C": 0.01,
+   "coef": {
+    "a": 0.12984612035631432,
+    "b": -0.026311952903491274
+   },
+   "tune_2018_2022": {
+    "candidate": {
+     "n": 1365,
+     "logloss": 0.6262462368564158,
+     "brier": 0.21817154481454964
+    },
+    "baseline_current": {
+     "n": 1365,
+     "logloss": 0.6253262255985744,
+     "brier": 0.21784015367987444
+    },
+    "baseline_base_rate": {
+     "n": 1365,
+     "logloss": 0.6898813780457574,
+     "brier": 0.2483687559676963
+    },
+    "stub_artifact_same_games": {
+     "n": 1243,
+     "logloss": 0.6109330861715763,
+     "brier": 0.2117220992305941
+    },
+    "candidate_same_games_as_stub": {
+     "n": 1243,
+     "logloss": 0.6292711980194101,
+     "brier": 0.21959669070886872
+    },
+    "market_no_vig_close_same_games": {
+     "n": 1243,
+     "logloss": 0.6106129429215945,
+     "brier": 0.21163397225111
+    },
+    "candidate_same_games_as_market": {
+     "n": 1243,
+     "logloss": 0.6292711980194101,
+     "brier": 0.21959669070886872
+    }
+   },
+   "holdout_2023_2025": {
+    "candidate": {
+     "n": 854,
+     "logloss": 0.6328497513401522,
+     "brier": 0.221067174078385
+    },
+    "baseline_current": {
+     "n": 854,
+     "logloss": 0.6325877631875356,
+     "brier": 0.22097132066560746
+    },
+    "baseline_base_rate": {
+     "n": 854,
+     "logloss": 0.6883316471891314,
+     "brier": 0.24759601938252
+    },
+    "stub_artifact_same_games": {
+     "n": 797,
+     "logloss": 0.6101728560027162,
+     "brier": 0.2113486215007982
+    },
+    "candidate_same_games_as_stub": {
+     "n": 797,
+     "logloss": 0.6338194794494331,
+     "brier": 0.2216136191469362
+    },
+    "market_no_vig_close_same_games": {
+     "n": 797,
+     "logloss": 0.6105091509899147,
+     "brier": 0.21157187251278123
+    },
+    "candidate_same_games_as_market": {
+     "n": 797,
+     "logloss": 0.6338194794494331,
+     "brier": 0.2216136191469362
+    }
+   },
+   "holdout_2026": {
+    "candidate": {
+     "n": 78,
+     "logloss": 0.6256372571966323,
+     "brier": 0.21908963862493933
+    },
+    "baseline_current": {
+     "n": 78,
+     "logloss": 0.6256083751287898,
+     "brier": 0.219027681670799
+    },
+    "baseline_base_rate": {
+     "n": 78,
+     "logloss": 0.6926127923321714,
+     "brier": 0.24973071100612187
+    },
+    "stub_artifact_same_games": {
+     "n": 73,
+     "logloss": 0.6458179852251315,
+     "brier": 0.22681514455490384
+    },
+    "candidate_same_games_as_stub": {
+     "n": 73,
+     "logloss": 0.6192879992319557,
+     "brier": 0.21603653775825093
+    },
+    "market_no_vig_close_same_games": {
+     "n": 73,
+     "logloss": 0.6446069688915835,
+     "brier": 0.22618520877412893
+    },
+    "candidate_same_games_as_market": {
+     "n": 73,
+     "logloss": 0.6192879992319557,
+     "brier": 0.21603653775825093
+    }
+   },
+   "gate": {
+    "metric": "logloss",
+    "recent_not_worse_than_current": false,
+    "recent_better_than_naive": true,
+    "recent_not_worse_than_stub": false,
+    "holdout_2026_better_than_naive": true
+   },
+   "gate_shipped_current_derivation": {
+    "recent_better_than_naive": true,
+    "holdout_2026_better_than_naive": true,
+    "recent_not_worse_than_market_anchored_stub": false
+   },
+   "shipped": true
+  },
+  "home_win_1h": {
+   "tune_logloss_by_C": {
+    "0.01": 0.6604791521530904,
+    "0.1": 0.6605155002208886,
+    "1.0": 0.6605219370653008,
+    "10.0": 0.6605226297052442
+   },
+   "chosen_C": 0.01,
+   "coef": {
+    "a": 0.084627801713034,
+    "b": 0.05034577927403507
+   },
+   "tune_2018_2022": {
+    "candidate": {
+     "n": 1264,
+     "logloss": 0.6607205063591401,
+     "brier": 0.23384504559910427
+    },
+    "baseline_current": {
+     "n": 1264,
+     "logloss": 0.6600856358187935,
+     "brier": 0.23376271143697083
+    },
+    "baseline_base_rate": {
+     "n": 1264,
+     "logloss": 0.6899727687419237,
+     "brier": 0.24841422552549572
+    }
+   },
+   "holdout_2023_2025": {
+    "candidate": {
+     "n": 801,
+     "logloss": 0.6496867161264188,
+     "brier": 0.22902119706157753
+    },
+    "baseline_current": {
+     "n": 801,
+     "logloss": 0.6512940862079183,
+     "brier": 0.22977210496845804
+    },
+    "baseline_base_rate": {
+     "n": 801,
+     "logloss": 0.6885225738913818,
+     "brier": 0.24769125457561436
+    }
+   },
+   "holdout_2026": {
+    "candidate": {
+     "n": 73,
+     "logloss": 0.6380031914011005,
+     "brier": 0.22389998997950136
+    },
+    "baseline_current": {
+     "n": 73,
+     "logloss": 0.6402216330849256,
+     "brier": 0.22502159459347706
+    },
+    "baseline_base_rate": {
+     "n": 73,
+     "logloss": 0.6859707350083094,
+     "brier": 0.24641907699165072
+    }
+   },
+   "gate": {
+    "metric": "logloss",
+    "recent_not_worse_than_current": true,
+    "recent_better_than_naive": true,
+    "recent_not_worse_than_stub": null,
+    "holdout_2026_better_than_naive": true
+   },
+   "gate_shipped_current_derivation": {
+    "recent_better_than_naive": true,
+    "holdout_2026_better_than_naive": true,
+    "recent_not_worse_than_market_anchored_stub": null
+   },
+   "shipped": true
+  },
+  "home_win_1q": {
+   "tune_logloss_by_C": {
+    "0.01": 0.6831496973421132,
+    "0.1": 0.6834719836529526,
+    "1.0": 0.683508794779722,
+    "10.0": 0.6835125239491558
+   },
+   "chosen_C": 0.01,
+   "coef": {
+    "a": 0.04659000806332959,
+    "b": 0.1176464917218675
+   },
+   "tune_2018_2022": {
+    "candidate": {
+     "n": 1090,
+     "logloss": 0.6831957504948002,
+     "brier": 0.24506568263079964
+    },
+    "baseline_current": {
+     "n": 1090,
+     "logloss": 0.6804974335959318,
+     "brier": 0.2437726131484654
+    },
+    "baseline_base_rate": {
+     "n": 1090,
+     "logloss": 0.6889769499896838,
+     "brier": 0.2479176347388375
+    }
+   },
+   "holdout_2023_2025": {
+    "candidate": {
+     "n": 673,
+     "logloss": 0.6723820199939258,
+     "brier": 0.2398588074331671
+    },
+    "baseline_current": {
+     "n": 673,
+     "logloss": 0.6716971697383686,
+     "brier": 0.23952519843392633
+    },
+    "baseline_base_rate": {
+     "n": 673,
+     "logloss": 0.69240481159681,
+     "brier": 0.24962571137659562
+    }
+   },
+   "holdout_2026": {
+    "candidate": {
+     "n": 59,
+     "logloss": 0.6530794411902372,
+     "brier": 0.2304172224959495
+    },
+    "baseline_current": {
+     "n": 59,
+     "logloss": 0.6536774024546516,
+     "brier": 0.23070176461343814
+    },
+    "baseline_base_rate": {
+     "n": 59,
+     "logloss": 0.6690558572978819,
+     "brier": 0.23799111000553386
+    }
+   },
+   "gate": {
+    "metric": "logloss",
+    "recent_not_worse_than_current": false,
+    "recent_better_than_naive": true,
+    "recent_not_worse_than_stub": null,
+    "holdout_2026_better_than_naive": true
+   },
+   "gate_shipped_current_derivation": {
+    "recent_better_than_naive": true,
+    "holdout_2026_better_than_naive": true,
+    "recent_not_worse_than_market_anchored_stub": null
+   },
+   "shipped": true
+  },
+  "over_1q": {
+   "tune_walk_forward_mae": 4.517256578489272,
+   "coef": {
+    "intercept": -4.393606485121932,
+    "coef": [
+     0.28924273188980043
+    ],
+    "sigma": 5.656194550718029
+   },
+   "tune_2018_2022": {
+    "candidate": {
+     "n": 1372,
+     "mae": 4.516304719598893,
+     "rmse": 5.58156308779309,
+     "one_sigma_coverage": 0.6960641399416909,
+     "discrete_nll": 3.140871483780531
+    },
+    "baseline_current": {
+     "n": 1372,
+     "mae": 4.526382404154519,
+     "rmse": 5.570562888666037,
+     "one_sigma_coverage": 0.6669096209912536,
+     "discrete_nll": 3.136500782151005
+    },
+    "baseline_training_mean": {
+     "n": 1372,
+     "mae": 4.596209912536443,
+     "rmse": 5.638259331757445,
+     "one_sigma_coverage": 0.6443148688046647,
+     "discrete_nll": 3.1488005439936195
+    },
+    "stub_artifact_same_games": {
+     "n": 1250,
+     "mae": 4.611154063077502,
+     "rmse": 5.66658516957427,
+     "one_sigma_coverage": 0.6952,
+     "discrete_nll": 3.1546559563754877
+    },
+    "candidate_same_games_as_stub": {
+     "n": 1250,
+     "mae": 4.54138423973515,
+     "rmse": 5.610220261969418,
+     "one_sigma_coverage": 0.6936,
+     "discrete_nll": 3.1452952876975893
+    }
+   },
+   "holdout_2023_2025": {
+    "candidate": {
+     "n": 855,
+     "mae": 4.378752798866623,
+     "rmse": 5.50202854908056,
+     "one_sigma_coverage": 0.6830409356725147,
+     "discrete_nll": 3.125075472449363
+    },
+    "baseline_current": {
+     "n": 855,
+     "mae": 4.389371251461988,
+     "rmse": 5.483408439602679,
+     "one_sigma_coverage": 0.6807017543859649,
+     "discrete_nll": 3.121229017979537
+    },
+    "baseline_training_mean": {
+     "n": 855,
+     "mae": 4.4152589119738535,
+     "rmse": 5.501252023507378,
+     "one_sigma_coverage": 0.656140350877193,
+     "discrete_nll": 3.125600023541733
+    },
+    "stub_artifact_same_games": {
+     "n": 798,
+     "mae": 4.370727363484986,
+     "rmse": 5.473525400172539,
+     "one_sigma_coverage": 0.6892230576441103,
+     "discrete_nll": 3.1202314658195
+    },
+    "candidate_same_games_as_stub": {
+     "n": 798,
+     "mae": 4.343503889049568,
+     "rmse": 5.4817161434847375,
+     "one_sigma_coverage": 0.6892230576441103,
+     "discrete_nll": 3.1216209048973593
+    }
+   },
+   "holdout_2026": {
+    "candidate": {
+     "n": 79,
+     "mae": 4.51416731428923,
+     "rmse": 5.579264221037001,
+     "one_sigma_coverage": 0.6962025316455697,
+     "discrete_nll": 3.1383276156612805
+    },
+    "baseline_current": {
+     "n": 79,
+     "mae": 4.4814182151898745,
+     "rmse": 5.529292806189549,
+     "one_sigma_coverage": 0.6835443037974683,
+     "discrete_nll": 3.1292390019982834
+    },
+    "baseline_training_mean": {
+     "n": 79,
+     "mae": 4.409936593013646,
+     "rmse": 5.444272708646411,
+     "one_sigma_coverage": 0.6708860759493671,
+     "discrete_nll": 3.1161190977735833
+    },
+    "stub_artifact_same_games": {
+     "n": 74,
+     "mae": 4.557785895960817,
+     "rmse": 5.621562146868223,
+     "one_sigma_coverage": 0.6621621621621622,
+     "discrete_nll": 3.1456635045722297
+    },
+    "candidate_same_games_as_stub": {
+     "n": 74,
+     "mae": 4.538581793862003,
+     "rmse": 5.645933683761191,
+     "one_sigma_coverage": 0.6891891891891891,
+     "discrete_nll": 3.149915544477703
+    }
+   },
+   "gate": {
+    "metric": "discrete_nll",
+    "recent_not_worse_than_current": false,
+    "recent_better_than_naive": true,
+    "recent_not_worse_than_stub": false,
+    "holdout_2026_better_than_naive": false
+   },
+   "gate_shipped_current_derivation": {
+    "recent_better_than_naive": true,
+    "holdout_2026_better_than_naive": false,
+    "recent_not_worse_than_market_anchored_stub": false
+   },
+   "shipped": false
+  },
+  "away_team_total_1q": {
+   "tune_walk_forward_mae": 3.64195807396709,
+   "coef": {
+    "intercept": -1.9966339145591583,
+    "coef": [
+     0.20835392347049428,
+     0.06547046866906611
+    ],
+    "sigma": 4.35238346654186
+   },
+   "tune_2018_2022": {
+    "candidate": {
+     "n": 1372,
+     "mae": 3.6392238224400253,
+     "rmse": 4.393849724526731,
+     "one_sigma_coverage": 0.7616618075801749,
+     "discrete_nll": 2.8982063613639317
+    },
+    "baseline_current": {
+     "n": 1372,
+     "mae": 3.6232499704810497,
+     "rmse": 4.3693548703195555,
+     "one_sigma_coverage": 0.7295918367346939,
+     "discrete_nll": 2.8908653199853016
+    },
+    "baseline_training_mean": {
+     "n": 1372,
+     "mae": 3.7199747588392977,
+     "rmse": 4.3988545067067975,
+     "one_sigma_coverage": 0.8666180758017493,
+     "discrete_nll": 2.897929478087873
+    },
+    "stub_artifact_same_games": {
+     "n": 1250,
+     "mae": 3.711377651267525,
+     "rmse": 4.4440250314200265,
+     "one_sigma_coverage": 0.7976,
+     "discrete_nll": 2.9094558606400405
+    },
+    "candidate_same_games_as_stub": {
+     "n": 1250,
+     "mae": 3.668951361625082,
+     "rmse": 4.443283831134433,
+     "one_sigma_coverage": 0.7616,
+     "discrete_nll": 2.9094925696954217
+    }
+   },
+   "holdout_2023_2025": {
+    "candidate": {
+     "n": 855,
+     "mae": 3.404106781514525,
+     "rmse": 4.102890219744129,
+     "one_sigma_coverage": 0.8023391812865497,
+     "discrete_nll": 2.8360428907309223
+    },
+    "baseline_current": {
+     "n": 855,
+     "mae": 3.379011511111112,
+     "rmse": 4.0927942246437645,
+     "one_sigma_coverage": 0.7964912280701755,
+     "discrete_nll": 2.831607220318789
+    },
+    "baseline_training_mean": {
+     "n": 855,
+     "mae": 3.469955649750775,
+     "rmse": 4.1359867172254345,
+     "one_sigma_coverage": 0.9017543859649123,
+     "discrete_nll": 2.842405253421776
+    },
+    "stub_artifact_same_games": {
+     "n": 798,
+     "mae": 3.439941425112141,
+     "rmse": 4.125000437553087,
+     "one_sigma_coverage": 0.8295739348370927,
+     "discrete_nll": 2.8406898834588987
+    },
+    "candidate_same_games_as_stub": {
+     "n": 798,
+     "mae": 3.403981943165446,
+     "rmse": 4.103119814345797,
+     "one_sigma_coverage": 0.8070175438596491,
+     "discrete_nll": 2.8360910628966343
+    }
+   },
+   "holdout_2026": {
+    "candidate": {
+     "n": 79,
+     "mae": 3.4471718676252605,
+     "rmse": 3.9846578871434866,
+     "one_sigma_coverage": 0.7848101265822784,
+     "discrete_nll": 2.8116168838389846
+    },
+    "baseline_current": {
+     "n": 79,
+     "mae": 3.397793506329114,
+     "rmse": 3.9414050010149717,
+     "one_sigma_coverage": 0.7721518987341772,
+     "discrete_nll": 2.799395029738941
+    },
+    "baseline_training_mean": {
+     "n": 79,
+     "mae": 3.464106702913941,
+     "rmse": 3.9810998569025786,
+     "one_sigma_coverage": 0.8987341772151899,
+     "discrete_nll": 2.809970337608982
+    },
+    "stub_artifact_same_games": {
+     "n": 74,
+     "mae": 3.731476387836814,
+     "rmse": 4.345351684613243,
+     "one_sigma_coverage": 0.7972972972972973,
+     "discrete_nll": 2.8883649736635957
+    },
+    "candidate_same_games_as_stub": {
+     "n": 74,
+     "mae": 3.5309893278357065,
+     "rmse": 4.066986606762836,
+     "one_sigma_coverage": 0.7702702702702703,
+     "discrete_nll": 2.828549286466589
+    }
+   },
+   "gate": {
+    "metric": "discrete_nll",
+    "recent_not_worse_than_current": false,
+    "recent_better_than_naive": true,
+    "recent_not_worse_than_stub": true,
+    "holdout_2026_better_than_naive": false
+   },
+   "gate_shipped_current_derivation": {
+    "recent_better_than_naive": true,
+    "holdout_2026_better_than_naive": true,
+    "recent_not_worse_than_market_anchored_stub": true
+   },
+   "shipped": true
+  }
+ }
+}

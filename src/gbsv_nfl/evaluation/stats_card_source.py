@@ -1,0 +1,352 @@
+"""One projection source for the pick card: the board's stats-only predicted scores.
+
+The pick card used to price the market-input baseline family (``predictions.json``:
+ridge market-anchor regressions + ``context_market_injury_h2h_v6`` classifiers). Those
+targets are fit independently, use market lines as inputs, and disagreed with the board's
+``stats_ensemble_v5_joint`` predicted score in 24/32 games on 2026-10-18 (see
+``docs/audits/reconciliation_2026-10-18.md``).
+
+This module overlays every card target with the board's published scores so the board
+and card show one predicted score per game. Market lines are only used downstream for
+pricing, edge and CLV. Artifact provenance is retained, but its promotion evidence
+cannot validate a different score model. Corrected stats projections remain research
+outputs until their own validation is available. A game the board has not projected
+gets no projection rather than falling back to the market family.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from gbsv_nfl.pipeline.board_preview_segments import _sigmas
+from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
+
+STATS_FAMILY = "stats_ensemble_v5_joint"
+STATS_SOURCE = "board_stats_ensemble"
+STATS_UNVALIDATED_QUALITY = "stats_identity_revalidation_stub"
+STATS_VALIDATION_REASON = (
+    "Statistics projection requires validation after the QB identity correction; "
+    "market-input artifact promotion evidence does not validate this model."
+)
+# Targets whose stats-only derivation passed the 2026-10-22 walk-forward backtest
+# (scripts/research/stub_targets_20261022; docs/audits/STUB_TARGETS_2026-10-22.md):
+# tuned on 2018-2022 folds, 2023-2025 not worse than the current derivation and better
+# than the base rate / training mean, 2026 holdout better than naive. The derivation is
+# the card's existing one (FG: platt_margin_2018_2022 on the stats margin; 1H/1Q: the
+# board's segment score distribution). Accuracy is validated; skill versus the line is
+# NOT (FG win prob loses to the no-vig close on 2023-2025), so these rows publish the
+# probability and edge as research and never become leans or stakes.
+# over_1q is absent: its 2026 holdout was worse than the training mean.
+#
+# 2026-10-23 revalidation after the QB identity correction
+# (scripts/research/stats_reval_20261023; docs/audits/STATS_REVALIDATION_2026-10-23.md):
+# walk-forward from 2015, tuned on 2018-2022, frozen on <= 2022, judged on 2023-2025 (not
+# worse than naive or than the tuning period) and the 2026 holdout (beats naive) on winner
+# %, MAE, discrete NLL, Brier and calibration. Passed: FG spread/total/away team total;
+# 1H total, 1H home/away team totals; 1Q home team total. Failed (stay
+# stats_identity_revalidation_stub): FG home team total (2026 MAE worse than the training
+# mean), 1H and 1Q spread (2026 winner % not above always-home), 1Q total. The FG
+# spread/total probabilities lose to the closing line (Brier 0.262/0.256 vs 0.25), so
+# these rows are research only: probability and edge shown, never a lean or a stake.
+STATS_DERIVED_QUALITY = "stats_derived_validated_v1"
+STATS_DERIVED_STATUS = "VALIDATED_ACCURACY_UNPROVEN_VS_MARKET"
+STATS_REVALIDATED_20261023 = frozenset(
+    {
+        "home_cover",
+        "over",
+        "away_team_total",
+        "over_1h",
+        "home_team_total_1h",
+        "away_team_total_1h",
+        "home_team_total_1q",
+    }
+)
+REVALIDATION_ARTIFACT = Path(__file__).with_name("stats_revalidation.json")
+
+
+def revalidated_targets(path: Path = REVALIDATION_ARTIFACT) -> frozenset[str]:
+    """Targets the latest revalidation artifact passed (same protocol and gate as
+    2026-10-23, rerun with the grown 2026 holdout). Fails closed: a missing or malformed
+    artifact, or a target without a passing gate entry, validates nothing."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        gate = doc["gate"]
+        return frozenset(
+            t
+            for t in doc["passed"]
+            if isinstance(t, str)
+            and isinstance(gate.get(t), dict)
+            and gate[t].get("passed") is True
+        )
+    except Exception:
+        return frozenset()
+
+
+# 2026-11-19 revalidation (scripts/research/stats_reval_20261119; docs/audits/
+# STATS_REVALIDATION_2026-11-19.md): 2026 holdout weeks 1-10 (150 games). Adds
+# home_team_total, home_cover_1h, home_cover_1q; over_1q still fails.
+STATS_REVALIDATED_ARTIFACT = revalidated_targets()
+STATS_DERIVED_TARGETS = (
+    frozenset({"home_win", "fg_home_win", "home_win_1h", "home_win_1q", "away_team_total_1q"})
+    | STATS_REVALIDATED_20261023
+    | STATS_REVALIDATED_ARTIFACT
+)
+STATS_DERIVED_REASON = (
+    "stats-derived probability validated for accuracy (walk-forward 2018-2022, holdouts "
+    "2023-2025 and 2026); not proven against the line, research only"
+)
+# Stub targets that failed the 2026-10-23 revalidation (listed for the card/report).
+STATS_REVALIDATION_FAILED_20261023 = frozenset(
+    {"home_team_total", "home_cover_1h", "home_cover_1q", "over_1q"}
+)
+# Compatibility name for the card's stats provenance; it never grants promotion.
+STATS_QUALITY = STATS_UNVALIDATED_QUALITY
+ML_FROM_SCORE = "normal_cdf_of_predicted_margin"
+ML_FROM_BOARD = "board_calibrated_home_win_prob"
+
+# target -> (segment, market)
+_TARGETS: dict[str, tuple[str, str]] = {
+    "home_cover_1q": ("1Q", "spread"),
+    "over_1q": ("1Q", "total"),
+    "home_win_1q": ("1Q", "moneyline"),
+    "away_team_total_1q": ("1Q", "away_team_total"),
+    "home_team_total_1q": ("1Q", "home_team_total"),
+    "home_cover_1h": ("1H", "spread"),
+    "over_1h": ("1H", "total"),
+    "home_win_1h": ("1H", "moneyline"),
+    "away_team_total_1h": ("1H", "away_team_total"),
+    "home_team_total_1h": ("1H", "home_team_total"),
+    "home_cover": ("FG", "spread"),
+    "over": ("FG", "total"),
+    "home_win": ("FG", "moneyline"),
+    "fg_home_win": ("FG", "moneyline"),
+    "away_team_total": ("FG", "away_team_total"),
+    "home_team_total": ("FG", "home_team_total"),
+}
+
+
+def _f(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    v = float(value)
+    return v if math.isfinite(v) else None
+
+
+def board_previews(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for g in (board or {}).get("games") or []:
+        gid = (g.get("game") or {}).get("game_id")
+        if isinstance(gid, str) and isinstance(g.get("preview"), dict):
+            out[gid] = g["preview"]
+    return out
+
+
+def segment_row(preview: dict[str, Any], segment: str) -> dict[str, Any]:
+    if segment == "FG":
+        return preview
+    seg = (preview.get("segments") or {}).get(segment)
+    return seg if isinstance(seg, dict) else {}
+
+
+_LINE_KEYS = {
+    "spread": "market_home_spread",
+    "total": "market_total",
+    "home_team_total": "home_team_total_line",
+    "away_team_total": "away_team_total_line",
+}
+
+
+def board_line(preview: dict[str, Any], segment: str, market: str) -> float | None:
+    """The exact quote the board summary shows for this cell (None for moneyline/unquoted)."""
+    key = _LINE_KEYS.get(market)
+    return None if key is None else _f(segment_row(preview, segment).get(key))
+
+
+def board_quote(
+    preview: dict[str, Any], segment: str, market: str, board_built_utc: Any = None
+) -> dict[str, Any]:
+    """The displayed book, prices and timestamp for this specific market.
+
+    The old generic ``market_bookmaker`` combined spread/total and cannot establish
+    which book supplied a particular offer. Missing per-market provenance remains
+    unavailable until the board is rebuilt; it is never inferred from another cell.
+    """
+    row = segment_row(preview, segment)
+    if market.endswith("team_total"):
+        prefix = market
+        primary, secondary = f"{prefix}_over_price", f"{prefix}_under_price"
+    else:
+        prefix = {"spread": "market_spread", "total": "market_total", "moneyline": "market_ml"}[
+            market
+        ]
+        primary, secondary = {
+            "spread": ("market_home_spread_price", "market_away_spread_price"),
+            "total": ("market_over_price", "market_under_price"),
+            "moneyline": ("market_home_ml", "market_away_ml"),
+        }[market]
+    return {
+        "bookmaker": row.get(f"{prefix}_bookmaker"),
+        "quote_asof_utc": row.get(f"{prefix}_quote_asof_utc"),
+        "line": board_line(preview, segment, market),
+        "primary_price": _f(row.get(primary)),
+        "secondary_price": _f(row.get(secondary)),
+        # Board build time: the card matches this offer against the book's newest
+        # snapshot at or before the build, not against captures that landed later.
+        "board_built_utc": board_built_utc if isinstance(board_built_utc, str) else None,
+    }
+
+
+def has_stats_source(preview: dict[str, Any], segment: str) -> bool:
+    """A segment is servable only when the board projected it from the stats model."""
+    row = segment_row(preview, segment)
+    if _f(row.get("predicted_home_score")) is None or _f(row.get("predicted_away_score")) is None:
+        return False
+    model_id = row.get("model_id") or preview.get("model_id")
+    return isinstance(model_id, str) and model_id.startswith("stats_")
+
+
+def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict[str, Any] | None:
+    """mu/sigma (regression) or p (moneyline) for one cell from the board's predicted score."""
+    row = segment_row(preview, segment)
+    h, a = _f(row.get("predicted_home_score")), _f(row.get("predicted_away_score"))
+    if h is None or a is None:
+        return None
+    sig = _sigmas(segment.lower())
+    margin_sd = FG_SIGMA_MARGIN if segment == "FG" else sig["margin"]
+    total_sd = FG_SIGMA_TOTAL if segment == "FG" else sig["total"]
+    if market == "moneyline":
+        # FG uses the board's stats-only calibrated prob; never a market-informed one.
+        board_p = (
+            _f(preview.get("home_win_prob"))
+            if segment == "FG" and preview.get("market_inputs_used") is not True
+            else None
+        )
+        if board_p is not None:
+            # FG: exactly the board's calibrated win probability (one number per game).
+            return {
+                "model_kind": "classification",
+                "p_calibrated": min(max(board_p, 1e-4), 1 - 1e-4),
+                "mu": None,
+                "sigma": None,
+                "probability_method": ML_FROM_BOARD,
+            }
+        # Derived from the predicted score only (never a market-blended probability).
+        p = 0.5 * (1.0 + math.erf((h - a) / (margin_sd * math.sqrt(2.0))))
+        p = min(max(round(p, 6), 1e-4), 1 - 1e-4)
+        return {
+            "model_kind": "classification",
+            "p_calibrated": p,
+            "mu": None,
+            "sigma": None,
+            "probability_method": ML_FROM_SCORE,
+        }
+    mu, sd = {
+        "spread": (h - a, margin_sd),
+        "total": (h + a, total_sd),
+        "home_team_total": (h, sig["team"]),
+        "away_team_total": (a, sig["team"]),
+    }[market]
+    return {
+        "model_kind": "regression",
+        "mu": round(mu, 4),
+        "sigma": round(sd, 4),
+        "p_calibrated": None,  # never carry the market family's probability forward
+    }
+
+
+def stats_projection_gate(
+    target: str, *, qb_blocked: bool, weather_blocked: bool
+) -> dict[str, Any]:
+    """Quality and validation status the pick-card overlay assigns to one target.
+
+    This is the only implementation of that assignment. ``overlay_stats_predictions``
+    and fire-rating eligibility both call it.
+    """
+    if qb_blocked:
+        return {
+            "model_quality": "qb_integrity_unresolved_stub",
+            "model_quality_blockers": [
+                "QB_DATA_QUALITY_BLOCK: unavailable starter or conflicting QB evidence"
+            ],
+            "projection_validation_status": "QB_AVAILABILITY_UNRESOLVED",
+        }
+    if weather_blocked:
+        return {
+            "model_quality": "weather_input_unavailable_stub",
+            "model_quality_blockers": [
+                "WEATHER_DATA_QUALITY_BLOCK: outdoor forecast missing or incomplete"
+            ],
+            "projection_validation_status": "WEATHER_INPUT_UNAVAILABLE",
+        }
+    if target in STATS_DERIVED_TARGETS:
+        return {
+            "model_quality": STATS_DERIVED_QUALITY,
+            "model_quality_blockers": [STATS_DERIVED_REASON],
+            "projection_validation_status": STATS_DERIVED_STATUS,
+        }
+    return {
+        "model_quality": STATS_UNVALIDATED_QUALITY,
+        "model_quality_blockers": [STATS_VALIDATION_REASON],
+        "projection_validation_status": "REQUIRES_REVALIDATION",
+    }
+
+
+def overlay_stats_predictions(
+    prediction_by_game_target: dict[str, dict[str, dict[str, Any]]],
+    board: dict[str, Any],
+    game_ids: list[str],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Replace every card projection with the board's stats-only score (never the market family)."""
+    previews = board_previews(board)
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for gid in game_ids:
+        artifact = prediction_by_game_target.get(gid, {})
+        preview = previews.get(gid)
+        targets: dict[str, dict[str, Any]] = {}
+        for target, (segment, market) in _TARGETS.items():
+            base = artifact.get(target)
+            if base is None or preview is None:
+                continue  # no artifact row -> existing "missing prediction" gate; no board -> none
+            if not has_stats_source(preview, segment):
+                continue  # no stats score source -> unavailable on the card
+            proj = stats_projection(preview, segment, market)
+            if proj is None:
+                continue
+            qb_blocked = preview.get("qb_integrity_status") == "BLOCKED"
+            weather_blocked = preview.get("weather_integrity_status") == "BLOCKED"
+            gate = stats_projection_gate(
+                target, qb_blocked=qb_blocked, weather_blocked=weather_blocked
+            )
+            targets[target] = {
+                **base,
+                **proj,
+                "p_raw": proj.get("p_calibrated"),
+                # Same quote as the board summary for this run; never the artifact's line.
+                "line_used": board_line(preview, segment, market),
+                "board_quote": board_quote(preview, segment, market, board.get("generated_at_utc")),
+                "artifact_line_used": base.get("line_used"),
+                "model_feature_family": STATS_FAMILY,
+                "projection_source": STATS_SOURCE,
+                "board_model_id": preview.get("model_id"),
+                "artifact_feature_family": base.get("model_feature_family"),
+                "artifact_model_quality": base.get("model_quality"),
+                "artifact_model_quality_blockers": base.get("model_quality_blockers"),
+                "model_quality": gate["model_quality"],
+                "model_quality_blockers": gate["model_quality_blockers"],
+                "projection_validation_status": gate["projection_validation_status"],
+                "market_inputs_used": bool(preview.get("market_inputs_used", False)),
+            }
+            if segment != "FG":  # same score + label the board shows for this segment
+                row = segment_row(preview, segment)
+                targets[target].update(
+                    board_segment_model_id=row.get("model_id"),
+                    score_label=row.get("score_label"),
+                    score_validation_status=row.get("score_validation_status"),
+                    predicted_home_score=row.get("predicted_home_score"),
+                    predicted_away_score=row.get("predicted_away_score"),
+                )
+        out[gid] = targets
+    return out

@@ -1,0 +1,82 @@
+import json
+from types import SimpleNamespace
+from typing import Any, cast
+
+from gbsv_nfl.pipeline.board import _espn_injury_fallback
+from gbsv_nfl.providers.nflverse_qb_context import parse_espn_injury_report
+from gbsv_nfl.providers.nflverse_snap_counts import SnapShareRow, team_availability
+
+PAYLOAD = json.dumps(
+    {
+        "injuries": [
+            {
+                "injuries": [
+                    {
+                        "status": s,
+                        "athlete": {
+                            "displayName": n,
+                            "position": {"abbreviation": "WR"},
+                            "team": {"abbreviation": t},
+                        },
+                    }
+                    for s, n, t in [
+                        ("Out", "A Star", "LAR"),
+                        ("Questionable", "B Guy", "WSH"),
+                        ("Injured Reserve", "C IR", "LAR"),
+                        ("Active", "D Ok", "LAR"),
+                    ]
+                ]
+            }
+        ]
+    }
+).encode()
+
+
+def test_parse_keeps_report_statuses_and_maps_teams() -> None:
+    rows = parse_espn_injury_report(PAYLOAD)
+    assert [(r["team"], r["full_name"], r["status"]) for r in rows] == [
+        ("LA", "A Star", "Out"),
+        ("WAS", "B Guy", "Questionable"),
+    ]
+
+
+class _Ctx:
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, int]] = []
+
+    def espn_injury_report(self, *, season: int, week: int) -> tuple[Any, ...]:
+        self.calls.append((season, week))
+        return (
+            SimpleNamespace(
+                team="LA", full_name="A Star", report_status="Out", season=season, week=week
+            ),
+        )
+
+
+def _t(week: int) -> Any:
+    return SimpleNamespace(season=2026, week=week)
+
+
+def test_fallback_fills_first_unpublished_week_only() -> None:
+    ctx = _Ctx()
+    inj = [SimpleNamespace(season=2026, week=6)]
+    rows = _espn_injury_fallback(cast(Any, ctx), inj, [_t(6), _t(7), _t(8)], 2026)
+    assert ctx.calls == [(2026, 7)] and rows[0].week == 7
+
+
+def test_fallback_noop_when_published() -> None:
+    ctx = _Ctx()
+    assert (
+        _espn_injury_fallback(cast(Any, ctx), [SimpleNamespace(season=2026, week=7)], [_t(7)], 2026)
+        == ()
+    )
+    assert ctx.calls == []
+
+
+def test_espn_rows_feed_team_availability() -> None:
+    snaps = [
+        SnapShareRow(season=2026, week=6, team="LA", player_key="astar", position="WR", share=0.9)
+    ]
+    rows = _Ctx().espn_injury_report(season=2026, week=7)
+    impact, _ = team_availability(snaps, rows, team="LA", season=2026, week=7)
+    assert impact > 0
