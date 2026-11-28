@@ -589,7 +589,7 @@ def test_missing_odds_keeps_all_cells_explicitly_unavailable(
     card = dashboard_inputs.build()
     assert card["quote_window"]["observation_count"] == 0
     assert card["picks"] == [] and card["official_bets"] == []
-    for cell, row in _rows(card).items():
+    for row in _rows(card).values():
         assert row["decision"] == "DATA_QUALITY_BLOCK"
         assert row.get("selected_price") is None and row.get("edge") is None
         assert row["reason"].startswith("market baseline unavailable:")
