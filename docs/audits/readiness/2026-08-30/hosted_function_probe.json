@@ -1,0 +1,36 @@
+{
+  "probed_at_utc": "2026-08-30T15:43:00Z",
+  "subscription": "3a1a4a94-45a5-4f7c-8ada-97978221052c",
+  "resource_group": "nfl_gbsv_v1.26_az_rg",
+  "function_app": "azfnw4mvyt43ca5us",
+  "sku": "FlexConsumption",
+  "state": "Running",
+  "runtime": {"name": "python", "version": "3.14"},
+  "arm_default_host_name": "azfnw4mvyt43ca5us.azurewebsites.net",
+  "key_source": "ARM POST host/default/listkeys functionKeys.default",
+  "key_values_recorded": false,
+  "unauthenticated_health_http_status": 401,
+  "authenticated_health_http_status": 200,
+  "authenticated_scope_http_status": 200,
+  "health": {
+    "status": "ready",
+    "service": "gbsv-nfl",
+    "environment": "dev",
+    "expected_cells_per_game": 15,
+    "providers": {
+      "the_odds_api": "configured",
+      "virtual_crossing": "configured"
+    }
+  },
+  "scope": {
+    "league": "NFL",
+    "count": 15
+  },
+  "pipeline_12_at_probe": {
+    "latest_build_id": 1661,
+    "build_number": "20260821.17",
+    "result": "failed",
+    "source_version": "fcb2d30930a3477785b7dce5c60cb41fa203f93d",
+    "failure": "verify stage unable to resolve default hostname via Azure CLI TSV; HTTP surface itself is reachable"
+  }
+}

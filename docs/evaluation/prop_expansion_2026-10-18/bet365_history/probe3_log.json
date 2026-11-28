@@ -1,0 +1,263 @@
+[
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260208"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 536,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260208.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11293935"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 4623,
+  "file": "v1_event_view__event_id-11293935.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "188686094"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 82,
+  "file": "v4_bet365_prematch__FI-188686094.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260909"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 0,
+  "bytes": 69,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260909.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260910"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 533,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260910.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11887695"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 3210,
+  "file": "v1_event_view__event_id-11887695.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "200600766"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 82,
+  "file": "v4_bet365_prematch__FI-200600766.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260913"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 12,
+  "bytes": 5783,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260913.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11892277"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 4857,
+  "file": "v1_event_view__event_id-11892277.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "197328169"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 82,
+  "file": "v4_bet365_prematch__FI-197328169.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260920"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 13,
+  "bytes": 6219,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260920.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11893258"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 4335,
+  "file": "v1_event_view__event_id-11893258.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "200846285"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 361278,
+  "file": "v4_bet365_prematch__FI-200846285.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20260927"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 13,
+  "bytes": 6213,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20260927.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11893250"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 5660,
+  "file": "v1_event_view__event_id-11893250.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "201319536"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 334127,
+  "file": "v4_bet365_prematch__FI-201319536.json"
+ },
+ {
+  "endpoint": "GET v3/events/ended",
+  "params": {
+   "sport_id": 12,
+   "league_id": 459,
+   "day": "20261004"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 13,
+  "bytes": 6201,
+  "file": "v3_events_ended__sport_id-12_league_id-459_day-20261004.json"
+ },
+ {
+  "endpoint": "GET v1/event/view",
+  "params": {
+   "event_id": "11896402"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 4183,
+  "file": "v1_event_view__event_id-11896402.json"
+ },
+ {
+  "endpoint": "GET v4/bet365/prematch",
+  "params": {
+   "FI": "201714833"
+  },
+  "http": 200,
+  "success": 1,
+  "error": null,
+  "error_detail": null,
+  "n_results": 1,
+  "bytes": 369757,
+  "file": "v4_bet365_prematch__FI-201714833.json"
+ }
+]

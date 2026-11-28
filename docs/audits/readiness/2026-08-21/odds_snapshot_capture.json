@@ -1,0 +1,28 @@
+{
+  "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+  "provider_event_id": "8c94552d022acec4a0458d70c19d3da9",
+  "requested_market_keys": [
+    "spreads_q1",
+    "totals_q1",
+    "h2h_q1",
+    "team_totals_q1",
+    "spreads_h1",
+    "totals_h1",
+    "h2h_h1",
+    "team_totals_h1",
+    "spreads",
+    "totals",
+    "h2h"
+  ],
+  "observed_count": 72,
+  "inserted_count": 72,
+  "duplicate_count": 0,
+  "provider_quote_dates": [
+    "2026-08-21"
+  ],
+  "quota_headers_present": [
+    "x-requests-last",
+    "x-requests-remaining",
+    "x-requests-used"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "generated_at_utc": "2026-08-30T15:38:18.452259+00:00",
+  "quoted_cell_count_distribution": {"0": 31, "15": 1},
+  "full_15_game": {
+    "away": "NE",
+    "home": "SEA",
+    "kickoff_utc": "2026-09-10T00:20:00+00:00",
+    "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+    "union_bookmakers": {"fanduel": 12, "draftkings": 2, "lowvig": 1},
+    "note": "union across books, not a single bookmaker 15-cell board"
+  }
+}

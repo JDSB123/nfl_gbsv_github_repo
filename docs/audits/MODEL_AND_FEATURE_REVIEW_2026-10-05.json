@@ -1,0 +1,98 @@
+{
+  "audit_id": "model-and-feature-review-2026-10-05",
+  "scope": {
+    "sport": "NFL",
+    "segments": ["1Q", "1H", "FG"],
+    "markets_per_segment": [
+      "spread",
+      "total",
+      "moneyline",
+      "away_team_total",
+      "home_team_total"
+    ],
+    "required_cell_count": 15
+  },
+  "reviewed_artifacts": {
+    "pipeline_dir": "data/pipeline/2026-10-05",
+    "prediction_rows": 20685,
+    "rows_per_target": 1379,
+    "duplicate_game_target_rows": 0,
+    "clv_games_scored": 1004,
+    "clv_beat_close_rate": 0.26195219123505975,
+    "clv_mean_signed": -0.001201959487619598
+  },
+  "remediations": [
+    {
+      "id": "PIT-ODDS-INGESTION",
+      "severity": "high",
+      "status": "implemented",
+      "control": "provider and local ingestion timestamps must both be available by as-of and strictly pre-kickoff"
+    },
+    {
+      "id": "FEATURE-SCHEDULE-IDENTITY",
+      "severity": "high",
+      "status": "implemented",
+      "control": "QB, coach, and referee identity-derived columns are excluded from pre-event model inputs until source publication timing is proven"
+    },
+    {
+      "id": "SCHEDULE-CLOSE-UPCOMING",
+      "severity": "high",
+      "status": "implemented",
+      "control": "nflverse schedule close anchors are limited to rows with final scores; upcoming rows require captured direct consensus or preserve missingness"
+    },
+    {
+      "id": "FG-JOINT-ROUTING",
+      "severity": "high",
+      "status": "implemented",
+      "control": "full-game partial joint overrides removed; coherent joint representation requires all five segment cells from one invocation"
+    },
+    {
+      "id": "REGRESSION-LEAN-SEMANTICS",
+      "severity": "high",
+      "status": "implemented",
+      "control": "a regression candidate with only training-mean quality evidence cannot emit a research LEAN"
+    }
+  ],
+  "open_findings": [
+    {
+      "id": "REGRESSION-MARKET-VALIDATION",
+      "severity": "high",
+      "status": "open",
+      "requirement": "establish prospective, market-relative validation before regression outputs can be actionable research signals"
+    },
+    {
+      "id": "SEGMENT-LINE-PROVENANCE",
+      "severity": "medium",
+      "status": "open",
+      "requirement": "preserve source, book, and timestamp provenance alongside historical segment-line training fields"
+    }
+  ],
+  "retraining_or_deployment_performed": false,
+  "final_validation": {
+    "status": "passed",
+    "focused_tests": {
+      "status": "passed",
+      "test_count": 100,
+      "duration_seconds": 7.55
+    },
+    "local_gates": {
+      "ruff": "passed",
+      "mypy": {
+        "status": "passed",
+        "source_file_count": 121
+      },
+      "pytest": {
+        "status": "passed",
+        "test_count": 344,
+        "duration_seconds": 87.7,
+        "coverage_percent": 85.33,
+        "required_coverage_percent": 80
+      },
+      "secret_scan": {
+        "status": "passed",
+        "findings": 0
+      }
+    },
+    "scope": "code and contract validation only; no retraining, provider call, cloud action, deployment, or artifact regeneration"
+  }
+}

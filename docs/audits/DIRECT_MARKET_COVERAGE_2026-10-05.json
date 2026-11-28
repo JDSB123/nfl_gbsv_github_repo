@@ -1,0 +1,170 @@
+{
+  "audit_schema_version": "nfl-direct-market-coverage-audit-v1",
+  "review_date_utc": "2026-10-06",
+  "scope": "stored NFL direct-quote coverage only; no provider request was made for this audit",
+  "source": {
+    "provider": "the_odds_api",
+    "provider_timestamp_date": "2026-10-05",
+    "coverage_command": "uv run gbsv-nfl reports coverage --date 2026-10-05",
+    "freshness_command": "uv run gbsv-nfl reports freshness --date 2026-10-05"
+  },
+  "freshness": {
+    "observation_count": 2130,
+    "games_covered": 16,
+    "last_observation_utc": "2026-10-05T20:55:27+00:00",
+    "book_game_report_count": 164,
+    "quoted_cell_count_distribution": {
+      "2": 7,
+      "3": 132,
+      "6": 1,
+      "8": 3,
+      "9": 9,
+      "11": 3,
+      "13": 8,
+      "15": 1
+    }
+  },
+  "cell_coverage": [
+    {
+      "segment": "1Q",
+      "market": "spread",
+      "quoted_book_game_cells": 21,
+      "total_book_game_cells": 164,
+      "quote_count": 62,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1Q",
+      "market": "total",
+      "quoted_book_game_cells": 21,
+      "total_book_game_cells": 164,
+      "quote_count": 62,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1Q",
+      "market": "moneyline",
+      "quoted_book_game_cells": 21,
+      "total_book_game_cells": 164,
+      "quote_count": 62,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1Q",
+      "market": "away_team_total",
+      "quoted_book_game_cells": 4,
+      "total_book_game_cells": 164,
+      "quote_count": 12,
+      "games_with_direct_quotes": 3,
+      "books_with_direct_quotes": 2
+    },
+    {
+      "segment": "1Q",
+      "market": "home_team_total",
+      "quoted_book_game_cells": 4,
+      "total_book_game_cells": 164,
+      "quote_count": 12,
+      "games_with_direct_quotes": 3,
+      "books_with_direct_quotes": 2
+    },
+    {
+      "segment": "1H",
+      "market": "spread",
+      "quoted_book_game_cells": 25,
+      "total_book_game_cells": 164,
+      "quote_count": 70,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1H",
+      "market": "total",
+      "quoted_book_game_cells": 25,
+      "total_book_game_cells": 164,
+      "quote_count": 70,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1H",
+      "market": "moneyline",
+      "quoted_book_game_cells": 25,
+      "total_book_game_cells": 164,
+      "quote_count": 70,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 8
+    },
+    {
+      "segment": "1H",
+      "market": "away_team_total",
+      "quoted_book_game_cells": 9,
+      "total_book_game_cells": 164,
+      "quote_count": 24,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 3
+    },
+    {
+      "segment": "1H",
+      "market": "home_team_total",
+      "quoted_book_game_cells": 9,
+      "total_book_game_cells": 164,
+      "quote_count": 24,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 3
+    },
+    {
+      "segment": "FG",
+      "market": "spread",
+      "quoted_book_game_cells": 164,
+      "total_book_game_cells": 164,
+      "quote_count": 562,
+      "games_with_direct_quotes": 16,
+      "books_with_direct_quotes": 11
+    },
+    {
+      "segment": "FG",
+      "market": "total",
+      "quoted_book_game_cells": 164,
+      "total_book_game_cells": 164,
+      "quote_count": 560,
+      "games_with_direct_quotes": 16,
+      "books_with_direct_quotes": 11
+    },
+    {
+      "segment": "FG",
+      "market": "moneyline",
+      "quoted_book_game_cells": 157,
+      "total_book_game_cells": 164,
+      "quote_count": 476,
+      "games_with_direct_quotes": 16,
+      "books_with_direct_quotes": 11
+    },
+    {
+      "segment": "FG",
+      "market": "away_team_total",
+      "quoted_book_game_cells": 12,
+      "total_book_game_cells": 164,
+      "quote_count": 32,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 4
+    },
+    {
+      "segment": "FG",
+      "market": "home_team_total",
+      "quoted_book_game_cells": 12,
+      "total_book_game_cells": 164,
+      "quote_count": 32,
+      "games_with_direct_quotes": 5,
+      "books_with_direct_quotes": 4
+    }
+  ],
+  "conclusions": [
+    "Every required segment-market family has at least one directly observed quote in the stored snapshot.",
+    "The direct 1Q, 1H, and team-total samples are sparse relative to full-game core markets and do not justify a market-relative promotion claim.",
+    "The verified collection path remains operator-initiated because paid capture must not be scheduled or invoked without explicit authorization.",
+    "No numerical score projection may be synthesized from the independent active target routes while this evidence gap remains."
+  ]
+}

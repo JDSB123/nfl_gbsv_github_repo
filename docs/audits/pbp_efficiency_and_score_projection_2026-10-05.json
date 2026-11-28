@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-10-05",
+  "scope": "NFL-only PBP efficiency candidate integration and dashboard score-projection safety",
+  "decision": {
+    "active_routes_changed": false,
+    "active_route": "independent:curated_ridge",
+    "persistence_status": "local_uncommitted_patch",
+    "staking_policy": "PASS",
+    "deployment_recommended": false
+  },
+  "raw_pbp_efficiency": {
+    "provider": "nflverse_pbp",
+    "completed_game_primitives": [
+      "red_zone_opportunities",
+      "red_zone_touchdowns",
+      "third_down_attempts",
+      "third_down_conversions",
+      "fourth_down_attempts",
+      "fourth_down_conversions"
+    ],
+    "red_zone_opportunity_definition": "One unique offensive drive with scrimmage down 1-4 and yardline_100 in [0, 20].",
+    "conversion_definition": "Provider explicit converted/failed flags only; no inferred penalty or administrative attempts.",
+    "target_game_pbp_allowed_as_input": false,
+    "persistence_behavior": "Missing provider schema preserves null primitives and explicit normalization diagnostics."
+  },
+  "feature_family": {
+    "name": "pbp_efficiency_prior_five_completed_games",
+    "columns": [
+      "home_red_zone_td_rate_roll_5",
+      "away_red_zone_td_rate_roll_5",
+      "home_red_zone_td_rate_allowed_roll_5",
+      "away_red_zone_td_rate_allowed_roll_5",
+      "home_third_down_conv_rate_roll_5",
+      "away_third_down_conv_rate_roll_5",
+      "home_third_down_conv_rate_allowed_roll_5",
+      "away_third_down_conv_rate_allowed_roll_5",
+      "home_fourth_down_conv_rate_roll_5",
+      "away_fourth_down_conv_rate_roll_5",
+      "home_fourth_down_conv_rate_allowed_roll_5",
+      "away_fourth_down_conv_rate_allowed_roll_5"
+    ],
+    "window": "same-season, strictly earlier week, latest five completed games",
+    "aggregation": "pooled numerator divided by pooled denominator",
+    "missingness": "null for unavailable primitives, insufficient history, or zero denominator",
+    "current_production_consumption": false,
+    "candidate_routes": [
+      "independent:pbp_augmented_ridge",
+      "joint:pbp_augmented_ridge"
+    ]
+  },
+  "immutable_replay": {
+    "artifact_dir": "data/replays/2026-10-05-pbp-efficiency-r1",
+    "backtest_report": "data/replays/2026-10-05-pbp-efficiency-r1/backtest_report.json",
+    "mode": "offline_immutable_raw_walk_forward_backtest",
+    "status": "evaluation_only_not_promoted",
+    "as_of_utc": "2026-10-05T23:59:59+00:00",
+    "seasons": [2022, 2023, 2024, 2025, 2026],
+    "feature_rows": 1411,
+    "source_gaps": [],
+    "pbp_rate_columns": 12,
+    "pbp_rate_non_null_rows_range": [816, 821],
+    "raw_hash_verification": true,
+    "eligible_for_promotion": false
+  },
+  "bakeoff": {
+    "full_artifact": "data/replays/2026-10-05-pbp-efficiency-r1/pbp_efficiency_bakeoff.json",
+    "full_work_units": 81,
+    "full_route_changes": 0,
+    "all_targets_recommended_variant": "independent:curated_ridge",
+    "selected_results": {
+      "home_win": {
+        "curated_skill_vs_market": -0.004155651070775868,
+        "pbp_skill_vs_market": -0.004506104106632769,
+        "outcome": "PBP worse; both fail the market baseline gate."
+      },
+      "home_win_1h": {
+        "curated_skill_vs_market": 0.01336785314797373,
+        "pbp_skill_vs_market": 0.015653657144331867,
+        "outcome": "PBP not eligible: negative skill versus training-rate baseline and only 22 market rows."
+      },
+      "home_win_1q": {
+        "curated_skill_vs_market": 0.01313616171981602,
+        "pbp_skill_vs_market": 0.018242962476918256,
+        "outcome": "PBP not eligible: negative skill versus training-rate baseline and only 20 market rows."
+      },
+      "home_cover": {
+        "curated_skill_vs_training_mean": 0.07064010527806641,
+        "pbp_skill_vs_training_mean": 0.05942549796653285,
+        "outcome": "Curated retained."
+      },
+      "over": {
+        "curated_skill_vs_training_mean": 0.013472156162889104,
+        "pbp_skill_vs_training_mean": 0.008888586066757131,
+        "outcome": "Curated retained."
+      },
+      "away_team_total": {
+        "curated_skill_vs_training_mean": 0.027182436184687186,
+        "pbp_skill_vs_training_mean": 0.017804842059173542,
+        "outcome": "Curated retained."
+      },
+      "home_team_total": {
+        "curated_skill_vs_training_mean": 0.04441109164455914,
+        "pbp_skill_vs_training_mean": 0.03736863893830744,
+        "outcome": "Curated retained."
+      }
+    }
+  },
+  "core_context_classifier_challenger": {
+    "name": "core_context_ridge",
+    "candidate_inputs_added": ["rest_diff", "div_game", "short_week"],
+    "production_changed": false,
+    "artifact": "data/replays/2026-10-05-pbp-efficiency-r1/core_context_pbp_moneyline_bakeoff.json",
+    "results": {
+      "home_win": {
+        "curated_skill_vs_market": -0.004155651070775868,
+        "core_context_skill_vs_market": -0.005672027135631641,
+        "decision": "retain curated"
+      },
+      "home_win_1h": {
+        "curated_skill_vs_market": 0.01336785314797373,
+        "core_context_skill_vs_market": 0.01852092424371865,
+        "decision": "retain curated; promotion gates fail"
+      },
+      "home_win_1q": {
+        "curated_skill_vs_market": 0.01313616171981602,
+        "core_context_skill_vs_market": 0.011989722659812907,
+        "decision": "retain curated; promotion gates fail"
+      }
+    },
+    "error_handling": "An empty eligible classifier input frame now produces an explicit fold skip rather than an estimator ValueError."
+  },
+  "score_projection_contract": {
+    "path": "model_diagnostics.games[].score_projection",
+    "numeric_projection_allowed_only_when": [
+      "Every 1Q, 1H, and FG segment has all five active cells.",
+      "Each segment's five cells use the same active joint:<learner> route and feature family.",
+      "Every cell matches the current input-policy and production variant.",
+      "Every cell has equal finite joint_score metadata and candidate quality without blockers."
+    ],
+    "unavailable_behavior": {
+      "available": false,
+      "coherent": false,
+      "numeric_fields": null,
+      "reason": "No validated coherent score projection is available from the active target models."
+    },
+    "current_active_route_type": "independent",
+    "current_dashboard_score_projection_available": false,
+    "synthesis_of_independent_means_permitted": false
+  },
+  "signal_consumption": {
+    "active_curated": [
+      "market anchors",
+      "selected rolling EPA",
+      "prior-week QB and skill injury counts",
+      "weather temperature and wind",
+      "travel context",
+      "regression core schedule context"
+    ],
+    "artifact_or_candidate_only": [
+      "PBP red-zone touchdown efficiency",
+      "PBP third-down conversion efficiency",
+      "PBP fourth-down conversion efficiency",
+      "H2H",
+      "venue/roof/surface variants",
+      "split EPA and turnover family"
+    ],
+    "deferred": [
+      "same-week injuries without verified publication timestamps",
+      "pace/play-volume, explosive-play, success-rate, red-zone field-goal and turnover-in-red-zone families"
+    ]
+  },
+  "documentation": [
+    "docs/data_contracts/GAME_FEATURES.md",
+    "docs/data_contracts/MODEL_OUTPUTS.md",
+    "docs/audits/PBP_EFFICIENCY_AND_SCORE_PROJECTION_2026-10-05.md"
+  ]
+}

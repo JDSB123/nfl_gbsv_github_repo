@@ -1,0 +1,42 @@
+"""bet365 (BetsAPI) shadow-book evaluation on 2026 captures. No 2023-25 bet365 prop history exists
+(BetsAPI history covers only ML/spread/total), so bet365 cannot enter a historical backtest."""
+import json, glob, gzip, collections, statistics as stt, os
+imp = lambda a: 100 / (a + 100) if a > 0 else -a / (-a + 100)
+res = {}
+for layer in ('solo_tackles_under', 'tackles_assists_under', 'rec_yds_over'):
+    agree = tot = 0; holds_b = []; holds_o = []; adv_u = []; adv_o = []; players_b = set(); players_o = set(); games = set()
+    for f in glob.glob(f'pq/props/{layer}/quotes/*.json'):
+        d = json.load(open(f))
+        for book_key, snaps in d.items():
+            pass
+        b = d.get('bet365') or {}
+        for snap, bs in b.items():
+            other = (d.get('snapshots') or d.get('quotes') or {}).get(snap) if isinstance(d.get('snapshots') or d.get('quotes'), dict) else None
+            other = other or d.get(snap) or {}
+            ol = other.get('lines', {}) if isinstance(other, dict) else {}
+            games.add(d.get('game_id'))
+            for pl, sides in bs.get('lines', {}).items():
+                players_b.add((d.get('game_id'), pl))
+                bo, bu = sides.get('Over', {}), sides.get('Under', {})
+                for line in set(bo) & set(bu):
+                    holds_b.append(imp(bo[line]['bet365']) + imp(bu[line]['bet365']) - 1)
+                if pl not in ol: continue
+                tot += 1
+                oo, ou = ol[pl].get('Over', {}), ol[pl].get('Under', {})
+                if set(bo) & set(oo): agree += 1
+                for line in set(bu) & set(ou):
+                    others = [v for k, v in ou[line].items() if k != 'bet365']
+                    if others: adv_u.append(stt.median(imp(x) for x in others) - imp(bu[line]['bet365']))
+                for line in set(bo) & set(oo):
+                    others = [v for k, v in oo[line].items() if k != 'bet365']
+                    if others: adv_o.append(stt.median(imp(x) for x in others) - imp(bo[line]['bet365']))
+        for snap, s in d.items():
+            if isinstance(s, dict) and 'lines' in s and snap != 'bet365':
+                for pl in s['lines']: players_o.add((d.get('game_id'), pl))
+    res[layer] = dict(games=len(games), bet365_players=len(players_b), oddsapi_players=len(players_o),
+                      overlap_players_same_snapshot=tot, same_line_share=round(agree / tot, 3) if tot else None,
+                      bet365_hold_median=round(stt.median(holds_b), 4) if holds_b else None,
+                      under_price_adv_vs_median_book=round(stt.mean(adv_u), 4) if adv_u else None, n_under=len(adv_u),
+                      over_price_adv_vs_median_book=round(stt.mean(adv_o), 4) if adv_o else None, n_over=len(adv_o),
+                      under_bet365_better_share=round(sum(a > 0 for a in adv_u) / len(adv_u), 3) if adv_u else None)
+print(json.dumps(res, indent=1)); json.dump(res, open('out/b365_shadow.json', 'w'), indent=1)

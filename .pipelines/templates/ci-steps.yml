@@ -1,0 +1,118 @@
+parameters:
+  - name: pythonVersion
+    type: string
+    default: "3.14"
+  - name: uvVersion
+    type: string
+    default: "0.13.4"
+  - name: artifactStagingDirectory
+    type: string
+    default: "$(Build.ArtifactStagingDirectory)"
+  - name: artifactName
+    type: string
+    default: validation
+
+steps:
+  - checkout: self
+    clean: true
+    fetchDepth: 1
+    persistCredentials: false
+
+  - task: UsePythonVersion@0
+    displayName: Use Python ${{ parameters.pythonVersion }}
+    inputs:
+      versionSpec: ${{ parameters.pythonVersion }}
+      architecture: x64
+
+  - bash: bash scripts/ado/bootstrap_python_tools.sh "${{ parameters.uvVersion }}"
+    displayName: Bootstrap verified pip and patched uv
+
+  - bash: uv sync --locked --all-groups
+    displayName: Restore locked dependencies
+
+  - bash: bash scripts/ado/export_requirements.sh --check
+    displayName: Verify deployment requirements match uv.lock
+
+  - bash: uv run ruff check .
+    displayName: Run Ruff
+
+  - bash: uv run mypy
+    displayName: Run strict mypy
+
+  - bash: |
+      set -euo pipefail
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/test-results"
+      uv run python -m pytest \
+        --junitxml="${{ parameters.artifactStagingDirectory }}/test-results/junit.xml" \
+        --cov=gbsv_nfl --cov=function_app \
+        --cov-fail-under=78 \
+        --cov-report=term \
+        --cov-report=xml:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml" \
+        --cov-report=json:"${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
+      uv run python scripts/ado/verify_test_results.py \
+        "${{ parameters.artifactStagingDirectory }}/test-results/junit.xml" \
+        --output "${{ parameters.artifactStagingDirectory }}/test-results/execution-gate.json"
+      test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml"
+      test -s "${{ parameters.artifactStagingDirectory }}/test-results/coverage.json"
+    displayName: Run tests and collect application coverage
+
+  - task: PublishTestResults@2
+    displayName: Publish test results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: ${{ parameters.artifactStagingDirectory }}/test-results/junit.xml
+      failTaskOnFailedTests: true
+
+  - task: PublishCodeCoverageResults@2
+    displayName: Publish coverage results
+    condition: succeededOrFailed()
+    inputs:
+      summaryFileLocation: ${{ parameters.artifactStagingDirectory }}/test-results/coverage.xml
+      failIfCoverageEmpty: true
+
+  - bash: uv run python scripts/secret_scan.py
+    displayName: Scan repository for secrets
+
+  - bash: python -m pip install --disable-pip-version-check pip-audit==2.10.1
+    displayName: Install pinned pip-audit
+
+  - bash: |
+      bash scripts/ado/audit_runtime.sh "${{ parameters.artifactStagingDirectory }}/pip-audit.json"
+    displayName: Enforce audit of the frozen deployment dependencies
+
+  - bash: |
+      set -euo pipefail
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/infra"
+      az bicep build \
+        --file infra/main.bicep \
+        --outfile "${{ parameters.artifactStagingDirectory }}/infra/main.json"
+      if [ -f infra/alerts.bicep ]; then
+        az bicep build --file infra/alerts.bicep \
+          --outfile "${{ parameters.artifactStagingDirectory }}/infra/alerts.json"
+      fi
+      cp infra/*.json "${{ parameters.artifactStagingDirectory }}/infra/"
+      # Container Apps Jobs for model runs and training (scripts/ado/deploy_batch_jobs.sh).
+      mkdir -p "${{ parameters.artifactStagingDirectory }}/infra/aca"
+      for template in registry jobs; do
+        az bicep build --file "infra/aca/${template}.bicep" \
+          --outfile "${{ parameters.artifactStagingDirectory }}/infra/aca/${template}.json"
+      done
+    displayName: Compile Bicep
+
+  - bash: |
+      set -euo pipefail
+      python -m compileall -q function_app.py src
+      uv run python scripts/ado/package_release.py build \
+        --source-root . \
+        --output "${{ parameters.artifactStagingDirectory }}/gbsv-nfl-function.zip" \
+        --revision "$BUILD_SOURCEVERSION"
+    displayName: Package validated source with a verified release manifest
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish validation artifacts
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: ${{ parameters.artifactStagingDirectory }}
+      artifact: ${{ parameters.artifactName }}
+      publishLocation: pipeline

@@ -1,0 +1,73 @@
+{
+  "schema_version": "nfl-pick-grade-price-reference-remediation-v1",
+  "date_utc": "2026-10-05",
+  "scope": "NFL realized research-pick price-reference accounting",
+  "status": "implemented",
+  "defect": {
+    "pick_card_field_available": "selected_price",
+    "pick_card_source_field": "selected_price_source",
+    "prior_non_moneyline_grading_price": -110,
+    "prior_behavior": "ignored selected consensus price references for spread, total, and team-total grading"
+  },
+  "remediation": {
+    "price_selection_order": [
+      "selected_price consensus-derived reference, marked assumed",
+      "stored moneyline price, legacy non-assumed fallback",
+      "default -110 assumption"
+    ],
+    "new_pick_grade_field": "price_source",
+    "new_summary_fields": [
+      "units_stored_moneyline_price",
+      "units_consensus_price_reference",
+      "units_default_assumption",
+      "price_source_counts"
+    ],
+    "does_not_claim_executable_price": true,
+    "staking_policy": "PASS"
+  },
+  "read_only_grade_report": {
+    "cards_read": 7,
+    "leans_read": 157,
+    "leans_deduplicated": 113,
+    "graded": 104,
+    "wins": 52,
+    "losses": 49,
+    "pushes": 3,
+    "ungraded": 9,
+    "units": -4.1292,
+    "units_stored_moneyline_price": -1.8241,
+    "units_consensus_price_reference": 3.4222,
+    "units_default_assumption": -5.7273,
+    "price_source_counts": {
+      "default_assumption_-110": 86,
+      "stored_moneyline_price": 10,
+      "median_consensus_book_price_at_line_used": 17
+    }
+  },
+  "validation": {
+    "focused_test_result": "32 passed",
+    "full_test_result": "360 passed; coverage 84.75%",
+    "ruff": "passed",
+    "mypy": "passed; 124 source files",
+    "secret_scan": "passed; 0 findings"
+  },
+  "deployment": {
+    "azure_devops_pipeline_id": 12,
+    "azure_devops_run_id": 3276,
+    "source_commit": "860dc41fc7e3ce0091c0f38ebb7e9b32cd876f74",
+    "result": "succeeded",
+    "post_deployment_verification": {
+      "function_status": "alive",
+      "unique_cells": 15,
+      "predictions_status": "AVAILABLE",
+      "api_nfl_status": "AVAILABLE",
+      "staking_policy": "PASS"
+    }
+  },
+  "non_goals": [
+    "model promotion",
+    "staking-policy change",
+    "claiming a consensus-derived price is a bookmaker execution",
+    "weakening CLV or market-relative gates"
+  ]
+}

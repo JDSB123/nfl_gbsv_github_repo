@@ -1,0 +1,137 @@
+# GitHub Actions port of the Azure DevOps "validate" stage
+# (.pipelines/templates/ci-steps.yml). Same gates, same order, same artifact.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit, branch or tag to validate (defaults to the triggering SHA).
+        type: string
+        required: false
+        default: ""
+    outputs:
+      revision:
+        description: The 40-char commit SHA that was validated and packaged.
+        value: ${{ jobs.validate.outputs.revision }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.ref || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.14"
+  UV_VERSION: "0.13.4"
+
+jobs:
+  validate:
+    name: CI quality and package checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      revision: ${{ steps.rev.outputs.sha }}
+    steps:
+      - name: Set staging directory
+        run: echo "STAGING=$RUNNER_TEMP/staging" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - id: rev
+        name: Resolve validated revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          allow-prereleases: true
+
+      - name: Bootstrap verified pip and patched uv
+        run: bash scripts/ado/bootstrap_python_tools.sh "$UV_VERSION"
+
+      - name: Restore locked dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Verify deployment requirements match uv.lock
+        run: bash scripts/ado/export_requirements.sh --check
+
+      - name: Run Ruff
+        run: uv run ruff check .
+
+      - name: Run strict mypy
+        run: uv run mypy
+
+      - name: Run tests and collect application coverage
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING/test-results"
+          uv run python -m pytest \
+            --junitxml="$STAGING/test-results/junit.xml" \
+            --cov=gbsv_nfl --cov=function_app \
+            --cov-fail-under=78 \
+            --cov-report=term \
+            --cov-report=xml:"$STAGING/test-results/coverage.xml" \
+            --cov-report=json:"$STAGING/test-results/coverage.json"
+          uv run python scripts/ado/verify_test_results.py \
+            "$STAGING/test-results/junit.xml" \
+            --output "$STAGING/test-results/execution-gate.json"
+          test -s "$STAGING/test-results/coverage.xml"
+          test -s "$STAGING/test-results/coverage.json"
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          f="$STAGING/test-results/coverage.json"
+          if [ -s "$f" ]; then
+            python -c "import json,sys; t=json.load(open(sys.argv[1]))['totals']; print(f\"### Coverage: {t['percent_covered']:.2f}% ({t['covered_lines']}/{t['num_statements']} lines)\")" "$f" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Scan repository for secrets
+        run: uv run python scripts/secret_scan.py
+
+      - name: Install pinned pip-audit
+        run: python -m pip install --disable-pip-version-check pip-audit==2.10.1
+
+      - name: Enforce audit of the frozen deployment dependencies
+        run: bash scripts/ado/audit_runtime.sh "$STAGING/pip-audit.json"
+
+      - name: Compile Bicep
+        run: |
+          set -euo pipefail
+          az bicep install >/dev/null 2>&1 || true
+          mkdir -p "$STAGING/infra/aca"
+          az bicep build --file infra/main.bicep --outfile "$STAGING/infra/main.json"
+          az bicep build --file infra/alerts.bicep --outfile "$STAGING/infra/alerts.json"
+          cp infra/*.json "$STAGING/infra/"
+          for template in registry jobs; do
+            az bicep build --file "infra/aca/${template}.bicep" \
+              --outfile "$STAGING/infra/aca/${template}.json"
+          done
+
+      - name: Package validated source with a verified release manifest
+        run: |
+          set -euo pipefail
+          python -m compileall -q function_app.py src
+          uv run python scripts/ado/package_release.py build \
+            --source-root . \
+            --output "$STAGING/gbsv-nfl-function.zip" \
+            --revision "${{ steps.rev.outputs.sha }}"
+
+      - name: Publish validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation
+          path: ${{ env.STAGING }}
+          if-no-files-found: warn
+          retention-days: 90

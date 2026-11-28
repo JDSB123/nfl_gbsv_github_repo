@@ -1,0 +1,615 @@
+[
+  {
+    "source_stadium_id": "ATL00",
+    "stadium_name": "Georgia Dome",
+    "latitude": 33.7576273,
+    "longitude": -84.4011555,
+    "timezone": "America/New_York",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "ATL97",
+    "stadium_name": "Mercedes-Benz Stadium",
+    "latitude": 33.7555052,
+    "longitude": -84.4008484,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "BAL00",
+    "stadium_name": "M&T Bank Stadium",
+    "latitude": 39.277958,
+    "longitude": -76.6227221,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "BOS00",
+    "stadium_name": "Gillette Stadium",
+    "latitude": 42.0909217,
+    "longitude": -71.2643321,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "BOS99",
+    "stadium_name": "Foxboro Stadium",
+    "latitude": 42.0925795,
+    "longitude": -71.2674657,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "BRG00",
+    "stadium_name": "Tiger Stadium (LSU)",
+    "latitude": 30.4120328,
+    "longitude": -91.1838139,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "BUF00",
+    "stadium_name": "Highmark Stadium",
+    "latitude": 42.7737531,
+    "longitude": -78.786954,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "BUF01",
+    "stadium_name": "Rogers Centre",
+    "latitude": 43.6416586,
+    "longitude": -79.3890887,
+    "timezone": "America/Toronto",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "CAR00",
+    "stadium_name": "Bank of America Stadium",
+    "latitude": 35.2258152,
+    "longitude": -80.8528376,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "CHI98",
+    "stadium_name": "Soldier Field",
+    "latitude": 41.8624598,
+    "longitude": -87.6167762,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "CHI99",
+    "stadium_name": "Memorial Stadium (Champaign)",
+    "latitude": 40.0992975,
+    "longitude": -88.2359533,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "CIN00",
+    "stadium_name": "Paycor Stadium",
+    "latitude": 39.0954306,
+    "longitude": -84.5160435,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "CIN99",
+    "stadium_name": "Cinergy Field",
+    "latitude": 39.0965535,
+    "longitude": -84.5084173,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "CLE00",
+    "stadium_name": "Huntington Bank Field",
+    "latitude": 41.5060371,
+    "longitude": -81.699586,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "DAL00",
+    "stadium_name": "AT&T Stadium",
+    "latitude": 32.7479723,
+    "longitude": -97.0928461,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "DAL99",
+    "stadium_name": "Texas Stadium",
+    "latitude": 32.8398075,
+    "longitude": -96.9108917,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "DEN00",
+    "stadium_name": "Empower Field at Mile High",
+    "latitude": 39.7439402,
+    "longitude": -105.0201065,
+    "timezone": "America/Denver",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "DEN99",
+    "stadium_name": "Mile High Stadium",
+    "latitude": 39.7460024,
+    "longitude": -105.0216427,
+    "timezone": "America/Denver",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "DET00",
+    "stadium_name": "Ford Field",
+    "latitude": 42.3401334,
+    "longitude": -83.0456783,
+    "timezone": "America/Detroit",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "DET99",
+    "stadium_name": "Pontiac Silverdome",
+    "latitude": 42.6457766,
+    "longitude": -83.2549503,
+    "timezone": "America/Detroit",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "FRA00",
+    "stadium_name": "Deutsche Bank Park",
+    "latitude": 50.0686586,
+    "longitude": 8.6454228,
+    "timezone": "Europe/Frankfurt",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "GER00",
+    "stadium_name": "Allianz Arena",
+    "latitude": 48.2188932,
+    "longitude": 11.6247241,
+    "timezone": "Europe/Munich",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "GNB00",
+    "stadium_name": "Lambeau Field",
+    "latitude": 44.5014769,
+    "longitude": -88.0621617,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "HOU00",
+    "stadium_name": "Reliant Stadium",
+    "latitude": 29.6849239,
+    "longitude": -95.41082,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "IND00",
+    "stadium_name": "Lucas Oil Stadium",
+    "latitude": 39.7602037,
+    "longitude": -86.1638068,
+    "timezone": "America/Indiana/Indianapolis",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "IND99",
+    "stadium_name": "RCA Dome",
+    "latitude": 39.7636251,
+    "longitude": -86.163448,
+    "timezone": "America/Indianapolis",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "JAX00",
+    "stadium_name": "EverBank Stadium",
+    "latitude": 30.3239164,
+    "longitude": -81.6373486,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "KAN00",
+    "stadium_name": "GEHA Field at Arrowhead Stadium",
+    "latitude": 39.0489275,
+    "longitude": -94.4839962,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "LAX01",
+    "stadium_name": "SoFi Stadium",
+    "latitude": 33.953485,
+    "longitude": -118.3390307,
+    "timezone": "America/Los_Angeles",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "LAX97",
+    "stadium_name": "StubHub Center",
+    "latitude": 33.8643225,
+    "longitude": -118.2611153,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "LAX99",
+    "stadium_name": "Los Angeles Memorial Coliseum",
+    "latitude": 34.0140427,
+    "longitude": -118.2878605,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "LON00",
+    "stadium_name": "Wembley Stadium",
+    "latitude": 51.5559836,
+    "longitude": -0.2795903,
+    "timezone": "Europe/London",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "LON01",
+    "stadium_name": "Twickenham Stadium",
+    "latitude": 51.4560402,
+    "longitude": -0.3415439,
+    "timezone": "Europe/London",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "LON02",
+    "stadium_name": "Tottenham Hotspur Stadium",
+    "latitude": 51.6042151,
+    "longitude": -0.0662246,
+    "timezone": "Europe/London",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "MEX00",
+    "stadium_name": "Estadio Banorte",
+    "latitude": 19.3029718,
+    "longitude": -99.150481,
+    "timezone": "America/Mexico_City",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "MIA00",
+    "stadium_name": "Hard Rock Stadium",
+    "latitude": 25.9579623,
+    "longitude": -80.2388423,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "MIN00",
+    "stadium_name": "Mall of America Field",
+    "latitude": 44.9738295,
+    "longitude": -93.2580358,
+    "timezone": "America/Chicago",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "MIN01",
+    "stadium_name": "U.S. Bank Stadium",
+    "latitude": 44.9736273,
+    "longitude": -93.2574111,
+    "timezone": "America/Chicago",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "MIN98",
+    "stadium_name": "TCF Bank Stadium",
+    "latitude": 44.9765379,
+    "longitude": -93.2245731,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "NAS00",
+    "stadium_name": "Nissan Stadium",
+    "latitude": 36.1664774,
+    "longitude": -86.7712938,
+    "timezone": "America/Chicago",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "NOR00",
+    "stadium_name": "Caesars Superdome",
+    "latitude": 29.9511425,
+    "longitude": -90.0810779,
+    "timezone": "America/Chicago",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "NYC00",
+    "stadium_name": "Giants Stadium",
+    "latitude": 40.813507465,
+    "longitude": -74.074342406,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "NYC01",
+    "stadium_name": "MetLife Stadium",
+    "latitude": 40.813507465,
+    "longitude": -74.074342406,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "OAK00",
+    "stadium_name": "Ring Central Coliseum",
+    "latitude": 37.7516083,
+    "longitude": -122.2006038,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "PHI00",
+    "stadium_name": "Lincoln Financial Field",
+    "latitude": 39.9007914,
+    "longitude": -75.1674645,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "PHI99",
+    "stadium_name": "Veterans Stadium",
+    "latitude": 39.9067652,
+    "longitude": -75.1706267,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "PHO00",
+    "stadium_name": "State Farm Stadium",
+    "latitude": 33.5277555,
+    "longitude": -112.2625948,
+    "timezone": "America/Phoenix",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "PHO99",
+    "stadium_name": "Sun Devil Stadium",
+    "latitude": 33.4264274,
+    "longitude": -111.9325752,
+    "timezone": "America/Phoenix",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "PIT00",
+    "stadium_name": "Acrisure Stadium",
+    "latitude": 40.4467883,
+    "longitude": -80.0157692,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "PIT99",
+    "stadium_name": "Three Rivers Stadium",
+    "latitude": 40.4465533,
+    "longitude": -80.0126137,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SAN00",
+    "stadium_name": "Alamo Dome",
+    "latitude": 29.4169713,
+    "longitude": -98.4788947,
+    "timezone": "America/Chicago",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SAO00",
+    "stadium_name": "Arena Corinthians",
+    "latitude": -23.5453166,
+    "longitude": -46.4742288,
+    "timezone": "America/Sao_Paulo",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SDG00",
+    "stadium_name": "Qualcomm Stadium",
+    "latitude": 32.7832189,
+    "longitude": 117.1195919,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "SEA00",
+    "stadium_name": "Lumen Field",
+    "latitude": 47.5951513,
+    "longitude": -122.3316259,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SEA98",
+    "stadium_name": "Seattle Kingdome",
+    "latitude": 47.5956264,
+    "longitude": -122.3314355,
+    "timezone": "America/Los_Angeles",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SEA99",
+    "stadium_name": "Husky Stadium",
+    "latitude": 47.6502858,
+    "longitude": -122.3016341,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "SFO00",
+    "stadium_name": "Candlestick Park",
+    "latitude": 37.7134337,
+    "longitude": -122.3862306,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "SFO01",
+    "stadium_name": "Levi's Stadium",
+    "latitude": 37.4031837,
+    "longitude": -121.9698094,
+    "timezone": "America/Los_Angeles",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "STL00",
+    "stadium_name": "Edward Jones Dome",
+    "latitude": 38.6329321,
+    "longitude": -90.1885301,
+    "timezone": "America/Chicago",
+    "roof": "dome",
+    "surface": "Turf"
+  },
+  {
+    "source_stadium_id": "TAM00",
+    "stadium_name": "Raymond James Stadium",
+    "latitude": 27.9759691,
+    "longitude": -82.503356,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "VEG00",
+    "stadium_name": "Allegiant Stadium",
+    "latitude": 36.0908515,
+    "longitude": -115.1833441,
+    "timezone": "America/Los_Angeles",
+    "roof": "dome",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "WAS00",
+    "stadium_name": "Northwest Stadium",
+    "latitude": 38.907703,
+    "longitude": -76.8645083,
+    "timezone": "America/New_York",
+    "roof": "outdoors",
+    "surface": "Grass"
+  },
+  {
+    "source_stadium_id": "MEL00",
+    "stadium_name": "Melbourne Cricket Ground",
+    "latitude": -37.82,
+    "longitude": 144.9833,
+    "timezone": "Australia/Melbourne",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Melbourne_Cricket_Ground (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "RIO00",
+    "stadium_name": "Maracana Stadium",
+    "latitude": -22.9122,
+    "longitude": -43.2303,
+    "timezone": "America/Sao_Paulo",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Maracan%C3%A3_Stadium (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "PAR00",
+    "stadium_name": "Stade de France",
+    "latitude": 48.9245,
+    "longitude": 2.3602,
+    "timezone": "Europe/Paris",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Stade_de_France (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "MAD01",
+    "stadium_name": "Bernabeu",
+    "latitude": 40.4531,
+    "longitude": -3.6884,
+    "timezone": "Europe/Madrid",
+    "roof": "retractable",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Santiago_Bernab%C3%A9u_Stadium (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  },
+  {
+    "source_stadium_id": "MUN01",
+    "stadium_name": "Allianz Arena",
+    "latitude": 48.2188,
+    "longitude": 11.6248,
+    "timezone": "Europe/Berlin",
+    "roof": "outdoors",
+    "surface": "Grass",
+    "source": "https://en.wikipedia.org/wiki/Allianz_Arena (infobox coordinates)",
+    "retrieved_at_utc": "2026-09-21T00:00:00+00:00"
+  }
+]

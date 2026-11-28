@@ -1,0 +1,30 @@
+{
+  "all_passed": true,
+  "python": "3.14.7",
+  "checks": [
+    {
+      "name": "ruff",
+      "exit_code": 0,
+      "passed": true,
+      "stdout_tail": "All checks passed!"
+    },
+    {
+      "name": "mypy",
+      "exit_code": 0,
+      "passed": true,
+      "stdout_tail": "Success: no issues found in 62 source files"
+    },
+    {
+      "name": "pytest",
+      "exit_code": 0,
+      "passed": true,
+      "stdout_tail": "96 passed in 7.37s; Required test coverage of 80% reached. Total coverage: 83.68%"
+    },
+    {
+      "name": "secret_scan",
+      "exit_code": 0,
+      "passed": true,
+      "stdout_tail": "secret_scan_findings=0"
+    }
+  ]
+}

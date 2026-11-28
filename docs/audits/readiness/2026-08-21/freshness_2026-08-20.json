@@ -1,0 +1,12 @@
+{
+  "last_observation_utc": "2026-08-20T21:23:39+00:00",
+  "observation_count": 578,
+  "games_covered": 1,
+  "quoted_cell_count_distribution": {
+    "3": 7,
+    "6": 1,
+    "13": 2
+  },
+  "provider": "the_odds_api",
+  "date": "2026-08-20"
+}

@@ -1,0 +1,85 @@
+{
+  "audit_date": "2026-08-30",
+  "verdict": "NO_GO",
+  "verdict_scope": "production betting / live staking",
+  "hosted_http_surface": "PASS",
+  "hosted_cd_pipeline": "PENDING_PUSH",
+  "all_local_gates_passed": true,
+  "providers": {
+    "the_odds_api": {
+      "health_status": 200,
+      "nfl_event_count": 272,
+      "historical_entitlement": "ENTITLED",
+      "historical_probe_status": 200,
+      "historical_event_count": 29,
+      "quota_headers_present": [
+        "x-requests-last",
+        "x-requests-remaining",
+        "x-requests-used"
+      ]
+    }
+  },
+  "historical_backfill": {
+    "snapshots": 5,
+    "requested_markets": ["h2h", "spreads", "totals"],
+    "inserted_count_total": 6286,
+    "unmatched_events": 1,
+    "full_15_count": 0,
+    "max_quoted_cells": 3
+  },
+  "latest_snapshot": {
+    "game_id": "nfl-15d72e8f-ce2e-5ed8-8f0f-8a15f4d6adc2",
+    "observed_count": 144,
+    "inserted_count": 144,
+    "duplicate_count": 0,
+    "provider_quote_dates": ["2026-08-30"],
+    "requested_market_keys": [
+      "spreads_q1",
+      "totals_q1",
+      "h2h_q1",
+      "team_totals_q1",
+      "spreads_h1",
+      "totals_h1",
+      "h2h_h1",
+      "team_totals_h1",
+      "spreads",
+      "totals",
+      "h2h",
+      "team_totals"
+    ]
+  },
+  "latest_coverage_book_level": {
+    "provider_timestamp_date": "2026-08-30",
+    "report_count": 11,
+    "min_quoted_cells": 3,
+    "max_quoted_cells": 13,
+    "full_15_count": 0
+  },
+  "live_dry_run_union": {
+    "game_count": 32,
+    "quoted_cell_games": 1,
+    "full_15_count": 1,
+    "full_15_game": "NE @ SEA 2026-09-10T00:20:00+00:00",
+    "union_note": "15/15 is union across books (FanDuel 12, DraftKings 2, LowVig 1), not a single bookmaker"
+  },
+  "pipeline": {
+    "latest_pipeline_dir": "2026-08-30",
+    "sample_model_quality": "walk_forward_logistic_fg_baseline",
+    "sample_clv_is_none": true,
+    "fg_baseline_n": 108
+  },
+  "hosted": {
+    "function_app": "azfnw4mvyt43ca5us",
+    "state": "Running",
+    "unauthenticated_health": 401,
+    "authenticated_health": 200,
+    "authenticated_scope_count": 15
+  },
+  "blockers": [
+    "No bookmaker/game coverage group reached all 15 quoted cells on latest live quote date (max_quoted_cells=13).",
+    "Historical featured snapshots only fill FG h2h/spreads/totals (max 3 cells); 1Q/1H and team totals remain UNAVAILABLE historically.",
+    "CLV is null: no second genuine pre-kickoff quote exists for close comparison.",
+    "FG baseline n=108 is above the 40-quote unstub threshold but is not a production staking model.",
+    "Pipeline 12 last completed run is still 1661 FAILED on verify hostname; this commit has not yet been pushed at verdict write time."
+  ]
+}

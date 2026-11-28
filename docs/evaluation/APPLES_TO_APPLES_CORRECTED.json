@@ -1,0 +1,259 @@
+{
+  "home_win": {
+    "n_paired": 1105,
+    "n_2015_total": 1136,
+    "n_2022_total": 1105,
+    "metrics_2015": {
+      "brier_score": 0.20891214950331014,
+      "log_loss": 0.6049952930941728,
+      "accuracy": 0.6778280542986426,
+      "n": 1105
+    },
+    "metrics_2022": {
+      "brier_score": 0.20992552786006033,
+      "log_loss": 0.6071080727828669,
+      "accuracy": 0.6778280542986426,
+      "n": 1105
+    },
+    "by_season_2015": {
+      "2022": {
+        "brier_score": 0.20532939245570078,
+        "log_loss": 0.5967319212813933,
+        "accuracy": 0.6733067729083665,
+        "n": 251
+      },
+      "2023": {
+        "brier_score": 0.21840881392723668,
+        "log_loss": 0.6266798090968562,
+        "accuracy": 0.6736842105263158,
+        "n": 285
+      },
+      "2024": {
+        "brier_score": 0.20021447303873274,
+        "log_loss": 0.5874700823863694,
+        "accuracy": 0.7052631578947368,
+        "n": 285
+      },
+      "2025": {
+        "brier_score": 0.21127679897702636,
+        "log_loss": 0.6081245336433514,
+        "accuracy": 0.6584507042253521,
+        "n": 284
+      }
+    },
+    "by_season_2022": {
+      "2022": {
+        "brier_score": 0.20709274800276722,
+        "log_loss": 0.6001185126465837,
+        "accuracy": 0.6772908366533864,
+        "n": 251
+      },
+      "2023": {
+        "brier_score": 0.22028352372885676,
+        "log_loss": 0.6309088280443911,
+        "accuracy": 0.6666666666666666,
+        "n": 285
+      },
+      "2024": {
+        "brier_score": 0.20047476079755935,
+        "log_loss": 0.5879328962568187,
+        "accuracy": 0.7052631578947368,
+        "n": 285
+      },
+      "2025": {
+        "brier_score": 0.21151872340367425,
+        "log_loss": 0.6086435997356714,
+        "accuracy": 0.6619718309859155,
+        "n": 284
+      }
+    }
+  },
+  "home_cover": {
+    "n_paired": 1107,
+    "n_2015_total": 1139,
+    "n_2022_total": 1107,
+    "metrics_2015": {
+      "model_mae": 9.902714186059885,
+      "market_mae": 13.993676603432702,
+      "beat_market_pct": 68.29268292682927
+    },
+    "metrics_2022": {
+      "model_mae": 9.945024550650528,
+      "market_mae": 13.993676603432702,
+      "beat_market_pct": 68.02168021680217
+    },
+    "by_season_2015": {
+      "2022": {
+        "model_mae": 8.90287240620354,
+        "market_mae": 12.817460317460318,
+        "beat_market_pct": 70.63492063492063
+      },
+      "2023": {
+        "model_mae": 10.333042845245343,
+        "market_mae": 14.177192982456141,
+        "beat_market_pct": 66.66666666666666
+      },
+      "2024": {
+        "model_mae": 10.276946960143098,
+        "market_mae": 14.447368421052632,
+        "beat_market_pct": 70.17543859649122
+      },
+      "2025": {
+        "model_mae": 9.98222337919051,
+        "market_mae": 14.396491228070175,
+        "beat_market_pct": 65.96491228070175
+      }
+    },
+    "by_season_2022": {
+      "2022": {
+        "model_mae": 9.086348695860096,
+        "market_mae": 12.817460317460318,
+        "beat_market_pct": 69.44444444444444
+      },
+      "2023": {
+        "model_mae": 10.34306257022662,
+        "market_mae": 14.177192982456141,
+        "beat_market_pct": 67.36842105263158
+      },
+      "2024": {
+        "model_mae": 10.26262915407905,
+        "market_mae": 14.447368421052632,
+        "beat_market_pct": 69.47368421052632
+      },
+      "2025": {
+        "model_mae": 9.988632157144824,
+        "market_mae": 14.396491228070175,
+        "beat_market_pct": 65.96491228070175
+      }
+    }
+  },
+  "over": {
+    "n_paired": 1107,
+    "n_2015_total": 1139,
+    "n_2022_total": 1107,
+    "metrics_2015": {
+      "model_mae": 10.535593051403108,
+      "market_mae": 10.142276422764228,
+      "beat_market_pct": 45.07678410117435,
+      "mean_predicted_total": 45.06792152038166,
+      "mean_closing_total": 44.135049683830175,
+      "mean_actual_total": 45.01445347786811,
+      "over_bias_vs_market": 0.9328718365514845,
+      "predicted_over_rate": 0.6413730803974707,
+      "actual_over_rate": 0.4914182475158085,
+      "over_rate_bias": 0.14995483288166217
+    },
+    "metrics_2022": {
+      "model_mae": 10.555506688307055,
+      "market_mae": 10.142276422764228,
+      "beat_market_pct": 44.896115627822944,
+      "mean_predicted_total": 44.858193036846075,
+      "mean_closing_total": 44.135049683830175,
+      "mean_actual_total": 45.01445347786811,
+      "over_bias_vs_market": 0.7231433530158995,
+      "predicted_over_rate": 0.6178861788617886,
+      "actual_over_rate": 0.4914182475158085,
+      "over_rate_bias": 0.12646793134598017
+    },
+    "by_season_2015": {
+      "2022": {
+        "model_mae": 10.495900802042808,
+        "market_mae": 10.218253968253968,
+        "beat_market_pct": 42.46031746031746,
+        "mean_predicted_total": 44.591469048078146,
+        "mean_closing_total": 44.03968253968254,
+        "mean_actual_total": 44.18650793650794,
+        "over_bias_vs_market": 0.5517865083956082,
+        "predicted_over_rate": 0.6071428571428571,
+        "actual_over_rate": 0.4523809523809524,
+        "over_rate_bias": 0.1547619047619047
+      },
+      "2023": {
+        "model_mae": 10.670366923079433,
+        "market_mae": 10.16842105263158,
+        "beat_market_pct": 44.56140350877193,
+        "mean_predicted_total": 43.72300963905668,
+        "mean_closing_total": 43.126315789473686,
+        "mean_actual_total": 43.8,
+        "over_bias_vs_market": 0.5966938495829908,
+        "predicted_over_rate": 0.5578947368421052,
+        "actual_over_rate": 0.45614035087719296,
+        "over_rate_bias": 0.10175438596491226
+      },
+      "2024": {
+        "model_mae": 10.04639585076508,
+        "market_mae": 9.76842105263158,
+        "beat_market_pct": 47.719298245614034,
+        "mean_predicted_total": 45.85151613296809,
+        "mean_closing_total": 44.48421052631579,
+        "mean_actual_total": 46.01754385964912,
+        "over_bias_vs_market": 1.3673056066522946,
+        "predicted_over_rate": 0.7368421052631579,
+        "actual_over_rate": 0.5333333333333333,
+        "over_rate_bias": 0.20350877192982453
+      },
+      "2025": {
+        "model_mae": 10.925112685062349,
+        "market_mae": 10.42280701754386,
+        "beat_market_pct": 45.26315789473684,
+        "mean_predicted_total": 46.05052308042017,
+        "mean_closing_total": 44.87894736842105,
+        "mean_actual_total": 45.95789473684211,
+        "over_bias_vs_market": 1.1715757119991181,
+        "predicted_over_rate": 0.6596491228070176,
+        "actual_over_rate": 0.519298245614035,
+        "over_rate_bias": 0.14035087719298256
+      }
+    },
+    "by_season_2022": {
+      "2022": {
+        "model_mae": 10.547852225601059,
+        "market_mae": 10.218253968253968,
+        "beat_market_pct": 42.46031746031746,
+        "mean_predicted_total": 43.724350839606444,
+        "mean_closing_total": 44.03968253968254,
+        "mean_actual_total": 44.18650793650794,
+        "over_bias_vs_market": -0.31533170007609357,
+        "predicted_over_rate": 0.5238095238095238,
+        "actual_over_rate": 0.4523809523809524,
+        "over_rate_bias": 0.07142857142857145
+      },
+      "2023": {
+        "model_mae": 10.671609340322323,
+        "market_mae": 10.16842105263158,
+        "beat_market_pct": 44.91228070175438,
+        "mean_predicted_total": 43.68146802227398,
+        "mean_closing_total": 43.126315789473686,
+        "mean_actual_total": 43.8,
+        "over_bias_vs_market": 0.555152232800296,
+        "predicted_over_rate": 0.5473684210526316,
+        "actual_over_rate": 0.45614035087719296,
+        "over_rate_bias": 0.09122807017543866
+      },
+      "2024": {
+        "model_mae": 10.063506495089943,
+        "market_mae": 9.76842105263158,
+        "beat_market_pct": 47.368421052631575,
+        "mean_predicted_total": 45.833196865801426,
+        "mean_closing_total": 44.48421052631579,
+        "mean_actual_total": 46.01754385964912,
+        "over_bias_vs_market": 1.3489863394856343,
+        "predicted_over_rate": 0.7333333333333333,
+        "actual_over_rate": 0.5333333333333333,
+        "over_rate_bias": 0.19999999999999996
+      },
+      "2025": {
+        "model_mae": 10.938172386006833,
+        "market_mae": 10.42280701754386,
+        "beat_market_pct": 44.56140350877193,
+        "mean_predicted_total": 46.062469428443144,
+        "mean_closing_total": 44.87894736842105,
+        "mean_actual_total": 45.95789473684211,
+        "over_bias_vs_market": 1.1835220600220921,
+        "predicted_over_rate": 0.656140350877193,
+        "actual_over_rate": 0.519298245614035,
+        "over_rate_bias": 0.136842105263158
+      }
+    }
+  }
+}

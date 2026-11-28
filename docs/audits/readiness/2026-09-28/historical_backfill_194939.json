@@ -1,0 +1,62 @@
+{
+  "season": 2026,
+  "window_start": "2026-09-08",
+  "window_end": "2026-09-14",
+  "processed_days": [
+    {
+      "date": "2026-09-08",
+      "matched_events": 16,
+      "observed_count": 2852,
+      "inserted_count": 2852,
+      "duplicate_count": 0
+    },
+    {
+      "date": "2026-09-09",
+      "matched_events": 16,
+      "observed_count": 2932,
+      "inserted_count": 2868,
+      "duplicate_count": 64
+    },
+    {
+      "date": "2026-09-10",
+      "matched_events": 16,
+      "observed_count": 2968,
+      "inserted_count": 2908,
+      "duplicate_count": 60
+    },
+    {
+      "date": "2026-09-11",
+      "matched_events": 16,
+      "observed_count": 2766,
+      "inserted_count": 2710,
+      "duplicate_count": 56
+    },
+    {
+      "date": "2026-09-12",
+      "matched_events": 16,
+      "observed_count": 2800,
+      "inserted_count": 2744,
+      "duplicate_count": 56
+    },
+    {
+      "date": "2026-09-13",
+      "matched_events": 16,
+      "observed_count": 908,
+      "inserted_count": 900,
+      "duplicate_count": 8
+    },
+    {
+      "date": "2026-09-14",
+      "matched_events": 16,
+      "observed_count": 1728,
+      "inserted_count": 1724,
+      "duplicate_count": 4
+    }
+  ],
+  "blocked_days": [],
+  "totals": {
+    "observed_count": 16954,
+    "inserted_count": 16706,
+    "duplicate_count": 248
+  }
+}

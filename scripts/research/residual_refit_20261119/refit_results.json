@@ -1,0 +1,228 @@
+{
+ "alpha": {
+  "v1": 1000,
+  "v2": 1000
+ },
+ "t23_25": {
+  "frozen_base": {
+   "n": 855,
+   "margin_mae": 10.2134,
+   "winner_pct": 63.74,
+   "win_n": 854,
+   "win_logloss": 0.63531,
+   "win_brier": 0.22184,
+   "win_skill_vs_novig": -0.04539,
+   "ats_n": 836,
+   "ats_logloss": 0.72007,
+   "ats_brier": 0.26196,
+   "ats_hit_pct": 50.6
+  },
+  "current_production_coefs": {
+   "n": 855,
+   "margin_mae": 10.1537,
+   "winner_pct": 64.56,
+   "win_n": 854,
+   "win_logloss": 0.63139,
+   "win_brier": 0.22014,
+   "win_skill_vs_novig": -0.03894,
+   "ats_n": 836,
+   "ats_logloss": 0.71485,
+   "ats_brier": 0.25979,
+   "ats_hit_pct": 50.96
+  },
+  "walkforward_v1_unbounded": {
+   "n": 855,
+   "margin_mae": 10.1818,
+   "winner_pct": 64.68,
+   "win_n": 854,
+   "win_logloss": 0.63309,
+   "win_brier": 0.22092,
+   "win_skill_vs_novig": -0.04173,
+   "ats_n": 836,
+   "ats_logloss": 0.71647,
+   "ats_brier": 0.2605,
+   "ats_hit_pct": 51.2
+  },
+  "walkforward_v2_dep_bounded": {
+   "n": 855,
+   "margin_mae": 10.1856,
+   "winner_pct": 64.56,
+   "win_n": 854,
+   "win_logloss": 0.6332,
+   "win_brier": 0.22095,
+   "win_skill_vs_novig": -0.04192,
+   "ats_n": 836,
+   "ats_logloss": 0.71669,
+   "ats_brier": 0.26061,
+   "ats_hit_pct": 50.96
+  },
+  "walkforward_v1_bounded": {
+   "n": 855,
+   "margin_mae": 10.1815,
+   "winner_pct": 64.68,
+   "win_n": 854,
+   "win_logloss": 0.63307,
+   "win_brier": 0.22091,
+   "win_skill_vs_novig": -0.04171,
+   "ats_n": 836,
+   "ats_logloss": 0.71645,
+   "ats_brier": 0.2605,
+   "ats_hit_pct": 51.2
+  },
+  "paired_margin_v2_minus_v1_walkforward": [
+   0.0038,
+   0.002
+  ]
+ },
+ "h2026": {
+  "frozen_base": {
+   "n": 150,
+   "margin_mae": 9.7157,
+   "winner_pct": 64.67,
+   "win_n": 149,
+   "win_logloss": 0.61396,
+   "win_brier": 0.21308,
+   "win_skill_vs_novig": 0.00211,
+   "ats_n": 144,
+   "ats_logloss": 0.70656,
+   "ats_brier": 0.25642,
+   "ats_hit_pct": 50.0
+  },
+  "current_production_coefs": {
+   "n": 150,
+   "margin_mae": 9.6694,
+   "winner_pct": 68.67,
+   "win_n": 149,
+   "win_logloss": 0.60864,
+   "win_brier": 0.2105,
+   "win_skill_vs_novig": 0.01075,
+   "ats_n": 144,
+   "ats_logloss": 0.70079,
+   "ats_brier": 0.25356,
+   "ats_hit_pct": 48.61
+  },
+  "walkforward_v1_unbounded": {
+   "n": 150,
+   "margin_mae": 9.6694,
+   "winner_pct": 68.67,
+   "win_n": 149,
+   "win_logloss": 0.60864,
+   "win_brier": 0.2105,
+   "win_skill_vs_novig": 0.01075,
+   "ats_n": 144,
+   "ats_logloss": 0.70079,
+   "ats_brier": 0.25356,
+   "ats_hit_pct": 48.61
+  },
+  "walkforward_v2_dep_bounded": {
+   "n": 150,
+   "margin_mae": 9.6673,
+   "winner_pct": 68.67,
+   "win_n": 149,
+   "win_logloss": 0.60861,
+   "win_brier": 0.21048,
+   "win_skill_vs_novig": 0.01081,
+   "ats_n": 144,
+   "ats_logloss": 0.70063,
+   "ats_brier": 0.25348,
+   "ats_hit_pct": 48.61
+  },
+  "walkforward_v1_bounded": {
+   "n": 150,
+   "margin_mae": 9.6694,
+   "winner_pct": 68.67,
+   "win_n": 149,
+   "win_logloss": 0.60864,
+   "win_brier": 0.2105,
+   "win_skill_vs_novig": 0.01075,
+   "ats_n": 144,
+   "ats_logloss": 0.70079,
+   "ats_brier": 0.25356,
+   "ats_hit_pct": 48.61
+  },
+  "paired_margin_v2_minus_v1_walkforward": [
+   -0.002,
+   0.0018
+  ]
+ },
+ "coefs": {
+  "alpha": 1000,
+  "fit_rows": "2017-2025",
+  "fill": {
+   "qcp_side": 0.8150965966651503,
+   "qepa_side": 0.0714743751763119,
+   "tcp_side": 0.3159738422122018
+  },
+  "mu": {
+   "qcp": -0.06968789048536227,
+   "qepa": -0.00019220478855942765,
+   "qlow": 0.0016038492381716118,
+   "tcp": 0.01648233287337147,
+   "ol": -0.010453622026196204,
+   "rec": -0.005015370221865812,
+   "rb": -0.002006816359262229,
+   "dl": -0.010015771184175364,
+   "lb": -0.008395950280673619,
+   "db": -0.015171144079123228,
+   "dep": 0.009549077786688044
+  },
+  "sd": {
+   "qcp": 5.437989135536017,
+   "qepa": 0.21191304721283086,
+   "qlow": 0.4855545969816017,
+   "tcp": 4.335631920716677,
+   "ol": 0.6304027034353888,
+   "rec": 0.517524669093971,
+   "rb": 0.2281160776858276,
+   "dl": 0.3684693093858641,
+   "lb": 0.43555222620122785,
+   "db": 0.6293617773543851,
+   "dep": 0.28213406886588493
+  },
+  "beta": {
+   "qcp": -0.34621403498912307,
+   "qepa": -0.6222627867999094,
+   "qlow": -0.07514474285437507,
+   "tcp": -0.028734908129759644,
+   "ol": 0.2447632824372817,
+   "rec": -0.44984645310523286,
+   "rb": -0.33778861788433784,
+   "dl": -0.13611166756048154,
+   "lb": -0.3380813583713189,
+   "db": -0.06353757115113051,
+   "dep": -0.024423838283330817
+  }
+ },
+ "raw_points_per_unit": {
+  "qcp": -0.0637,
+  "qepa": -2.9364,
+  "qlow": -0.1548,
+  "tcp": -0.0066,
+  "ol": 0.3883,
+  "rec": -0.8692,
+  "rb": -1.4808,
+  "dl": -0.3694,
+  "lb": -0.7762,
+  "db": -0.101,
+  "dep": -0.0866
+ },
+ "upper_bounds_raw": {
+  "ol": 0.5288,
+  "rec": 0.2644,
+  "rb": 0.0881,
+  "dl": 0.3526,
+  "lb": 0.2644,
+  "db": 0.3526,
+  "dep": 0.0
+ },
+ "v1_bounded_final_vs_production": {
+  "max_abs_beta_diff": 1.5543122344752192e-15,
+  "ol_raw_points_per_unit": 0.388
+ },
+ "unbounded_ol_raw_points_per_unit_by_alpha": {
+  "1": 0.5794,
+  "10": 0.5768,
+  "100": 0.5526
+ },
+ "decision": "dep model not deployed: walk-forward 2023-25 slightly worse than v1 (margin MAE, ATS/win log loss and Brier), 2026 holdout better by <0.003 MAE; dep coefficient ~0. Bounds kept: production v1 coefficients already satisfy them, so served margins are unchanged."
+}

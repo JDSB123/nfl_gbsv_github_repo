@@ -1,0 +1,102 @@
+[
+  {
+    "as_of_utc": "2025-09-07T17:00:00+00:00",
+    "snapshot_timestamp": "2025-09-07T16:55:38Z",
+    "requested_markets": [
+      "h2h",
+      "spreads",
+      "totals"
+    ],
+    "event_count": 30,
+    "matched_count": 30,
+    "unmatched_count": 0,
+    "observed_count": 1386,
+    "inserted_count": 1386,
+    "duplicate_count": 0,
+    "quota_headers_present": [
+      "x-requests-last",
+      "x-requests-remaining",
+      "x-requests-used"
+    ]
+  },
+  {
+    "as_of_utc": "2025-10-05T17:00:00+00:00",
+    "snapshot_timestamp": "2025-10-05T16:55:38Z",
+    "requested_markets": [
+      "h2h",
+      "spreads",
+      "totals"
+    ],
+    "event_count": 24,
+    "matched_count": 23,
+    "unmatched_count": 1,
+    "observed_count": 1120,
+    "inserted_count": 1120,
+    "duplicate_count": 0,
+    "quota_headers_present": [
+      "x-requests-last",
+      "x-requests-remaining",
+      "x-requests-used"
+    ]
+  },
+  {
+    "as_of_utc": "2025-11-09T17:00:00+00:00",
+    "snapshot_timestamp": "2025-11-09T16:55:37Z",
+    "requested_markets": [
+      "h2h",
+      "spreads",
+      "totals"
+    ],
+    "event_count": 27,
+    "matched_count": 27,
+    "unmatched_count": 0,
+    "observed_count": 1384,
+    "inserted_count": 1384,
+    "duplicate_count": 0,
+    "quota_headers_present": [
+      "x-requests-last",
+      "x-requests-remaining",
+      "x-requests-used"
+    ]
+  },
+  {
+    "as_of_utc": "2025-12-07T17:00:00+00:00",
+    "snapshot_timestamp": "2025-12-07T16:55:37Z",
+    "requested_markets": [
+      "h2h",
+      "spreads",
+      "totals"
+    ],
+    "event_count": 29,
+    "matched_count": 29,
+    "unmatched_count": 0,
+    "observed_count": 1500,
+    "inserted_count": 1500,
+    "duplicate_count": 0,
+    "quota_headers_present": [
+      "x-requests-last",
+      "x-requests-remaining",
+      "x-requests-used"
+    ]
+  },
+  {
+    "as_of_utc": "2026-01-04T18:00:00+00:00",
+    "snapshot_timestamp": "2026-01-04T17:55:37Z",
+    "requested_markets": [
+      "h2h",
+      "spreads",
+      "totals"
+    ],
+    "event_count": 14,
+    "matched_count": 14,
+    "unmatched_count": 0,
+    "observed_count": 896,
+    "inserted_count": 896,
+    "duplicate_count": 0,
+    "quota_headers_present": [
+      "x-requests-last",
+      "x-requests-remaining",
+      "x-requests-used"
+    ]
+  }
+]

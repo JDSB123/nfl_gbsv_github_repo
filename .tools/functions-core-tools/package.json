@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "azure-functions-core-tools": "4.11.0",
+    "azurite": "3.36.0"
+  }
+}

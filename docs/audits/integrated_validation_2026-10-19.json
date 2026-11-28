@@ -1,0 +1,128 @@
+{
+  "schema_version": "nfl-integrated-review-validation-v1",
+  "date_utc": "2026-10-19",
+  "original_review_revision": "07bdf31b17dabb2fd392d6ced08125c90a18ad43",
+  "integrated_base_revision": "85302d6bf8a0cd973ac3c5a1ed421c986471d752",
+  "local_python": "3.12.14",
+  "ci_python": "3.14",
+  "test_runs": [
+    {
+      "name": "full_suite",
+      "command": "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/pytest -vv -rs --tb=short --cov=gbsv_nfl --cov=function_app --cov-fail-under=78 --cov-report=json:/tmp/nfl-coverage.json --cov-report=xml:/tmp/nfl-coverage.xml --junitxml=/tmp/nfl-pytest.xml",
+      "total": 1030,
+      "passed": 1022,
+      "failed": 0,
+      "skipped": 8,
+      "seconds": 117.348,
+      "skipped_tests": [
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_pick_card_top_level_structure",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_pick_has_required_dashboard_fields",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_blocked_pick_has_block_reasons_array",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_pick_text_format_examples",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_all_segments_have_consistent_structure",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_dashboard_facade_compatible_json_serialization",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.contracts.test_nfl_dashboard_contract.test_pick_card_respects_decision_semantics",
+          "reason": "No odds observations available for contract test"
+        },
+        {
+          "test": "tests.infra.test_bicep_naming.test_bicep_compiles_successfully",
+          "reason": "Azure CLI not available"
+        }
+      ]
+    },
+    {
+      "name": "concurrent_main_sql_tests",
+      "command": "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/pytest -q tests/unit/test_stability_deps_sql_retry.py --cov=gbsv_nfl --cov=function_app --cov-append --cov-fail-under=78 --cov-report=json:/tmp/nfl-coverage.json --cov-report=xml:/tmp/nfl-coverage.xml --junitxml=/tmp/nfl-sql-pytest.xml",
+      "total": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 6.477,
+      "skipped_tests": []
+    }
+  ],
+  "distinct_passed_tests": 1028,
+  "skipped_tests": 8,
+  "coverage": {
+    "scope": [
+      "gbsv_nfl",
+      "function_app"
+    ],
+    "branch_enabled": true,
+    "enforced_floor": 78,
+    "measurements": {
+      "covered_lines": 13780,
+      "num_statements": 16923,
+      "percent_covered": 79.24717006864573,
+      "percent_covered_display": "79",
+      "missing_lines": 3143,
+      "excluded_lines": 99,
+      "percent_statements_covered": 81.42764285292206,
+      "percent_statements_covered_display": "81",
+      "num_branches": 5074,
+      "num_partial_branches": 830,
+      "covered_branches": 3652,
+      "missing_branches": 1422,
+      "percent_branches_covered": 71.97477335435553,
+      "percent_branches_covered_display": "72"
+    },
+    "measurement_timestamp_from_coverage": "2026-10-19T14:57:55.124806",
+    "measurement_utc": "2026-10-19T21:57:55.124806+00:00"
+  },
+  "static_checks": {
+    "ruff": "passed",
+    "mypy": "passed",
+    "mypy_source_files": 270,
+    "secret_scan_findings": 0,
+    "frozen_export_byte_equality": true
+  },
+  "runtime_audit": {
+    "entries": 60,
+    "skipped": 0,
+    "vulnerabilities": 0,
+    "details": "release_ci_validation_2026-10-19.json"
+  },
+  "behavior": {
+    "stats_scores_market_independent": true,
+    "statistics_validation_status": "REQUIRES_REVALIDATION",
+    "artifact_promotion_can_validate_statistics": false,
+    "staking_policy": "PASS",
+    "expected_segment_market_cells_per_game": 15,
+    "stale_recommendations_revalidated_on_read": true,
+    "generation_hashed_checkpoints": true,
+    "computation_and_publication_receipts_separate": true,
+    "same_book_snapshot_and_selected_side_required": true,
+    "legacy_unverified_results_excluded": true,
+    "prop_identity_and_statistics_strictly_prior_week": true,
+    "release_board_capture_limit": 0,
+    "release_board_requires_storage_acknowledgment": true,
+    "read_only_release_verifier_requires_matching_board_revision": true
+  },
+  "historical_validation": {
+    "static_coefficients_refit": false,
+    "full_historical_replay_completed": false,
+    "missing_required_local_inputs": 9,
+    "original_fit_programs_available_in_repository": false,
+    "legacy_residual_seed_enabled": false
+  },
+  "remote_status_scope": "This record covers local validation; use the Azure DevOps PR and build records for remote CI and deployment."
+}

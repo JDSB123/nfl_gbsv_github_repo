@@ -1,0 +1,133 @@
+{
+ "tune": {
+  "player_pass_yds": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 1,
+   "mae_le2022": 30.033
+  },
+  "player_pass_attempts": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 1,
+   "mae_le2022": 3.731
+  },
+  "player_pass_completions": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 1,
+   "mae_le2022": 2.496
+  },
+  "player_pass_tds": {
+   "alpha": 0.1,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 0.392
+  },
+  "player_pass_interceptions": {
+   "alpha": 0.1,
+   "beta": 1,
+   "q_mult": 0.8,
+   "mae_le2022": 0.311
+  },
+  "player_rush_yds": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 8.896
+  },
+  "player_rush_attempts": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.9,
+   "mae_le2022": 1.538
+  },
+  "player_rush_longest": {
+   "alpha": 0.1,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 3.885
+  },
+  "player_reception_yds": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 14.187
+  },
+  "player_receptions": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 1.101
+  },
+  "player_reception_longest": {
+   "alpha": 0.1,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 7.081
+  },
+  "player_rush_reception_yds": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 17.971
+  },
+  "player_pass_rush_yds": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 1,
+   "mae_le2022": 33.389
+  },
+  "player_anytime_td": {
+   "alpha": 0.05,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 0.267
+  },
+  "player_kicking_points": {
+   "alpha": 0.1,
+   "beta": 0,
+   "q_mult": 0.8,
+   "mae_le2022": 2.877
+  },
+  "player_field_goals": {
+   "alpha": 0.1,
+   "beta": 0,
+   "q_mult": 0.8,
+   "mae_le2022": 0.956
+  },
+  "player_pats": {
+   "alpha": 0.2,
+   "beta": 0,
+   "q_mult": 1,
+   "mae_le2022": 1.106
+  },
+  "player_sacks": {
+   "alpha": 0.05,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 0.088
+  },
+  "player_solo_tackles": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 0.782
+  },
+  "player_tackles_assists": {
+   "alpha": 0.2,
+   "beta": 0.5,
+   "q_mult": 0.8,
+   "mae_le2022": 0.986
+  }
+ },
+ "n_cells_tested": 78,
+ "z_bonferroni": 3.439,
+ "main_books": [
+  "draftkings",
+  "fanduel",
+  "betmgm",
+  "williamhill_us"
+ ],
+ "edge_min": 0.04
+}

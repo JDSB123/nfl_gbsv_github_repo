@@ -1,0 +1,22 @@
+import json, sys
+sys.argv=['x']; exec(open('probe.py').read().split('EV = ')[0])
+d=json.load(open('v1_bet365_upcoming__sport_id-12_day-20230910.json'))
+nfl=[r for r in d['results'] if r['league']['name']=='NFL']
+print('NFL rows in bet365/upcoming day=20230910:', len(nfl))
+for r in nfl[:2]: call('v4/bet365/prematch', FI=r['id'])
+# later seasons + recent 2026 ended + current upcoming
+import glob
+for day in ('20241013','20251012','20260111','20261011','20261012'):
+    j=call('v3/events/ended', sport_id=12, league_id=459, day=day)
+    for e in (j.get('results') or [])[:2]:
+        vv=call('v1/event/view', event_id=e['id']); fi=vv['results'][0].get('bet365_id')
+        if fi:
+            p=call('v4/bet365/prematch', FI=fi); call('v4/bet365/prematch', FI=fi, raw=1)
+            r=(p.get('results') or [{}])[0]; print(day, e['home']['name'], 'prematch keys:', sorted(r.keys()))
+        jo=call('v2/event/odds', event_id=e['id'], source='bet365'); print(' odds mkts', sorted((jo.get('results') or {}).get('odds',{}).keys()))
+u=call('v1/bet365/upcoming', sport_id=12, league_id='10037219')
+nf=[r for r in u.get('results',[]) if r['league']['name']=='NFL']
+print('current NFL upcoming:', len(nf))
+if nf:
+    p=call('v4/bet365/prematch', FI=nf[0]['id']); r=p['results'][0]; print('upcoming keys', sorted(r.keys()))
+json.dump(log, open('probe2_log.json','w'), indent=1)
