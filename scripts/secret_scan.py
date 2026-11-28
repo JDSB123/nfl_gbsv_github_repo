@@ -34,21 +34,28 @@ PATTERNS = {
 }
 
 
-def main() -> int:
-    findings: list[tuple[str, str]] = []
-    git_files = subprocess.run(
-        ["git", "ls-files", "-co", "--exclude-standard"],
+def _git_ls_files(*args: str) -> list[str]:
+    return subprocess.run(
+        ["git", "ls-files", *args],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
     ).stdout.splitlines()
+
+
+def main() -> int:
+    findings: list[tuple[str, str]] = []
+    tracked = set(_git_ls_files("-c"))
+    git_files = sorted(tracked | set(_git_ls_files("-o", "--exclude-standard")))
     for relative_path in git_files:
         path = ROOT / relative_path
-        if (
-            not path.is_file()
-            or EXCLUDED_PARTS.intersection(path.parts)
-            or path.name in EXCLUDED_NAMES
+        if not path.is_file():
+            continue
+        # Local-only exclusions apply to untracked files only: a tracked (committed or
+        # force-added) file is always scanned, wherever it lives and whatever its name.
+        if relative_path not in tracked and (
+            EXCLUDED_PARTS.intersection(path.parts) or path.name in EXCLUDED_NAMES
         ):
             continue
         try:

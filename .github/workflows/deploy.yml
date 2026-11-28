@@ -27,6 +27,13 @@ on:
 permissions:
   contents: read
 
+# One live-stack release at a time, serialized across the WHOLE workflow so no other
+# run can deploy between this run's deploy, verify and batch jobs (mirrors the ADO
+# Exclusive Lock, runLatest: a newer pending run supersedes an older pending one).
+concurrency:
+  group: nfl-production
+  cancel-in-progress: false
+
 env:
   PYTHON_VERSION: "3.14"
 
@@ -43,11 +50,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: nfl-production
-    # Mirrors the ADO Exclusive Lock (runLatest): one live-stack writer at a time,
-    # and a newer pending run supersedes an older pending one.
-    concurrency:
-      group: nfl-production
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -101,9 +103,6 @@ jobs:
     # Bounded 30-min migration step + 90-min writer wait + setup and verification.
     timeout-minutes: 150
     environment: nfl-production
-    concurrency:
-      group: nfl-production
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -153,9 +152,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: nfl-production
-    concurrency:
-      group: nfl-production
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
