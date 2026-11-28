@@ -9,6 +9,7 @@ from typing import Annotated
 import httpx
 import typer
 
+from gbsv_nfl.canonical.clock import parse_utc
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.cli_historical import app as historical_app
 from gbsv_nfl.cli_models import models_app
@@ -1239,10 +1240,13 @@ def _game_meta_from_feature_rows(
         kickoff_raw = feature_row.get("kickoff_utc")
         if not (game_id and home_team_id and away_team_id and kickoff_raw):
             continue
+        entry_raw = feature_row.get("feature_as_of_utc")
         game_meta[str(game_id)] = GameMeta(
             home_team_id=str(home_team_id),
             away_team_id=str(away_team_id),
-            kickoff_utc=datetime.fromisoformat(str(kickoff_raw)),
+            kickoff_utc=parse_utc(str(kickoff_raw)),
+            # CLV entry price = the price available when this game's pick was decided.
+            entry_as_of_utc=parse_utc(str(entry_raw)) if entry_raw else None,
         )
     return game_meta
 

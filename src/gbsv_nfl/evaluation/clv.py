@@ -7,12 +7,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from gbsv_nfl.canonical.clock import ensure_utc
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation, is_pre_event_available
 from gbsv_nfl.pricing.odds import proportional_no_vig
 from gbsv_nfl.pricing.sides import SideKey, classify_quote_side
 
 SelectionSide = Literal["home", "away", "over", "under"]
+ClvOutcome = Literal["beat", "tie", "lose"]
+EntryAnchor = Literal["decision_time", "earliest_snapshot"]
+# Probabilities closer than this are an unchanged price (tie), not a beat or a loss.
+TIE_TOLERANCE = 1e-9
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +35,17 @@ class ClvResult:
     close_no_vig_probability: float | None = None
     signed_clv: float | None = None
     beat_close: bool | None = None
+    clv_outcome: ClvOutcome | None = None
+    entry_anchor: EntryAnchor | None = None
+
+
+def clv_outcome(signed: float) -> ClvOutcome:
+    """Beat / tie / lose. An unchanged closing price is a tie, not a missed beat."""
+    if signed > TIE_TOLERANCE:
+        return "beat"
+    if signed < -TIE_TOLERANCE:
+        return "lose"
+    return "tie"
 
 
 def same_book_two_sided_clv(
@@ -43,10 +59,17 @@ def same_book_two_sided_clv(
     away_team_id: str,
     kickoff_utc: datetime,
     selection_side: SelectionSide,
+    entry_as_of_utc: datetime | None = None,
 ) -> ClvResult:
     """Compute probability CLV only from two distinct comparable same-book prints.
 
-    Both opening and closing snapshots must quote both sides at the same line. A changed
+    The entry price is the price available when the pick was made: with
+    ``entry_as_of_utc`` it is the latest complete two-sided snapshot at or before that
+    decision time (``entry_anchor="decision_time"``). Without it, the earliest captured
+    snapshot is used (``"earliest_snapshot"``, legacy), which measures the market's
+    drift rather than the pick. The close is the last complete snapshot before kickoff.
+
+    Both entry and closing snapshots must quote both sides at the same line. A changed
     spread/total line is not converted to probability-equivalent value; that requires a
     separate line-value model and is reported unavailable instead of being assumed.
     """
@@ -92,8 +115,32 @@ def same_book_two_sided_clv(
             selection_side,
             "fewer than two complete same-book two-sided pre-kickoff snapshots",
         )
-    open_timestamp, opening = complete[0]
+    anchor: EntryAnchor = "earliest_snapshot"
+    if entry_as_of_utc is None:
+        open_timestamp, opening = complete[0]
+    else:
+        anchor = "decision_time"
+        entry_at = ensure_utc(entry_as_of_utc, "entry_as_of_utc")
+        at_or_before = [item for item in complete if item[0] <= entry_at]
+        if not at_or_before:
+            return _unavailable(
+                bookmaker,
+                segment,
+                market,
+                selection_side,
+                "no complete same-book two-sided snapshot at or before the decision time",
+            )
+        open_timestamp, opening = at_or_before[-1]
     close_timestamp, closing = complete[-1]
+    if close_timestamp <= open_timestamp:
+        return _unavailable(
+            bookmaker,
+            segment,
+            market,
+            selection_side,
+            "fewer than two complete same-book two-sided pre-kickoff snapshots "
+            "(no snapshot after the decision time)",
+        )
     open_line = _primary_line(opening, expected_sides, market)
     close_line = _primary_line(closing, expected_sides, market)
     if open_line != close_line:
@@ -129,7 +176,9 @@ def same_book_two_sided_clv(
         open_no_vig_probability=open_probability,
         close_no_vig_probability=close_probability,
         signed_clv=signed,
-        beat_close=signed > 0.0,
+        beat_close=signed > TIE_TOLERANCE,
+        clv_outcome=clv_outcome(signed),
+        entry_anchor=anchor,
     )
 
 
