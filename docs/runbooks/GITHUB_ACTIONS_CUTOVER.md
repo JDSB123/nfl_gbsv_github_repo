@@ -1,8 +1,14 @@
 # Cutover: Azure DevOps Pipelines → GitHub Actions
 
-Status (2026-11-28): workflows are committed but **deploys are off**. The Azure DevOps
-pipeline `nfl-gbsv-ci` (definition 12, service connection `gbsv-dashboard-wif`) is still
-the live deployer. Step 1 (Entra identity) **is applied**. Steps 2–3 are still pending.
+Status (2026-11-28): **cut over.** GitHub Actions is the live deployer.
+- The Azure DevOps pipeline `nfl-gbsv-ci` (definition 12) is disabled (`queueStatus=disabled`),
+  and the AZDO repo `nfl_gbsv_AZDO` is frozen at `159ecc6`.
+- `deploy.yml` runs on every push to `main` and on manual dispatch. It is on by default, and
+  `NFL_DEPLOY_ENABLED=false` (a repository variable) turns it off.
+- The non-secret deployment coordinates are defaults in `deploy.yml`. A repository variable with
+  the same name overrides each one, so no GitHub variables or secrets are required.
+- The GitHub environment `nfl-production` is created automatically by the first deploy job. Add
+  required reviewers to it if you want a manual approval before each deploy.
 
 ## What was ported
 
@@ -44,41 +50,47 @@ environment (for example `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-infr
 To remove everything: delete the app registration `gh-nfl-gbsv-deploy`. That removes the
 service principal and the federated credential; then delete the two role assignments above.
 
-## 2. GitHub settings (repo → Settings)
+## 2. GitHub settings (optional)
 
-**Environments:** create `nfl-production`. Optionally add required reviewers and restrict
-it to the `main` branch. Required reviewers on a private repo need GitHub Team or Enterprise.
+Nothing is required. Optional additions:
+- **Approvals:** required reviewers on the `nfl-production` environment. Required reviewers on a
+  private repo need GitHub Team or Enterprise.
+- **Branch protection:** a ruleset on `main` requiring the `ci / CI quality and package checks`
+  status check.
+- **Overrides:** repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+  `AZURE_SUBSCRIPTION_ID` override the `deploy.yml` defaults. The resource group, Function App,
+  location and azd env are fixed in `deploy.yml`, because the deploy scripts hard-guard them.
+- **Branch policy:** restrict the `nfl-production` environment to the `main` branch. `deploy.yml`
+  already refuses any revision that is not on `main`.
 
-**Variables** (Settings → Secrets and variables → Actions → *Variables*). No secrets are needed.
+## 3. Cutover (done 2026-11-28)
 
-| Name | Value |
-| --- | --- |
-| `AZURE_CLIENT_ID` | `be3c95c5-c729-405b-b0f4-ce145b1c164b` |
-| `AZURE_TENANT_ID` | `18ee0910-417d-4a81-a3f5-7945bdbd5a78` |
-| `AZURE_SUBSCRIPTION_ID` | `3a1a4a94-45a5-4f7c-8ada-97978221052c` |
-| `AZURE_RESOURCE_GROUP` | `nfl_gbsv_v1.26_az_rg` |
-| `AZURE_FUNCTION_NAME` | `azfnw4mvyt43ca5us` |
-| `AZURE_LOCATION` | `centralus` |
-| `AZD_ENV_NAME` | `nfl-gbsv-v126-dev` |
-| `NFL_DEPLOY_ENABLED` | leave **unset** until step 3 |
+1. Both workflows merged to `main`; `ci` is green.
+2. ADO definitions disabled (`queueStatus=disabled`):
+   - 12 `nfl-gbsv-ci`, the old deployer
+   - 57 and 58, the 2026-11-01 one-offs that still had push triggers
 
-**Branch protection / ruleset on `main`:** require the `ci / CI quality and package checks`
-status check.
-
-## 3. Switch over (one deployer at a time)
-
-1. Merge the GitHub workflows to `main`; confirm `ci` is green on a PR.
-2. In Azure DevOps, disable definition 12 `nfl-gbsv-ci` (and the stale 57/58).
-3. Set `NFL_DEPLOY_ENABLED=true`, then run **deploy** manually (`workflow_dispatch`, empty `ref`).
-4. Watch `deploy` → `verify` → `batch`. Confirm the ACA jobs run the new image tag.
-5. Decide where code is reviewed: GitHub becomes the source of truth, and the AZDO repo is
-   archived or kept read-only. Do not push to both.
+   39 `nfl-stats-research` (manual, no production service connection) stays enabled.
+3. `deploy.yml` default-on; merging this change to `main` triggers the first GitHub deploy.
+4. First GitHub deploy (deploy → verify → batch): **pending**. Record the successful run URL
+   here once all three stages pass.
 
 ## 4. Rollback
 
-Run **deploy** manually with `ref` set to the last known-good commit SHA. It re-validates
-that commit, redeploys it, and re-verifies it. To return to Azure DevOps instead, unset
-`NFL_DEPLOY_ENABLED` and re-enable definition 12.
+Run **deploy** manually from `main` with `ref` set to the last known-good commit SHA. The
+commit must be on `main`, or the `guard` job refuses it. The run re-validates the commit,
+redeploys it, and re-verifies it.
+
+Do not merge to `main` until the rollback run has started its deploy job. GitHub keeps only one
+pending run per concurrency group, so a newer push would replace a rollback that is still
+waiting. To return to Azure DevOps instead:
+1. Set `NFL_DEPLOY_ENABLED=false`. This only stops *new* runs: a release that already passed
+   the `ci` job keeps going.
+2. Drain GitHub: wait for (or cancel) every queued and in-progress **deploy** run, and confirm
+   in the resource group's deployment history and ACR task runs that none of its `azd deploy`,
+   `az deployment group create` or `az acr build` operations is still running.
+3. Only then set definition 12 back to `queueStatus=enabled`.
+4. Queue it on AZDO `main` (`159ecc6`). Note that AZDO does not contain the GitHub-only changes.
 
 ## Known differences from Azure DevOps
 
