@@ -36,9 +36,16 @@ the whole subscription.
 | Client (app) id → `AZURE_CLIENT_ID` | `be3c95c5-c729-405b-b0f4-ce145b1c164b` |
 | Service principal object id | `dd5156bb-232d-433c-8a0d-1fe2cfa8d12e` |
 | Client secrets | none (federated credential only) |
-| Federated credential `gh-nfl-production` | issuer `https://token.actions.githubusercontent.com`, subject `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-production`, audience `api://AzureADTokenExchange` |
+| Federated credential `gh-nfl-production-immutable` (**the one in use**) | issuer `https://token.actions.githubusercontent.com`, subject `repo:JDSB123@202198339/nfl_gbsv_github_repo@1361765188:environment:nfl-production`, audience `api://AzureADTokenExchange` |
+| Federated credential `gh-nfl-production` (legacy format, unused) | same issuer and audience, subject `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-production` |
 | Role: Contributor | scope `nfl_gbsv_v1.26_az_rg` (assignment `4dfcb61a-c2af-4644-b789-7cb943d6522a`) |
 | Role: Role Based Access Control Administrator, **conditioned** | scope `nfl_gbsv_v1.26_az_rg` (assignment `dfbeb750-61a5-4c06-b79b-ca4a4ae07e54`). It may only assign or remove **Container Apps Jobs Operator** (`b9a307c4-…`) and **AcrPull** (`7f951dda-…`), the two roles `infra/aca/*.bicep` assign. |
+
+**Subject format.** GitHub issues this repo's OIDC tokens with the immutable subject format
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>`. Owner id `202198339` and repo id
+`1361765188` stay fixed if the repo is renamed or transferred. A credential that uses only the
+`repo:<owner>/<repo>` names fails with AADSTS700213. When you add an environment (for example
+`nfl-infra`), create its credential in the immutable format.
 
 The identity has no access outside the NFL resource group. If a future Bicep change assigns
 a different role, widen the condition on assignment `dfbeb750-…`. A deploy without that
@@ -72,8 +79,15 @@ Nothing is required. Optional additions:
 
    39 `nfl-stats-research` (manual, no production service connection) stays enabled.
 3. `deploy.yml` default-on; merging this change to `main` triggers the first GitHub deploy.
-4. First GitHub deploy (deploy → verify → batch): **pending**. Record the successful run URL
-   here once all three stages pass.
+4. First GitHub deploy: **succeeded** 2026-11-28, run
+   https://github.com/JDSB123/nfl_gbsv_github_repo/actions/runs/46187357096 (`main` @ `9c4ef39`).
+   - Attempt 1 failed at `azure/login` and never reached Azure (AADSTS700213). See the
+     federated-credential note in section 1.
+   - Attempt 2, after the credential fix, passed every stage: guard, ci, deploy
+     (`azd deploy`, 20:50Z), verify (SQL migrations, board rebuild, endpoint verification) and
+     batch (ACR build plus the ACA job roll).
+   - Azure confirms both `azcaj-model` and `azcaj-train` run `nfl-batch:9c4ef39…`, last modified
+     by `be3c95c5` (`gh-nfl-gbsv-deploy`).
 
 ## 4. Rollback
 
