@@ -85,7 +85,28 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
     ("fg", "team_total"): (0.1062, -0.0262),
 }
 
-SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24"
+SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24_analytic"
+
+# SEGMENT_CALIBRATION slopes were fitted on the Monte Carlo P; the board prices segments
+# analytically. logit(P_mc) ~= alpha + beta * logit(P_analytic) with R^2 >= 0.993 in every
+# market (scripts/research/segment_calibration_transfer_20261128, results.json), so the
+# fitted slope a on P_mc is a * beta on P_analytic. alpha (largest: 1Q total +0.185, the
+# MC's floor-at-0 over skew) belongs to the intercept, which the market combination drops.
+MC_TO_ANALYTIC_BETA: dict[tuple[str, str], float] = {
+    ("1h", "spread"): 1.0207,
+    ("1h", "total"): 1.0353,
+    ("1h", "moneyline"): 0.9909,
+    ("1h", "home_team_total"): 0.9786,
+    ("1h", "away_team_total"): 1.0168,
+    ("1q", "spread"): 1.1318,
+    ("1q", "total"): 1.1446,
+    ("1q", "moneyline"): 1.0194,
+    ("1q", "home_team_total"): 0.9692,
+    ("1q", "away_team_total"): 1.029,
+    ("fg", "moneyline"): 0.996,
+    ("fg", "home_team_total"): 0.9924,
+    ("fg", "away_team_total"): 1.0127,
+}
 
 # Fire thresholds (5, 4, 3, 2) = 95th/85th/65th/40th percentiles of |calibrated P - market P|
 # over 2023-25 per segment/market (5 ~ top 5%, 4 ~ top 15%). None = no model skill
@@ -298,16 +319,16 @@ def calibrated_signal(seg: str, name: str, p: float) -> float:
     A zero slope (no skill) returns 0.5, i.e. exactly the market probability after
     combination: no phantom edge from flattening the raw probability.
 
-    Approximation (2026-11-28): SEGMENT_CALIBRATION was fitted on the Monte Carlo
-    P(side | no push), while ``_block`` now prices segments analytically
-    (``cover_probs``, Normal with the segment SDs). The slope is applied to that
-    analytic probability until the slopes are refit on analytic outputs; the intercept
-    (which absorbed the MC's home/over skew) is dropped. Every 1H/1Q market stays
-    gated (no validated skill) regardless.
+    SEGMENT_CALIBRATION was fitted on the Monte Carlo P(side | no push), while
+    ``_block`` prices segments analytically (``cover_probs``). The fitted slope is
+    transferred to the analytic probability with ``MC_TO_ANALYTIC_BETA`` (measured,
+    R^2 >= 0.993; see scripts/research/segment_calibration_transfer_20261128). Every
+    1H/1Q market stays gated (no validated skill) regardless.
     """
     a, _b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
+    slope = a * MC_TO_ANALYTIC_BETA.get((seg, name), 1.0)
     p = min(max(p, 1e-4), 1 - 1e-4)
-    return 1 / (1 + math.exp(-(a * math.log(p / (1 - p)))))
+    return 1 / (1 + math.exp(-(slope * math.log(p / (1 - p)))))
 
 
 def segment_edge_gated(seg: str, name: str) -> bool:

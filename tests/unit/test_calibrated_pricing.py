@@ -64,3 +64,31 @@ def test_no_skill_signal_returns_market_probability() -> None:
 def test_segment_signal_drops_intercept_but_keeps_slope_direction() -> None:
     assert calibrated_signal("1h", "total", 0.5) == pytest.approx(0.5)
     assert calibrated_signal("1h", "total", 0.7) > 0.5 > calibrated_signal("1h", "total", 0.3)
+
+
+def test_mc_to_analytic_slope_transfer_matches_the_committed_measurement() -> None:
+    import json
+    from pathlib import Path
+
+    from gbsv_nfl.pipeline.board_preview_segments import (
+        MC_TO_ANALYTIC_BETA,
+        SEGMENT_CALIBRATION,
+        SEGMENT_MARKETS,
+        _cal_key,
+    )
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "scripts/research/segment_calibration_transfer_20261128/results.json"
+    )
+    rows = {(r["segment"], r["market"]): r for r in json.loads(path.read_text())["results"]}
+    for seg, markets in SEGMENT_MARKETS.items():
+        for name in markets:
+            row = rows[(seg, name)]
+            assert row["r2"] >= 0.99  # the linear transfer is justified
+            assert MC_TO_ANALYTIC_BETA[(seg, name)] == row["beta"]
+            a = SEGMENT_CALIBRATION[(seg, _cal_key(name))][0]
+            # calibrated_signal applies exactly the transferred slope a * beta.
+            p = 0.7
+            expected = 1 / (1 + math.exp(-(a * row["beta"] * math.log(p / (1 - p)))))
+            assert calibrated_signal(seg, name, p) == pytest.approx(expected)
