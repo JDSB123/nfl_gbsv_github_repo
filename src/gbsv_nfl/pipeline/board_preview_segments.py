@@ -45,7 +45,12 @@ from gbsv_nfl.models.segment_scores import (
     SEGMENT_SCORE_MODEL_ID,
     VALIDATION_STATUS,
 )
-from gbsv_nfl.pipeline.board_pricing import cover_probs, fire, research_fire
+from gbsv_nfl.pipeline.board_pricing import (
+    cover_probs,
+    fire,
+    market_anchored_prob,
+    research_fire,
+)
 from gbsv_nfl.pipeline.fire_eligibility import is_fire_eligible
 from gbsv_nfl.pricing.snapshots import latest_two_sided_quotes, market_sides
 
@@ -78,6 +83,29 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
     ("1q", "total"): (0.564, -0.2812),
     ("fg", "moneyline"): (0.9934, -0.0499),
     ("fg", "team_total"): (0.1062, -0.0262),
+}
+
+SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24_analytic"
+
+# SEGMENT_CALIBRATION slopes were fitted on the Monte Carlo P; the board prices segments
+# analytically. logit(P_mc) ~= alpha + beta * logit(P_analytic) with R^2 >= 0.993 in every
+# market (scripts/research/segment_calibration_transfer_20261128, results.json), so the
+# fitted slope a on P_mc is a * beta on P_analytic. alpha (largest: 1Q total +0.185, the
+# MC's floor-at-0 over skew) belongs to the intercept, which the market combination drops.
+MC_TO_ANALYTIC_BETA: dict[tuple[str, str], float] = {
+    ("1h", "spread"): 1.0207,
+    ("1h", "total"): 1.0353,
+    ("1h", "moneyline"): 0.9909,
+    ("1h", "home_team_total"): 0.9786,
+    ("1h", "away_team_total"): 1.0168,
+    ("1q", "spread"): 1.1318,
+    ("1q", "total"): 1.1446,
+    ("1q", "moneyline"): 1.0194,
+    ("1q", "home_team_total"): 0.9692,
+    ("1q", "away_team_total"): 1.029,
+    ("fg", "moneyline"): 0.996,
+    ("fg", "home_team_total"): 0.9924,
+    ("fg", "away_team_total"): 1.0127,
 }
 
 # Fire thresholds (5, 4, 3, 2) = 95th/85th/65th/40th percentiles of |calibrated P - market P|
@@ -282,6 +310,27 @@ def calibrate(seg: str, name: str, p: float) -> float:
     return 1 / (1 + math.exp(-(a * math.log(p / (1 - p)) + b)))
 
 
+def calibrated_signal(seg: str, name: str, p: float) -> float:
+    """Slope-only calibrated stats signal: sigmoid(a * logit(p_raw)).
+
+    The fitted intercept encodes 2023-24 base rates (e.g. overs hitting less often);
+    the market price already carries those, so only the slope (the model's validated
+    information) is combined with the market (``board_pricing.market_anchored_prob``).
+    A zero slope (no skill) returns 0.5, i.e. exactly the market probability after
+    combination: no phantom edge from flattening the raw probability.
+
+    SEGMENT_CALIBRATION was fitted on the Monte Carlo P(side | no push), while
+    ``_block`` prices segments analytically (``cover_probs``). The fitted slope is
+    transferred to the analytic probability with ``MC_TO_ANALYTIC_BETA`` (measured,
+    R^2 >= 0.993; see scripts/research/segment_calibration_transfer_20261128). Every
+    1H/1Q market stays gated (no validated skill) regardless.
+    """
+    a, _b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
+    slope = a * MC_TO_ANALYTIC_BETA.get((seg, name), 1.0)
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return 1 / (1 + math.exp(-(slope * math.log(p / (1 - p)))))
+
+
 def segment_edge_gated(seg: str, name: str) -> bool:
     """True when this segment market's edges must not be presented."""
     return seg in GATED_SEGMENTS and (seg, _cal_key(name)) not in SEGMENT_EDGE_GATE_PASSED
@@ -342,15 +391,23 @@ def _block(
             edge_pts = round(pred_h - line, 2)
         elif name == "away_team_total":
             edge_pts = round(pred_a - line, 2)
+    p_raw: float | None = None
     if sims is not None and pred_h is not None and pred_a is not None:
         if name == "moneyline":
             # Segment ML comes from the segment margin: P(home leads) = N(margin, sigma).
             edge_pts = round(pred_h - pred_a, 2)
-            p_a, push = cover_probs(edge_pts, sig["margin"], 0.0)
+            p_raw, push = cover_probs(edge_pts, sig["margin"], 0.0)
         elif edge_pts is not None:
             key = {"spread": "margin", "total": "total"}.get(name, "team")
-            p_a, push = cover_probs(edge_pts, sig[key], line)
+            p_raw, push = cover_probs(edge_pts, sig[key], line)
     m_a = mkt["prob_a"] if mkt else None
+    p_stats: float | None = None
+    if p_raw is not None:
+        # Fitted out-of-sample recalibration (SEGMENT_CALIBRATION slope) combined with
+        # the displayed book's no-vig on the log-odds scale. The edge then has the sign
+        # of the projection and is ~0 where the model has no validated skill.
+        p_stats = calibrated_signal(seg, name, p_raw)
+        p_a = market_anchored_prob(p_stats, m_a)
     e_a = None if p_a is None or m_a is None else p_a - m_a
     e_b = None if p_a is None or m_a is None else (1 - p_a) - (1 - m_a)
     # The shown side is the one the segment projection points to (ML: projected leader).
@@ -382,7 +439,12 @@ def _block(
         "research_fire_rating": research_fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "probs_calibrated": p_a is not None,
-        "calibration_method": "normal_projection_segment_sigma" if p_a is not None else None,
+        "calibration_method": SEGMENT_CALIBRATION_METHOD if p_a is not None else None,
+        "raw_normal_prob_diagnostic": _r(p_raw),
+        "stats_calibrated_prob": _r(p_stats),
+        "probability_combination": (
+            "market_logit_plus_calibrated_stats_signal" if p_a is not None else None
+        ),
         "staking_policy": STAKING_POLICY,
     }
     pa, pb = (mkt["price_a"], mkt["price_b"]) if mkt else (None, None)
@@ -662,7 +724,7 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
             raw=research_fire(best),
         ),
         probs_calibrated=any(b.get("probs_calibrated") for b in (sp, tot, ml)),
-        calibration_method="normal_projection_segment_sigma"
+        calibration_method=SEGMENT_CALIBRATION_METHOD
         if any(b.get("probs_calibrated") for b in (sp, tot, ml))
         else None,
         moneyline_fire_rating=ml_fire,

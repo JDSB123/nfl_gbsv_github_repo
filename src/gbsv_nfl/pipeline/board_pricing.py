@@ -47,6 +47,57 @@ def cover_probs(edge_pts: float, sigma: float, line: float | None) -> tuple[floa
     return 1.0 - phi(-edge_pts / s), 0.0
 
 
+# Walk-forward Platt calibration (``stats_joint_coefs`` CAL_COVER / CAL_OVER, fit 2018-2022
+# OOF, slope-only, b=0). The raw Normal(projection - line, sigma) is badly overconfident:
+# on 2023-25 its log loss is 0.704/0.705 (worse than a coin flip, ln 2 = 0.6931) while the
+# calibrated map scores 0.6944 (cover) / 0.6931 (over). Published side probabilities, edges
+# and fire therefore use the calibrated value; the raw Normal is kept as a labelled
+# diagnostic. b=0 keeps the map odd-symmetric: P > 0.5 exactly when the projection is on
+# that side of the line, so the side shown never flips.
+FG_CALIBRATION_METHOD = "platt_walk_forward_2018_2022"
+
+
+def platt_side_prob(edge_pts: float, cal: dict[str, float]) -> float:
+    """Calibrated P(side A | no push) for a points edge (projection - line)."""
+    z = cal["a"] * edge_pts / cal["sd"] + cal.get("b", 0.0)
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def calibrated_cover_probs(
+    edge_pts: float, cal: dict[str, float], line: float | None
+) -> tuple[float, float, float]:
+    """(calibrated P(side A | no push), P(push), raw Normal P(side A | no push)).
+
+    Push mass is a property of the score distribution, so it stays from the Normal with
+    the residual SD; only the side probability is recalibrated.
+    """
+    raw, push = cover_probs(edge_pts, cal["sd"], line)
+    return platt_side_prob(edge_pts, cal), push, raw
+
+
+def market_anchored_prob(p_stats: float, market_prob: float | None) -> float:
+    """Combine the calibrated stats signal with the book's two-way no-vig probability.
+
+    ``logit(p_stats)`` is the calibrated evidence the projection adds relative to a fair
+    market at the displayed line (b=0, so it is 0 when projection == line). Adding it to
+    the market's log-odds gives the probability used for value:
+
+        P = sigmoid(logit(market) + logit(p_stats))
+
+    * a no-skill model (slope ~0) returns the market probability: edge ~0, never a
+      phantom edge from the market's own lean;
+    * the edge ``P - market`` always has the sign of the projection minus the line;
+    * at an even market (0.5) this is exactly the walk-forward calibrated ``p_stats``.
+    Without a two-way market price it falls back to ``p_stats``.
+    """
+    if market_prob is None:
+        return p_stats
+    m = min(max(market_prob, 1e-6), 1 - 1e-6)
+    q = min(max(p_stats, 1e-6), 1 - 1e-6)
+    z = math.log(m / (1 - m)) + math.log(q / (1 - q))
+    return 1.0 / (1.0 + math.exp(-z))
+
+
 def fire(edge_prob: float | None, consistent: bool = True) -> int:
     """Monotone in the edge; 1 when there is no edge or the signs disagree."""
     if edge_prob is None or not consistent or edge_prob <= 0:

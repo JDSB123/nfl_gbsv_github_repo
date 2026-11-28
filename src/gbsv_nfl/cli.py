@@ -9,6 +9,7 @@ from typing import Annotated
 import httpx
 import typer
 
+from gbsv_nfl.canonical.clock import parse_utc
 from gbsv_nfl.canonical.teams import resolve_team
 from gbsv_nfl.cli_historical import app as historical_app
 from gbsv_nfl.cli_models import models_app
@@ -1150,14 +1151,17 @@ def weekly_dry_run(
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
-    # Also write features
+    # Also write features. Keep this run's exact rows in memory too: CLV enrichment
+    # must use the decision times of THIS run's features, never a features.json that a
+    # concurrent same-day run may have overwritten in the shared date directory.
     df.to_json(out_dir / "features.json", orient="records", indent=2)
+    run_features = json.loads(df.to_json(orient="records"))
 
     # Join captured same-book two-sided prints to populate real per-prediction CLV,
     # replacing the modelling-stage ``clv=None`` placeholders where the silver store
     # has comparable prints. This enrichment itself is informational; the separately
     # documented Option B gate is applied below after quality metrics are recomputed.
-    _enrich_predictions_with_clv(settings, out_dir, preds)
+    _enrich_predictions_with_clv(settings, out_dir, preds, features=run_features)
     with open(out_dir / "predictions.json", "w") as f:
         json.dump(preds, f, indent=2, allow_nan=False)
 
@@ -1239,16 +1243,28 @@ def _game_meta_from_feature_rows(
         kickoff_raw = feature_row.get("kickoff_utc")
         if not (game_id and home_team_id and away_team_id and kickoff_raw):
             continue
+        kickoff = parse_utc(str(kickoff_raw))
+        entry_raw = feature_row.get("feature_as_of_utc")
+        entry = parse_utc(str(entry_raw)) if entry_raw else None
         game_meta[str(game_id)] = GameMeta(
             home_team_id=str(home_team_id),
             away_team_id=str(away_team_id),
-            kickoff_utc=datetime.fromisoformat(str(kickoff_raw)),
+            kickoff_utc=kickoff,
+            # CLV entry price = the price available when this game's pick was decided.
+            # Walk-forward rows are featurized at kickoff (feature_as_of = min(kickoff,
+            # dataset as-of)); such a pick has no pre-close decision price, so it keeps
+            # the legacy earliest-snapshot measure, labelled entry_anchor=earliest_snapshot.
+            entry_as_of_utc=entry if entry is not None and entry < kickoff else None,
         )
     return game_meta
 
 
 def _enrich_predictions_with_clv(
-    settings: Settings, run_dir: Path, predictions: list[dict[str, object]]
+    settings: Settings,
+    run_dir: Path,
+    predictions: list[dict[str, object]],
+    *,
+    features: list[dict[str, object]] | None = None,
 ) -> None:
     """Populate real per-prediction ``clv`` from captured same-book prints.
 
@@ -1261,7 +1277,8 @@ def _enrich_predictions_with_clv(
     try:
         from gbsv_nfl.evaluation.clv_report import per_prediction_clv
 
-        features = json.loads((run_dir / "features.json").read_text())
+        if features is None:
+            features = json.loads((run_dir / "features.json").read_text())
         game_meta = _game_meta_from_feature_rows(features)
         observations = create_observation_store(settings.gbsv_nfl_data_dir, settings=settings).all()
         outcomes = per_prediction_clv(predictions, game_meta, observations)

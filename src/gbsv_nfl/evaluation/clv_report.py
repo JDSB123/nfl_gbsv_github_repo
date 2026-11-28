@@ -18,7 +18,7 @@ from statistics import fmean, median
 
 from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import OddsObservation
-from gbsv_nfl.evaluation.clv import SelectionSide, same_book_two_sided_clv
+from gbsv_nfl.evaluation.clv import TIE_TOLERANCE, SelectionSide, same_book_two_sided_clv
 
 _BASE_TO_MARKET: dict[str, Market] = {
     "home_win": Market.MONEYLINE,
@@ -34,6 +34,7 @@ _VALID_SELECTIONS: frozenset[str] = frozenset({"home", "away", "over", "under"})
 REASON_NO_OBSERVATIONS = "no_observations"
 REASON_INSUFFICIENT_SNAPSHOTS = "insufficient_snapshots"
 REASON_LINE_CHANGED = "line_changed"
+REASON_NO_DECISION_SNAPSHOT = "no_snapshot_at_decision_time"
 REASON_OTHER = "other"
 
 
@@ -44,6 +45,8 @@ def _classify_reason(reason: str | None) -> str:
         return REASON_INSUFFICIENT_SNAPSHOTS
     if "line changed" in reason:
         return REASON_LINE_CHANGED
+    if "at or before the decision time" in reason:
+        return REASON_NO_DECISION_SNAPSHOT
     return REASON_OTHER
 
 
@@ -52,6 +55,9 @@ class GameMeta:
     home_team_id: str
     away_team_id: str
     kickoff_utc: datetime
+    # When the pick was decided (feature as-of). CLV entry price is taken at this time;
+    # None falls back to the earliest captured snapshot (legacy, market drift only).
+    entry_as_of_utc: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +77,23 @@ class CellClvSummary:
     mean_signed_clv: float | None
     median_signed_clv: float | None
     unavailable_reasons: dict[str, int]
+    tie_close_games: int = 0
+    lose_close_games: int = 0
+    # beat / (beat + lose): ties (unchanged price) are neither a beat nor a loss.
+    beat_rate_excluding_ties: float | None = None
+    # decision_time | earliest_snapshot | mixed, over the predictions in this cell.
+    entry_anchor: str | None = None
+
+
+def _anchor_label(anchors: set[bool]) -> str | None:
+    """Summarise which entry method produced a set of scored values."""
+    if not anchors:
+        return None
+    if anchors == {True}:
+        return "decision_time"
+    if anchors == {False}:
+        return "earliest_snapshot"
+    return "mixed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +105,24 @@ class ClvReport:
     beat_close_rate: float | None
     mean_signed_clv: float | None
     unavailable_reasons: dict[str, int]
+    tie_close_games: int = 0
+    lose_close_games: int = 0
+    beat_rate_excluding_ties: float | None = None
+    entry_anchor: str = "earliest_snapshot"
+
+
+def _outcome_counts(values: Sequence[float]) -> tuple[int, int, int, int, float | None]:
+    """(legacy strict beats, beats, ties, losses, beat rate excluding ties).
+
+    ``legacy`` is the pre-registered ``signed > 0`` count that feeds ``beat_close_*``
+    (identical to ``models/quality.py``); the tolerance-based beat/tie/lose split is
+    reported alongside it and never changes the gate.
+    """
+    legacy = sum(1 for v in values if v > 0.0)
+    beat = sum(1 for v in values if v > TIE_TOLERANCE)
+    lose = sum(1 for v in values if v < -TIE_TOLERANCE)
+    tie = len(values) - beat - lose
+    return legacy, beat, tie, lose, (beat / (beat + lose)) if beat + lose else None
 
 
 def target_to_cell(target: str) -> tuple[Segment, Market]:
@@ -139,6 +180,7 @@ def game_clv_outcome_across_books(
             away_team_id=meta.away_team_id,
             kickoff_utc=meta.kickoff_utc,
             selection_side=selection_side,
+            entry_as_of_utc=meta.entry_as_of_utc,
         )
         if result.available and result.signed_clv is not None:
             per_book.append(result.signed_clv)
@@ -232,6 +274,7 @@ def build_clv_report(
     cell_reasons: dict[tuple[Segment, Market], dict[str, int]] = defaultdict(
         lambda: defaultdict(int)
     )
+    cell_anchors: dict[tuple[Segment, Market], set[bool]] = defaultdict(set)
 
     for prediction in predictions:
         target = prediction.get("target")
@@ -260,6 +303,7 @@ def build_clv_report(
         )
         if outcome.signed_clv is not None:
             cell_scored[(segment, market)].append(outcome.signed_clv)
+            cell_anchors[(segment, market)].add(meta.entry_as_of_utc is not None)
         else:
             cell_reasons[(segment, market)][outcome.unavailable_reason or REASON_OTHER] += 1
 
@@ -277,7 +321,7 @@ def build_clv_report(
             all_signed.extend(scored_values)
             for reason, count in reasons.items():
                 overall_reasons[reason] += count
-            beat = sum(1 for value in scored_values if value > 0.0)
+            beat, _beat_tol, tie, lose, beat_ex_ties = _outcome_counts(scored_values)
             cells.append(
                 CellClvSummary(
                     segment=segment.value,
@@ -289,10 +333,20 @@ def build_clv_report(
                     mean_signed_clv=(fmean(scored_values)) if scored_values else None,
                     median_signed_clv=(float(median(scored_values))) if scored_values else None,
                     unavailable_reasons=reasons,
+                    tie_close_games=tie,
+                    lose_close_games=lose,
+                    beat_rate_excluding_ties=beat_ex_ties,
+                    entry_anchor=_anchor_label(cell_anchors.get(key, set())),
                 )
             )
 
-    beat_total = sum(1 for value in all_signed if value > 0.0)
+    beat_total, _beat_tol, tie_total, lose_total, beat_ex_ties_total = _outcome_counts(
+        all_signed
+    )
+    entry_anchor = (
+        _anchor_label(set().union(*cell_anchors.values()) if cell_anchors else set())
+        or "earliest_snapshot"
+    )
     return ClvReport(
         cells=tuple(cells),
         games_with_meta=total_with_meta,
@@ -301,6 +355,10 @@ def build_clv_report(
         beat_close_rate=(beat_total / len(all_signed)) if all_signed else None,
         mean_signed_clv=(fmean(all_signed)) if all_signed else None,
         unavailable_reasons=dict(overall_reasons),
+        tie_close_games=tie_total,
+        lose_close_games=lose_total,
+        beat_rate_excluding_ties=beat_ex_ties_total,
+        entry_anchor=entry_anchor,
     )
 
 
@@ -310,6 +368,10 @@ def report_to_dict(report: ClvReport) -> dict[str, object]:
         "games_scored": report.games_scored,
         "beat_close_games": report.beat_close_games,
         "beat_close_rate": report.beat_close_rate,
+        "tie_close_games": report.tie_close_games,
+        "lose_close_games": report.lose_close_games,
+        "beat_rate_excluding_ties": report.beat_rate_excluding_ties,
+        "entry_anchor": report.entry_anchor,
         "mean_signed_clv": report.mean_signed_clv,
         "unavailable_reasons": report.unavailable_reasons,
         "cells": [asdict(cell) for cell in report.cells],

@@ -12,13 +12,17 @@ and price edge remain unavailable; a single quote does not establish the vig.
 
 Scores, margin, total and model spread share one public projection
 (``board_projection.public_projection``): ``home_spread = -(home - away)`` at one
-precision. Platt-shrunk cover/over probs are diagnostics only; display and fire use
-the Normal projection below.
+precision.
 
-Model probabilities come from the projection: P(side | no push) = normal(projection -
-line, sigma) with the 2018-2022 residual SDs (``board_pricing``). The former Platt map
-(over slope ~0.03) flattened every total to ~0.50, so a projection under the line could
-show an Over edge. Lines/prices are the board cell's own book. Published side
+Spread/total probabilities (2026-11-28): the raw Normal(projection - line, sigma) was
+badly overconfident (2023-25 log loss 0.704/0.705, worse than a coin flip). The stats
+signal is now the walk-forward Platt calibration (``stats_joint_coefs`` CAL_COVER /
+CAL_OVER, b=0), combined with the book's two-way no-vig on the log-odds scale
+(``board_pricing.market_anchored_prob``). A no-skill signal therefore yields the market
+probability (edge ~0) instead of a phantom edge from the market's own lean, and the
+edge always has the sign of projection minus line, so a projection under the line can
+never show an Over edge. Raw Normal and stats-only calibrated values are published as
+labelled diagnostics. Lines/prices are the board cell's own book. Published side
 probabilities are unconditional and symmetric:
     home_cover = p * (1 - push), away_cover = (1 - p) * (1 - push)
     over = q * (1 - push_t),     under = (1 - q) * (1 - push_t)
@@ -37,11 +41,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from gbsv_nfl.models import stats_joint_coefs
 from gbsv_nfl.pipeline.board_pricing import (
+    FG_CALIBRATION_METHOD,
     FG_SIGMA_MARGIN,
-    FG_SIGMA_TOTAL,
-    cover_probs,
+    calibrated_cover_probs,
     fire,
+    market_anchored_prob,
     research_fire,
 )
 from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
@@ -129,14 +135,21 @@ def build_game_preview(
         round(total - total_line, 2) if total is not None and total_line is not None else None
     )
 
-    # Conditional (no-push) probabilities straight from the projection: N(edge, sigma).
+    # Conditional (no-push) probabilities: walk-forward Platt calibration of the points
+    # edge (``board_pricing.calibrated_cover_probs``); push mass from N(edge, sigma).
     p_home: float | None = None
     q_over: float | None = None
+    raw_home: float | None = None
+    raw_over: float | None = None
     push = push_t = 0.0
     if spread_edge is not None:
-        p_home, push = cover_probs(spread_edge, FG_SIGMA_MARGIN, market_home_spread)
+        p_home, push, raw_home = calibrated_cover_probs(
+            spread_edge, stats_joint_coefs.CAL_COVER, market_home_spread
+        )
     if total_edge is not None:
-        q_over, push_t = cover_probs(total_edge, FG_SIGMA_TOTAL, total_line)
+        q_over, push_t, raw_over = calibrated_cover_probs(
+            total_edge, stats_joint_coefs.CAL_OVER, total_line
+        )
     calibrated = p_home is not None or q_over is not None
 
     mkt_home, spread_method = (
@@ -152,6 +165,14 @@ def build_game_preview(
     mkt_home_ml, ml_method = no_vig(
         ml_cell.get("american_price"), ml_cell.get("opposite_american_price")
     )
+
+    # Value probability: market no-vig log-odds plus the calibrated stats signal
+    # (``board_pricing.market_anchored_prob``). Stats-only calibrated values are kept.
+    stats_home, stats_over = p_home, q_over
+    if p_home is not None:
+        p_home = market_anchored_prob(p_home, mkt_home)
+    if q_over is not None:
+        q_over = market_anchored_prob(q_over, mkt_over)
 
     def edge(p: float | None, m: float | None) -> float | None:
         return None if p is None or m is None else p - m
@@ -240,7 +261,16 @@ def build_game_preview(
         "under_prob": _r(None if q_over is None else (1 - q_over) * (1 - push_t)),
         "total_push_prob": _r(push_t),
         "probs_calibrated": calibrated,
-        "calibration_method": "normal_projection_sigma_2018_2022" if calibrated else None,
+        "calibration_method": FG_CALIBRATION_METHOD if calibrated else None,
+        # Calibrated stats-only P(side | no push) before combining with the market.
+        "stats_calibrated_home_cover_prob": _r(stats_home),
+        "stats_calibrated_over_prob": _r(stats_over),
+        "probability_combination": (
+            "market_logit_plus_calibrated_stats_signal" if calibrated else None
+        ),
+        # Uncalibrated Normal(projection - line, sigma), P(side | no push): diagnostic only.
+        "raw_normal_home_cover_prob_diagnostic": _r(raw_home),
+        "raw_normal_over_prob_diagnostic": _r(raw_over),
         "spread_edge_pts": spread_edge,
         "total_edge_pts": total_edge,
         "market_home_cover_prob": _r(mkt_home),
@@ -259,7 +289,7 @@ def build_game_preview(
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "projected_spread_side": lean_side,
         "staking_policy": pred.get("staking_policy", "PASS"),
-        "probability_source": "normal_projection_sigma_2018_2022" if calibrated else None,
+        "probability_source": FG_CALIBRATION_METHOD if calibrated else None,
         "diagnostics": {
             "monte_carlo_home_points": diag_ens.get("monte_carlo_home_points"),
             "monte_carlo_away_points": diag_ens.get("monte_carlo_away_points"),

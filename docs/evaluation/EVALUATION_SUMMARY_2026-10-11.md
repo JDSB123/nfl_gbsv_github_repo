@@ -1,5 +1,16 @@
 # Walk-Forward Evaluation Summary: 2015+ vs 2022+ Training
 
+> **RETRACTED 2026-11-28: the spread "Market MAE" and "Beat Market %" figures below are wrong.**
+> They were computed with the sign of nflverse `spread_line` flipped. `spread_line` is the expected
+> *home* margin (positive = home favored), so the closing-line error is `|result - spread_line|`,
+> not `|result + spread_line|`. Recomputed from nflverse `games.csv` (2022-25, n=1,139):
+> correct-sign closing-line MAE **9.536**. The flipped sign reproduces this document's numbers
+> (2023 14.177, 2024 14.447, 2025 14.396; overall 13.95 vs the reported 13.994).
+> The model's spread MAE (9.90) is therefore **worse** than the closing line, not 68% better.
+> This matches the repo's other evaluations (`stats_joint_coefs.py`: margin MAE 10.105 vs close
+> 9.786 on 2023-25; `docs/decisions/ADR_CLV_BENCHMARK_METHODOLOGY.md`). Do not cite these spread
+> market comparisons. The home_win and model-vs-model (2015+ vs 2022+) rows are unaffected.
+
 **Date:** 2026-10-11  
 **Branch:** `cursor/walk-forward-evaluation-2015-2026-d1d3`  
 **Status:** ✅ Completed, rebased onto `origin/main`, pushed
@@ -54,8 +65,10 @@ mae = np.mean(np.abs(y_pred - y_actual))  # |44.5 - 46.0| = 1.5
 
 **Problem:** No comparison to closing line performance.
 
-**Fix:** Added market MAE (closing line vs actual) to show both models beat market significantly:
-- Spreads: Model ~9.9 MAE vs Market ~14.0 MAE (68% win rate)
+**Fix:** Added market MAE (closing line vs actual). ~~Both models beat market significantly~~
+(retracted, see the notice at the top):
+- Spreads: ~~Model ~9.9 MAE vs Market ~14.0 MAE (68% win rate)~~. Correct closing-line MAE is
+  9.54, so the model (9.9) is worse than the market.
 - Totals: Model ~10.5 MAE vs Market ~10.1 MAE (45% win rate)
 
 ---

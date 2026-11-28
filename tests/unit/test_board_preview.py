@@ -81,12 +81,16 @@ def test_symmetric_probs_with_push() -> None:
     assert row["market_devig_method"] == "two_way"
 
 
-def test_zero_edge_is_coin_flip() -> None:
+def test_zero_edge_is_market_probability_and_no_edge() -> None:
     pred = _pred()
     pred["ensemble"].update(home_margin=-2.5, total=40.5)  # projection exactly on the lines
     row = build_game_preview(GAME, CELLS, pred)
-    assert row["home_cover_prob"] == pytest.approx(0.5)
-    assert row["over_prob"] == pytest.approx(row["under_prob"] + 0.0, abs=0.011)
+    # No stats signal at the line: the value probability is the market's, edge 0.
+    assert row["home_cover_edge_prob"] == pytest.approx(0.0, abs=1e-4)
+    assert row["over_edge_prob"] == pytest.approx(0.0, abs=1e-4)
+    assert row["stats_calibrated_home_cover_prob"] == pytest.approx(0.5)
+    assert row["stats_calibrated_over_prob"] == pytest.approx(0.5)
+    assert row["fire_rating"] == 1
 
 
 def test_preview_without_prediction_or_market() -> None:
@@ -114,11 +118,23 @@ def test_projection_under_line_never_shows_over_edge() -> None:
     assert row["best_edge_side"] != "over"
 
 
-def test_shown_side_follows_projection_even_with_negative_edge() -> None:
-    # Projection slightly under; the market prices Under heavily, so the Under edge is < 0.
+def test_shown_side_follows_projection_and_tiny_edge_is_no_fire() -> None:
+    # Projection 0.2 under; the market already prices Under heavily. The calibrated
+    # signal is tiny, so the edge stays on the projected (Under) side and ~0: fire 1.
     row = _game_with(margin=-2.5, total=51.3, over=120, under=-150)
-    assert row["total_edge_pts"] < 0 and row["under_edge_prob"] < 0
+    assert row["total_edge_pts"] < 0
+    assert 0 <= row["under_edge_prob"] < 0.001 and row["over_edge_prob"] <= 0
     assert row["best_edge_side"] in (None, "under") and row["fire_rating"] == 1
+
+
+def test_no_skill_totals_never_show_a_phantom_edge_from_the_market_lean() -> None:
+    # Raw Normal would say P(over) ~0.39 here; the calibrated totals signal is ~flat
+    # (CAL_OVER a=0.033), so the value probability stays at the market's and the
+    # "edge" cannot come from the book's -102/-118 lean alone.
+    row = _game_with(margin=-2.5, total=49.4, over=-102, under=-118)
+    assert row["raw_normal_over_prob_diagnostic"] < 0.45
+    assert abs(row["over_edge_prob"]) < 0.002 and abs(row["under_edge_prob"]) < 0.002
+    assert row["fire_rating"] == 1
 
 
 def test_prices_against_displayed_line() -> None:

@@ -1,0 +1,136 @@
+{
+  "method": "OLS of logit(P_mc) on logit(P_analytic); 20 FG score pairs x 8 lines",
+  "n_sims": 10000,
+  "results": [
+    {
+      "segment": "1h",
+      "market": "spread",
+      "n": 160,
+      "beta": 1.0207,
+      "alpha": -0.0041,
+      "r2": 0.9953,
+      "fitted_slope_mc": 0.0601,
+      "transferred_slope_analytic": 0.0613
+    },
+    {
+      "segment": "1h",
+      "market": "total",
+      "n": 160,
+      "beta": 1.0353,
+      "alpha": 0.0313,
+      "r2": 0.9943,
+      "fitted_slope_mc": 0.6703,
+      "transferred_slope_analytic": 0.694
+    },
+    {
+      "segment": "1h",
+      "market": "moneyline",
+      "n": 20,
+      "beta": 0.9909,
+      "alpha": 0.0029,
+      "r2": 0.9975,
+      "fitted_slope_mc": 0.0601,
+      "transferred_slope_analytic": 0.0596
+    },
+    {
+      "segment": "1h",
+      "market": "home_team_total",
+      "n": 160,
+      "beta": 0.9786,
+      "alpha": 0.0013,
+      "r2": 0.9985,
+      "fitted_slope_mc": 0.2603,
+      "transferred_slope_analytic": 0.2547
+    },
+    {
+      "segment": "1h",
+      "market": "away_team_total",
+      "n": 160,
+      "beta": 1.0168,
+      "alpha": 0.0049,
+      "r2": 0.9984,
+      "fitted_slope_mc": 0.2603,
+      "transferred_slope_analytic": 0.2647
+    },
+    {
+      "segment": "1q",
+      "market": "spread",
+      "n": 160,
+      "beta": 1.1318,
+      "alpha": -0.0121,
+      "r2": 0.9939,
+      "fitted_slope_mc": 0.1569,
+      "transferred_slope_analytic": 0.1776
+    },
+    {
+      "segment": "1q",
+      "market": "total",
+      "n": 160,
+      "beta": 1.1446,
+      "alpha": 0.1846,
+      "r2": 0.993,
+      "fitted_slope_mc": 0.564,
+      "transferred_slope_analytic": 0.6456
+    },
+    {
+      "segment": "1q",
+      "market": "moneyline",
+      "n": 20,
+      "beta": 1.0194,
+      "alpha": 0.0033,
+      "r2": 0.9957,
+      "fitted_slope_mc": 0.1569,
+      "transferred_slope_analytic": 0.1599
+    },
+    {
+      "segment": "1q",
+      "market": "home_team_total",
+      "n": 156,
+      "beta": 0.9692,
+      "alpha": 0.0025,
+      "r2": 0.9993,
+      "fitted_slope_mc": 0.0,
+      "transferred_slope_analytic": 0.0
+    },
+    {
+      "segment": "1q",
+      "market": "away_team_total",
+      "n": 150,
+      "beta": 1.029,
+      "alpha": -0.006,
+      "r2": 0.9993,
+      "fitted_slope_mc": 0.0,
+      "transferred_slope_analytic": 0.0
+    },
+    {
+      "segment": "fg",
+      "market": "moneyline",
+      "n": 20,
+      "beta": 0.996,
+      "alpha": 0.0007,
+      "r2": 0.9988,
+      "fitted_slope_mc": 0.9934,
+      "transferred_slope_analytic": 0.9894
+    },
+    {
+      "segment": "fg",
+      "market": "home_team_total",
+      "n": 160,
+      "beta": 0.9924,
+      "alpha": -0.0008,
+      "r2": 0.9969,
+      "fitted_slope_mc": 0.1062,
+      "transferred_slope_analytic": 0.1054
+    },
+    {
+      "segment": "fg",
+      "market": "away_team_total",
+      "n": 160,
+      "beta": 1.0127,
+      "alpha": 0.0021,
+      "r2": 0.9974,
+      "fitted_slope_mc": 0.1062,
+      "transferred_slope_analytic": 0.1075
+    }
+  ]
+}

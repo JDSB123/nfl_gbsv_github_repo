@@ -272,3 +272,45 @@ def test_enrich_predictions_with_clv_replaces_placeholders(tmp_path: Path) -> No
     assert "clv_unavailable_reason" not in predictions[0]
 
 
+
+
+def test_enrich_uses_this_runs_features_not_a_concurrently_overwritten_file(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from gbsv_nfl import cli
+
+    opening = KICKOFF - timedelta(hours=6)
+    closing = KICKOFF - timedelta(minutes=10)
+    ObservationStore(tmp_path).persist(
+        [
+            _quote(opening, "IND", 2.0, game_id="g1"),
+            _quote(opening, "BAL", 2.0, game_id="g1"),
+            _quote(closing, "IND", 1.8, game_id="g1"),
+            _quote(closing, "BAL", 2.2, game_id="g1"),
+        ]
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    this_run: list[dict[str, object]] = [
+        {
+            "game_id": "g1",
+            "home_team_id": "IND",
+            "away_team_id": "BAL",
+            "kickoff_utc": KICKOFF.isoformat(),
+            # Decided 3h before kickoff: entry is the opener, close moves toward home.
+            "feature_as_of_utc": (KICKOFF - timedelta(hours=3)).isoformat(),
+        }
+    ]
+    # A concurrent same-day run overwrote the shared file with a decision time that
+    # predates every snapshot (CLV would be unavailable if this file were read).
+    other_run = [dict(this_run[0], feature_as_of_utc=(KICKOFF - timedelta(days=3)).isoformat())]
+    (run_dir / "features.json").write_text(json.dumps(other_run))
+    predictions: list[dict[str, object]] = [
+        {"game_id": "g1", "target": "home_win", "side": "home", "clv": None}
+    ]
+    cli._enrich_predictions_with_clv(
+        Settings(gbsv_nfl_data_dir=tmp_path), run_dir, predictions, features=this_run
+    )
+    assert predictions[0]["clv"] is not None and float(predictions[0]["clv"]) > 0.0  # type: ignore[arg-type]
