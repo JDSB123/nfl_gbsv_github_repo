@@ -2,9 +2,10 @@
 # deploy_batch_jobs stages (azure-pipelines.yml), using Entra workload identity
 # federation (OIDC) — no stored Azure secrets.
 #
-# SAFETY: deploys run only when the repository variable NFL_DEPLOY_ENABLED is "true".
-# Keep it unset until the Azure DevOps pipeline (nfl-gbsv-ci, definition 12) is
-# disabled, so the two systems never deploy to the live stack at the same time.
+# GitHub Actions is the live deployer (cutover 2026-11-28; the Azure DevOps pipeline
+# nfl-gbsv-ci, definition 12, is disabled). Kill switch: set the repository variable
+# NFL_DEPLOY_ENABLED to "false" to stop deploys without editing this file. Never re-enable
+# the ADO pipeline while this is on: the two systems must never both deploy.
 #
 # Rollback: run this workflow manually with `ref` = the last known-good commit SHA.
 name: deploy
@@ -36,10 +37,20 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.14"
+  # Non-secret deployment coordinates (docs/runbooks/GITHUB_ACTIONS_CUTOVER.md). A
+  # repository variable of the same name overrides each default. AZURE_CLIENT_ID is the
+  # NFL-only Entra app gh-nfl-gbsv-deploy (OIDC, no secret; RG-scoped roles only).
+  AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || 'be3c95c5-c729-405b-b0f4-ce145b1c164b' }}
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID || '18ee0910-417d-4a81-a3f5-7945bdbd5a78' }}
+  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || '3a1a4a94-45a5-4f7c-8ada-97978221052c' }}
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || 'nfl_gbsv_v1.26_az_rg' }}
+  AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME || 'azfnw4mvyt43ca5us' }}
+  AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'centralus' }}
+  AZD_ENV_NAME: ${{ vars.AZD_ENV_NAME || 'nfl-gbsv-v126-dev' }}
 
 jobs:
   ci:
-    if: vars.NFL_DEPLOY_ENABLED == 'true'
+    if: vars.NFL_DEPLOY_ENABLED != 'false'
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ inputs.ref || github.sha }}
@@ -74,21 +85,14 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
 
       - uses: Azure/setup-azd@v2
 
       - name: Deploy validated NFL production code
         env:
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          AZD_ENV_NAME: ${{ vars.AZD_ENV_NAME }}
-          AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
-          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-          AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME }}
           AZD_PREVIEW: "false"
           AZD_SKIP_PROVISION: "true"
           BUILD_SOURCEBRANCH: ${{ github.ref }}
@@ -107,8 +111,6 @@ jobs:
       contents: read
       id-token: write
     env:
-      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-      AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME }}
       EXPECTED_SOURCE_REVISION: ${{ needs.ci.outputs.revision }}
     steps:
       - name: Locate the expected release manifest
@@ -132,9 +134,9 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
 
       - name: Apply versioned SQL observation-store migrations
         run: bash scripts/ado/apply_sql_migrations.sh
@@ -169,13 +171,12 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
 
       - name: Build image and deploy registry, environment and jobs (Bicep)
         env:
-          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           DEPLOYMENT_COMMIT_SHA: ${{ needs.ci.outputs.revision }}
           FUNCTION_PACKAGE: ${{ runner.temp }}/validation/gbsv-nfl-function.zip
         run: bash scripts/ado/deploy_batch_jobs.sh

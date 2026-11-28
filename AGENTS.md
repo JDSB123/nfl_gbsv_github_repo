@@ -3,13 +3,14 @@
 Read `START_HERE.md` first. Its requirements are authoritative.
 
 ## Source of truth
-Migrating to GitHub (owner-directed, 2026-11-28): `https://github.com/JDSB123/nfl_gbsv_github_repo`
-holds the full history imported from Azure DevOps (`gbsv-dashboard/nfl_gbsv_AZDO`, main @ `159ecc6`)
-and is where new work happens. CI runs in GitHub Actions (`.github/workflows/ci.yml`).
-Until the cutover in `docs/runbooks/GITHUB_ACTIONS_CUTOVER.md` is complete, the Azure DevOps
-pipeline `nfl-gbsv-ci` remains the live deployer and `.github/workflows/deploy.yml` stays off
-(`NFL_DEPLOY_ENABLED` unset). Never deploy from both systems at once, and do not commit the same
-change to both repositories.
+GitHub: `https://github.com/JDSB123/nfl_gbsv_github_repo` (owner-directed migration, 2026-11-28).
+It holds the full history imported from Azure DevOps (`gbsv-dashboard/nfl_gbsv_AZDO`, main @
+`159ecc6`). CI runs in GitHub Actions (`.github/workflows/ci.yml`) and deploys go through
+`.github/workflows/deploy.yml` (Entra OIDC, app `gh-nfl-gbsv-deploy`). The Azure DevOps pipeline
+`nfl-gbsv-ci` (definition 12) is disabled and the AZDO repo is frozen at `159ecc6`: do not commit
+to it and never re-enable that pipeline while GitHub deploys are on. Kill switch for GitHub
+deploys: repository variable `NFL_DEPLOY_ENABLED=false`. See
+`docs/runbooks/GITHUB_ACTIONS_CUTOVER.md`.
 
 ## Scope invariant
 NFL only unless explicitly expanded.
