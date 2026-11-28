@@ -58,7 +58,7 @@ def test_publish_stashes_monte_carlo_under_diagnostics() -> None:
     assert pred["ensemble"]["diagnostics"]["monte_carlo_home_points"] == 27.4
 
 
-def test_preview_probs_and_fire_use_normal_not_platt() -> None:
+def test_preview_probs_and_fire_use_calibrated_signal_not_raw_normal() -> None:
     game = {
         "game_id": "g1",
         "week": 9,
@@ -122,7 +122,7 @@ def test_preview_probs_and_fire_use_normal_not_platt() -> None:
             },
         },
         "staking_policy": "PASS_GATE_NOT_MET",
-        # Explicit non-unproven status: fire may bucket the Normal edge. The same
+        # Explicit non-unproven status: fire may bucket the calibrated edge. The same
         # stats ensemble without this status is withheld below (fire 1).
         "projection_validation_status": "VALIDATED_VS_MARKET",
     }
@@ -137,11 +137,16 @@ def test_preview_probs_and_fire_use_normal_not_platt() -> None:
     )
     assert row["lean_vs_market_spread"] == -3.5
     assert row["lean_vs_market_side"] == "home_cover"
-    assert row["probability_source"] == "normal_projection_sigma_2018_2022"
-    assert row["calibration_method"] == "normal_projection_sigma_2018_2022"
-    # Normal cover >> Platt 0.51; fire must follow that Normal edge, not Platt.
-    # A Platt 0.51 vs a 0.50 no-vig market is only a 0.01 edge (fire 1).
-    assert row["home_cover_prob"] is not None and row["home_cover_prob"] > 0.55
+    assert row["probability_source"] == "platt_walk_forward_2018_2022"
+    assert row["calibration_method"] == "platt_walk_forward_2018_2022"
+    assert row["probability_combination"] == "market_logit_plus_calibrated_stats_signal"
+    # 3.5-pt edge: the overconfident raw Normal says ~0.62; the walk-forward calibration
+    # (CAL_COVER a=0.31386, sd=11.75) says sigmoid(0.31386 * 3.5 / 11.75) = 0.5234. At an
+    # even (-110/-110) market the market-anchored value equals the calibrated one.
+    assert row["raw_normal_home_cover_prob_diagnostic"] > 0.6
+    assert row["home_cover_prob"] == pytest.approx(0.5234, abs=1e-4)
+    assert row["stats_calibrated_home_cover_prob"] == row["home_cover_prob"]
+    # The ensemble's own Platt block is still only a diagnostic, never the price.
     assert row["diagnostics"]["platt_home_cover_prob"] == 0.51
     assert row["best_edge_side"] == "home_cover"
     assert row["best_edge_prob"] == row["home_cover_edge_prob"]

@@ -229,7 +229,8 @@ def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
     """Unproven stats ensemble: official fire stays 1; research fire buckets the raw edge."""
     pred = _stats_ensemble_pred()
     preview = build_game_preview(GAME, CELLS, pred)
-    assert preview["best_edge_prob"] >= 0.12
+    # 15.5-pt FG edge: calibrated ~0.10 (raw Normal said ~0.41); still the top bucket.
+    assert preview["best_edge_prob"] >= 0.08
     assert preview["fire_rating"] == 1
     assert preview["research_fire_rating"] == fire(preview["best_edge_prob"]) == 5
     _with_team_total(preview, pred)
@@ -238,9 +239,10 @@ def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
     assert preview["moneyline_fire_rating"] == 1
     assert preview["research_moneyline_fire_rating"] == fire(ml_edge) == 5
     home_edge = preview["home_team_total_over_edge_prob"]
-    assert isinstance(home_edge, float) and home_edge >= 0.12
+    # FG team totals: fitted slope 0.106 (weak skill), so the calibrated edge is small.
+    assert isinstance(home_edge, float) and home_edge > 0
     assert preview["home_team_total_fire_rating"] == 1
-    assert preview["research_home_team_total_fire_rating"] == fire(home_edge) == 5
+    assert preview["research_home_team_total_fire_rating"] == fire(home_edge) >= 2
     assert preview["staking_policy"] == "PASS_GATE_NOT_MET"
 
 
@@ -263,12 +265,12 @@ def test_validated_status_official_fire_matches_research_fire() -> None:
         == fire(ml_edge)
     )
     home_edge = preview["home_team_total_over_edge_prob"]
-    assert isinstance(home_edge, float)
+    assert isinstance(home_edge, float) and home_edge > 0
     assert (
         preview["home_team_total_fire_rating"]
         == preview["research_home_team_total_fire_rating"]
         == fire(home_edge)
-        == 5
+        >= 2
     )
 
 
@@ -338,7 +340,7 @@ def test_qb_block_nulls_research_fire_with_official_fire() -> None:
     _with_team_total(preview, pred)
     assert preview["research_fire_rating"] == 5
     assert preview["research_moneyline_fire_rating"] == 5
-    assert preview["research_home_team_total_fire_rating"] == 5
+    assert (preview["research_home_team_total_fire_rating"] or 0) >= 2
     _apply_qb_integrity({"game": GAME, "prediction": pred, "preview": preview, "cells": []})
     assert preview["best_edge_prob"] is None
     assert preview["fire_rating"] is None
