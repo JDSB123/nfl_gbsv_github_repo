@@ -41,7 +41,12 @@ from gbsv_nfl.models.quality import (
     regression_quality_metrics,
     strict_regression_promotion,
 )
-from gbsv_nfl.pipeline.forecast_weather import load_snapshot, pick_forecast, write_snapshot
+from gbsv_nfl.pipeline.forecast_weather import (
+    FILL_REFRESH_AFTER,
+    load_snapshot,
+    pick_forecast,
+    write_snapshot,
+)
 from gbsv_nfl.pipeline.model_artifacts import (
     _open_blob_container,
     compute_training_data_hash,
@@ -183,7 +188,8 @@ def check_odds_freshness(
 WEATHER_FORECAST_HORIZON = timedelta(days=8)
 
 
-WEATHER_FRESH_AGE = timedelta(hours=6)
+# One freshness age for the pipeline weather stage and the hourly fill refresh.
+WEATHER_FRESH_AGE = FILL_REFRESH_AFTER
 
 
 def weather_fetch_candidates(

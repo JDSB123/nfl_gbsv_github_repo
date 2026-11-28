@@ -56,6 +56,7 @@ class _Obs:
     ingested_at_utc: datetime
     temp: float | None
     wind: float | None
+    source_ref: str | None = None  # raw provider payload this hour was normalized from
 
 
 def _utc(text: str) -> datetime:
@@ -112,6 +113,7 @@ def write_snapshot(
             "ingested_at_utc": o.ingested_at_utc.isoformat(),
             "temp": o.temp,
             "wind": o.wind,
+            **({"source_ref": o.source_ref} if getattr(o, "source_ref", None) else {}),
         }
         for _, o in sorted(latest.items(), key=lambda kv: (kv[0][0], kv[0][1]))
     ]
@@ -132,6 +134,7 @@ def _parse(payload: bytes) -> tuple[datetime, list[_Obs]]:
             ingested_at_utc=_utc(r["ingested_at_utc"]),
             temp=None if r.get("temp") is None else float(r["temp"]),
             wind=None if r.get("wind") is None else float(r["wind"]),
+            source_ref=r.get("source_ref") if isinstance(r.get("source_ref"), str) else None,
         )
         for r in data.get("observations", [])
     ]
@@ -209,7 +212,7 @@ def pick_forecast(
 FILL_BLOB = "weather/forecast_fill/latest.json"
 FILL_MAX_FETCHES = 16  # one NFL week of games; a game is fetched only until covered
 # Re-fetch a usable forecast once it is older than this. Same rule the model pipeline's
-# weather stage applied (model_pipeline.WEATHER_FRESH_AGE), so retiring that pipeline does
+# weather stage applies (model_pipeline.WEATHER_FRESH_AGE is this constant), so retiring it does
 # not freeze forecasts at their first capture.
 FILL_REFRESH_AFTER = timedelta(hours=6)
 FILL_MAX_REFRESHES = 4  # per run; missing forecasts are always fetched first
@@ -260,15 +263,25 @@ def fill_missing_forecasts(
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     existing = load_snapshot(data_dir, now, container)
     summary: dict[str, Any] = {
-        "candidates": 0, "covered": 0, "fetched": 0, "refreshed": 0, "skipped": []
+        "candidates": 0, "covered": 0, "fetched": 0, "refreshed": 0, "attempts": 0,
+        "skipped": [],
     }
     new_rows: list[_Obs] = []
     stale: list[tuple[Any, Any]] = []  # (record, venue) with a usable but old forecast
     rate_limited = False
+    refresh_attempts = 0
 
-    def fetch(record: Any, venue: Any) -> bool:
-        """Fetch one game's kickoff window into ``new_rows``; False on failure."""
+    def fetch(record: Any, venue: Any, *, refresh: bool) -> bool:
+        """Fetch one game's kickoff window into ``new_rows``; False on failure.
+
+        Every call counts as an attempt against the caps, success or not. A stale-cache
+        response (served by the provider after exhausting 429 retries) is old data: it is
+        rejected and stops the run, so it is never stamped with a new ingestion time. On a
+        refresh, an hour without both temp and wind is dropped so it cannot replace a usable
+        observation of that hour.
+        """
         nonlocal rate_limited
+        summary["attempts"] += 1
         game = record.game
         kickoff = game.scheduled_start_utc
         try:
@@ -281,16 +294,24 @@ def fill_missing_forecasts(
             logger.warning("Weather fill fetch failed for %s: %s", game.game_id, error)
             rate_limited = "429" in str(error)
             return False
+        quota = getattr(response, "quota", None)
+        if isinstance(quota, dict) and quota.get("cache") == "stale":
+            summary["skipped"].append({"game_id": game.game_id, "reason": "stale cache (429)"})
+            rate_limited = True
+            return False
         ingested = datetime.now(UTC) if now_utc is None else now
+        raw_ref = getattr(response, "raw_payload_ref", None) or ""
         for hour in normalize_weather_response(
             venue.venue_id,
             getattr(response, "data", response),
-            getattr(response, "raw_payload_ref", None) or "",
+            raw_ref,
             ingested_at_utc=ingested,
         ):
+            if refresh and (hour.temp is None or hour.wind is None):
+                continue
             new_rows.append(
                 _Obs(venue.venue_id, ensure_utc(hour.observed_at_utc, "observed_at_utc"), ingested,
-                     hour.temp, hour.wind)
+                     hour.temp, hour.wind, getattr(hour, "source_ref", None) or raw_ref or None)
             )
         return True
 
@@ -326,30 +347,45 @@ def fill_missing_forecasts(
             ):
                 stale.append((record, venue))
             continue
-        if rate_limited or summary["fetched"] >= max_fetches:
+        if rate_limited or summary["attempts"] >= max_fetches:
             reason = "rate limited" if rate_limited else "fetch cap"
             summary["skipped"].append({"game_id": game.game_id, "reason": reason})
             continue
-        if fetch(record, venue):
+        if fetch(record, venue, refresh=False):
             summary["fetched"] += 1
     for record, venue in stale:
         game_id = record.game.game_id
-        capped = summary["fetched"] >= max_fetches or summary["refreshed"] >= max_refreshes
-        if rate_limited or capped:
-            reason = "rate limited" if rate_limited else "refresh cap"
-            summary["skipped"].append({"game_id": game_id, "reason": reason})
+        if rate_limited:
+            skip_reason: str | None = "rate limited"
+        elif summary["attempts"] >= max_fetches:
+            skip_reason = "fetch cap"
+        elif refresh_attempts >= max_refreshes:
+            skip_reason = "refresh cap"
+        else:
+            skip_reason = None
+        if skip_reason is not None:
+            summary["skipped"].append({"game_id": game_id, "reason": skip_reason})
             continue
-        if fetch(record, venue):
+        refresh_attempts += 1
+        if fetch(record, venue, refresh=True):
             summary["fetched"] += 1
             summary["refreshed"] += 1
     if new_rows:
         prior: list[_Obs] = []
         try:
             payload = container.download_blob(FILL_BLOB)
+        except Exception as error:
+            # A transient read failure must not overwrite the blob with only this run's
+            # rows (that would drop every other stored forecast). Skip; the next run
+            # re-fetches what is still missing or stale.
+            logger.warning("weather fill blob read failed; not overwriting: %s", error)
+            summary["skipped"].append({"reason": "fill blob read failed; not overwritten"})
+            return summary
+        try:
             if payload:
                 prior = _parse(payload)[1]
-        except Exception as error:
-            logger.warning("weather fill blob unreadable; rewriting: %s", error)
+        except (ValueError, KeyError, TypeError) as error:
+            logger.warning("weather fill blob unparseable; rewriting: %s", error)
         stamp = datetime.now(UTC) if now_utc is None else now
         latest: dict[tuple[str, datetime], _Obs] = {}
         for row in [*prior, *new_rows]:
@@ -365,6 +401,7 @@ def fill_missing_forecasts(
                 "ingested_at_utc": o.ingested_at_utc.isoformat(),
                 "temp": o.temp,
                 "wind": o.wind,
+                **({"source_ref": o.source_ref} if o.source_ref else {}),
             }
             for _, o in sorted(latest.items())
         ]
