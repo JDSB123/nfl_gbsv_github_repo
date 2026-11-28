@@ -57,22 +57,33 @@ Nothing is required. Optional additions:
   private repo need GitHub Team or Enterprise.
 - **Branch protection:** a ruleset on `main` requiring the `ci / CI quality and package checks`
   status check.
-- **Overrides:** repository variables that override the `deploy.yml` defaults (`AZURE_CLIENT_ID`,
-  `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, `AZURE_FUNCTION_NAME`,
-  `AZURE_LOCATION`, `AZD_ENV_NAME`).
+- **Overrides:** repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+  `AZURE_SUBSCRIPTION_ID` override the `deploy.yml` defaults. The resource group, Function App,
+  location and azd env are fixed in `deploy.yml`, because the deploy scripts hard-guard them.
+- **Branch policy:** restrict the `nfl-production` environment to the `main` branch. `deploy.yml`
+  already refuses any revision that is not on `main`.
 
 ## 3. Cutover (done 2026-11-28)
 
 1. Both workflows merged to `main`; `ci` is green.
-2. ADO definition 12 `nfl-gbsv-ci` set to `queueStatus=disabled`.
+2. ADO definitions disabled (`queueStatus=disabled`):
+   - 12 `nfl-gbsv-ci`, the old deployer
+   - 57 and 58, the 2026-11-01 one-offs that still had push triggers
+
+   39 `nfl-stats-research` (manual, no production service connection) stays enabled.
 3. `deploy.yml` default-on; merging this change to `main` triggers the first GitHub deploy.
 4. First GitHub deploy (deploy → verify → batch): **pending**. Record the successful run URL
    here once all three stages pass.
 
 ## 4. Rollback
 
-Run **deploy** manually with `ref` set to the last known-good commit SHA. It re-validates
-that commit, redeploys it, and re-verifies it. To return to Azure DevOps instead:
+Run **deploy** manually from `main` with `ref` set to the last known-good commit SHA. The
+commit must be on `main`, or the `guard` job refuses it. The run re-validates the commit,
+redeploys it, and re-verifies it.
+
+Do not merge to `main` until the rollback run has started its deploy job. GitHub keeps only one
+pending run per concurrency group, so a newer push would replace a rollback that is still
+waiting. To return to Azure DevOps instead:
 1. Set `NFL_DEPLOY_ENABLED=false`. This only stops *new* runs: a release that already passed
    the `ci` job keeps going.
 2. Drain GitHub: wait for (or cancel) every queued and in-progress **deploy** run, and confirm

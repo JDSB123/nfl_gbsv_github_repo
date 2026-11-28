@@ -7,7 +7,9 @@
 # NFL_DEPLOY_ENABLED to "false" to stop deploys without editing this file. Never re-enable
 # the ADO pipeline while this is on: the two systems must never both deploy.
 #
-# Rollback: run this workflow manually with `ref` = the last known-good commit SHA.
+# Rollback: run this workflow manually (from main) with `ref` = the last known-good commit
+# SHA on main. Hold pushes to main until it finishes: GitHub keeps one pending run per
+# concurrency group, so a newer push would replace a still-pending rollback.
 name: deploy
 
 on:
@@ -37,23 +39,56 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.14"
-  # Non-secret deployment coordinates (docs/runbooks/GITHUB_ACTIONS_CUTOVER.md). A
-  # repository variable of the same name overrides each default. AZURE_CLIENT_ID is the
-  # NFL-only Entra app gh-nfl-gbsv-deploy (OIDC, no secret; RG-scoped roles only).
+  # Non-secret identity coordinates (docs/runbooks/GITHUB_ACTIONS_CUTOVER.md); a repository
+  # variable of the same name overrides each. AZURE_CLIENT_ID is the NFL-only Entra app
+  # gh-nfl-gbsv-deploy (OIDC, no secret; RG-scoped roles only).
   AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || 'be3c95c5-c729-405b-b0f4-ce145b1c164b' }}
   AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID || '18ee0910-417d-4a81-a3f5-7945bdbd5a78' }}
   AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || '3a1a4a94-45a5-4f7c-8ada-97978221052c' }}
-  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || 'nfl_gbsv_v1.26_az_rg' }}
-  AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME || 'azfnw4mvyt43ca5us' }}
-  AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'centralus' }}
-  AZD_ENV_NAME: ${{ vars.AZD_ENV_NAME || 'nfl-gbsv-v126-dev' }}
+  # Fixed targets, not overridable: deploy_production.sh / deploy_batch_jobs.sh hard-guard
+  # this resource group and azd resolves the Function App from azure.yaml, so an override
+  # would only split the deploy and verify paths.
+  AZURE_RESOURCE_GROUP: nfl_gbsv_v1.26_az_rg
+  AZURE_FUNCTION_NAME: azfnw4mvyt43ca5us
+  AZURE_LOCATION: centralus
+  AZD_ENV_NAME: nfl-gbsv-v126-dev
 
 jobs:
+  # Only reviewed code reaches production: the workflow must run from main, and the
+  # requested revision (push SHA or the dispatch `ref`) must already be on main.
+  guard:
+    name: Only revisions already on main may deploy
+    if: vars.NFL_DEPLOY_ENABLED != 'false' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          REQUESTED: ${{ inputs.ref || github.sha }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --verify --quiet "${REQUESTED}^{commit}" \
+            || git rev-parse --verify --quiet "origin/${REQUESTED}^{commit}" || true)"
+          if [[ -z "$sha" ]]; then
+            echo "::error::cannot resolve '${REQUESTED}' to a commit"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::${sha} is not on main; refusing to deploy unreviewed code"; exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Deploying ${sha} (on main)." >> "$GITHUB_STEP_SUMMARY"
+
   ci:
-    if: vars.NFL_DEPLOY_ENABLED != 'false'
+    needs: guard
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ inputs.ref || github.sha }}
+      ref: ${{ needs.guard.outputs.sha }}
 
   deploy:
     name: Deploy the validated package with azd
