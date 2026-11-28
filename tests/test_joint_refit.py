@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import importlib.util
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from gbsv_nfl.models import joint_refit, stats_ensemble, stats_joint, stats_joint_coefs
+from gbsv_nfl.models import (
+    joint_refit,
+    stats_ensemble,
+    stats_joint,
+    stats_joint_coefs,
+    stats_qb_adjust,
+)
 
 
 def _frame(seed: int = 7, per_season: int = 60) -> pd.DataFrame:
@@ -36,6 +45,9 @@ def _frame(seed: int = 7, per_season: int = 60) -> pd.DataFrame:
             rec["total_line"] = round(float(total + rng.normal(0, 2)) * 2) / 2
             rec["stacked"] = rec["qbadj_margin"] = rec["v4"] = 0.0
             rec["v3_total"] = rec["qbadj_total"] = 0.0
+            rec["qbadj_qb_value_diff"] = float(rng.normal(0, 0.1))
+            rec["qbadj_qb_value_sum"] = float(rng.normal(0, 0.1))
+            rec["qbadj_backup_sum"] = float(rng.integers(0, 2))
             rows.append(rec)
     return pd.DataFrame(rows)
 
@@ -179,3 +191,113 @@ def test_coefficient_diff_lists_terms_from_both_sides() -> None:
     assert diff == {
         "b": {"x": {"refit": 1.0, "committed": 0.0}, "y": {"refit": 0.0, "committed": 2.0}}
     }
+
+
+def test_served_projection_applies_the_affine_production_qb_adjustment() -> None:
+    frame = pd.DataFrame(
+        {"qbadj_qb_value_diff": [0.12], "qbadj_qb_value_sum": [-0.05], "qbadj_backup_sum": [1.0]}
+    )
+    want_m, want_t, _ = stats_qb_adjust.adjust(
+        4.0, 47.0, qb_margin=(0.12, 0.0), qb_total=(-0.05, 0.0), backup=(1.0, 0.0)
+    )
+    assert joint_refit._served_margin(frame, np.array([4.0]))[0] == pytest.approx(want_m)
+    assert joint_refit._served_total(frame, np.array([47.0]))[0] == pytest.approx(want_t)
+
+
+def test_cover_calibration_uses_a_nested_walk_forward_stack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack_fits: list[tuple[int, ...]] = []
+    real = joint_refit.fit_ridge
+
+    def spy(frame: pd.DataFrame, columns: Any, *args: Any, **kwargs: Any) -> Any:
+        if "enet" in columns:
+            stack_fits.append(tuple(sorted(frame["season"].unique())))
+        return real(frame, columns, *args, **kwargs)
+
+    monkeypatch.setattr(joint_refit, "fit_ridge", spy)
+    result = joint_refit.refit(_frame())
+    folds = result.config.fold_seasons
+    assert tuple(folds) in stack_fits  # the pooled stack that is served
+    for season in folds[1:]:
+        assert tuple(range(folds[0], season)) in stack_fits
+    first = result.oof[result.oof["season"] == folds[0]]
+    assert first["cal_stacked"].isna().all()
+    later = result.oof[result.oof["season"] > folds[0]]
+    assert later["cal_stacked"].notna().all()
+
+
+def test_attach_outcomes_rejects_duplicate_and_unmatched_games() -> None:
+    games = pd.DataFrame(
+        {"game_id": ["g1", "g1"], **{c: [1, 2] for c in joint_refit.OUTCOME_COLUMNS}}
+    )
+    with pytest.raises(ValueError, match="repeats game_id"):
+        joint_refit.attach_outcomes(pd.DataFrame({"game_id": ["g1"]}), games)
+    games = games.iloc[:1]
+    with pytest.raises(ValueError, match="not in the games table"):
+        joint_refit.attach_outcomes(pd.DataFrame({"game_id": ["g1", "g9"]}), games)
+    with pytest.raises(ValueError, match="repeats game_id"):
+        joint_refit.attach_outcomes(pd.DataFrame({"game_id": ["g1", "g1"]}), games)
+
+
+def test_refit_rejects_games_without_results() -> None:
+    frame = _frame()
+    frame.loc[0, "result"] = np.nan
+    with pytest.raises(ValueError, match="without a final result"):
+        joint_refit.refit(frame)
+
+
+def test_validate_coverage_rejects_partial_replays() -> None:
+    games = pd.DataFrame(
+        {
+            "game_id": ["a", "b", "c", "p"],
+            "season": [2020, 2020, 2020, 2020],
+            "game_type": ["REG", "REG", "SB", "REG"],
+            "result": [3, -7, 1, np.nan],
+        }
+    )
+    full = pd.DataFrame({"game_id": ["a", "b", "c"], "season": [2020] * 3})
+    assert joint_refit.validate_coverage(full, games, [2020]) == {2020: 3}
+    with pytest.raises(ValueError, match="season 2020"):
+        joint_refit.validate_coverage(full.iloc[:2], games, [2020])
+    with pytest.raises(ValueError, match="season 2020"):
+        joint_refit.validate_coverage(
+            pd.concat([full, pd.DataFrame({"game_id": ["p"], "season": [2020]})]), games, [2020]
+        )
+
+
+def _fit_joint_module() -> Any:
+    path = Path(__file__).resolve().parents[1] / "scripts" / "fit" / "fit_joint.py"
+    spec = importlib.util.spec_from_file_location("fit_joint_script", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_publish_swaps_in_a_complete_artifact_set(tmp_path: Path) -> None:
+    publish = _fit_joint_module()._publish
+    out = tmp_path / "refit"
+    out.mkdir()
+    (out / "stale.json").write_text("{}")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"games.csv": {}}')
+    publish(out, {"coefficients.json": {"a": 1}, "results.json": {"b": 2}}, manifest)
+    assert sorted(p.name for p in out.iterdir()) == [
+        "coefficients.json",
+        "nflverse_manifest.json",
+        "results.json",
+    ]
+    assert json.loads((out / "results.json").read_text()) == {"b": 2}
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
+
+
+def test_publish_failure_keeps_the_previous_artifacts(tmp_path: Path) -> None:
+    publish = _fit_joint_module()._publish
+    out = tmp_path / "refit"
+    out.mkdir()
+    (out / "results.json").write_text('{"old": true}')
+    with pytest.raises(FileNotFoundError):
+        publish(out, {"results.json": {"new": True}}, tmp_path / "missing_manifest.json")
+    assert json.loads((out / "results.json").read_text()) == {"old": True}
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []

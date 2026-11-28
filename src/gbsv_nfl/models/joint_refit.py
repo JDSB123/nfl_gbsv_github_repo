@@ -6,14 +6,19 @@ repo. This module refits them from the per-game feature table that
 ``scripts/research/score_gap/backtest_joint.py`` writes (production ``predict`` replayed week by
 week on data strictly before each week), with the documented protocol:
 
-* v4 margin: ridge alpha=100 on its 9 inputs, raw scale.
-* elastic-net margin: alpha=1, l1_ratio=0.5, raw scale, over every joint feature the
-  production path emits.
+* v4 margin: ridge alpha=100 on its 9 inputs.
+* elastic-net margin: alpha=1, l1_ratio=0.5, over every joint feature the production path emits.
+* Both, and every other penalized fit here, put the penalty on z-scored inputs (population sd)
+  and report coefficients on the raw input scale (see ``_standardized_fit``).
 * stack: ridge alpha=1 on walk-forward out-of-fold [elastic net, v4]. Folds are expanding: the
   fold for season Y is fit on train seasons < Y only.
 * v3 total: ridge alpha=100 on the 12 TOTAL_V3 inputs.
-* calibration: slope-only Platt ``p = sigmoid(a * edge / sd)`` on out-of-fold edges (served
+* calibration: slope-only Platt ``p = sigmoid(a * edge / sd)`` on out-of-sample edges (served
   projection minus the closing line), pushes excluded, the same fixed ``sd`` as production.
+  The served projection applies the production QB-value adjustment (``stats_qb_adjust``,
+  affine in the base projection) to each refit base. Cover edges use a nested walk-forward
+  stack (the stack for fold Y is fit on out-of-fold rows of folds < Y), so the first fold
+  contributes no cover-calibration rows.
 
 Closing lines (``spread_line`` / ``total_line``) are used ONLY for calibration and evaluation,
 never as model inputs. The final fit uses train seasons only; test seasons are scored once.
@@ -30,7 +35,7 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import ElasticNet, Ridge  # type: ignore[import-untyped]
 
-from gbsv_nfl.models import stats_ensemble, stats_joint_coefs
+from gbsv_nfl.models import stats_ensemble, stats_joint_coefs, stats_qb_adjust
 
 # v4 input -> backtest column (the v4 formula in stats_ensemble.predict).
 V4_INPUTS: dict[str, str] = {
@@ -45,6 +50,7 @@ V4_INPUTS: dict[str, str] = {
     "continuity": "f_cont_d",
 }
 TOTAL_INPUTS: tuple[str, ...] = tuple(k for k in stats_joint_coefs.TOTAL_V3 if k != "intercept")
+GAME_TYPES: tuple[str, ...] = ("REG", "WC", "DIV", "CON", "SB")
 OUTCOME_COLUMNS: tuple[str, ...] = (
     "home_score",
     "away_score",
@@ -70,6 +76,8 @@ class RefitConfig:
 
     def __post_init__(self) -> None:
         train, folds, test = set(self.train_seasons), set(self.fold_seasons), set(self.test_seasons)
+        if len(self.fold_seasons) < 2 or list(self.fold_seasons) != sorted(folds):
+            raise ValueError("need at least two distinct, ascending fold seasons")
         if not folds <= train:
             raise ValueError("fold seasons must be train seasons")
         if train & test:
@@ -126,9 +134,40 @@ def attach_outcomes(features: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame
     missing = [c for c in ("game_id", *OUTCOME_COLUMNS) if c not in games.columns]
     if missing:
         raise ValueError(f"games table is missing columns: {missing}")
-    keep = games.loc[:, ["game_id", *OUTCOME_COLUMNS]].drop_duplicates("game_id")
-    merged = features.merge(keep, on="game_id", how="left", validate="one_to_one")
-    return merged
+    for name, table in (("games", games), ("feature", features)):
+        dup = table["game_id"][table["game_id"].duplicated()]
+        if not dup.empty:
+            raise ValueError(f"{name} table repeats game_id: {sorted(set(dup))[:5]}")
+    keep = games.loc[:, ["game_id", *OUTCOME_COLUMNS]]
+    merged = features.merge(keep, on="game_id", how="left", validate="one_to_one", indicator=True)
+    unmatched = merged.loc[merged["_merge"] != "both", "game_id"]
+    if not unmatched.empty:
+        raise ValueError(
+            f"{len(unmatched)} replay games are not in the games table: {sorted(unmatched)[:5]}"
+        )
+    return merged.drop(columns="_merge")
+
+
+def validate_coverage(
+    features: pd.DataFrame, games: pd.DataFrame, seasons: Sequence[int]
+) -> dict[int, int]:
+    """Every completed game of each season must be in the replay, and nothing else.
+
+    Rejects partial or stale replay tables instead of silently fitting fewer games.
+    Returns games per season.
+    """
+    done = games[games["game_type"].isin(GAME_TYPES) & games["result"].notna()]
+    counts: dict[int, int] = {}
+    for season in seasons:
+        want = set(done.loc[done["season"] == season, "game_id"])
+        have = set(features.loc[features["season"] == season, "game_id"])
+        if want != have:
+            raise ValueError(
+                f"season {season}: replay covers {len(have)} games, schedule has {len(want)} "
+                f"completed (missing {sorted(want - have)[:3]}, extra {sorted(have - want)[:3]})"
+            )
+        counts[int(season)] = len(have)
+    return counts
 
 
 def _xy(frame: pd.DataFrame, columns: Sequence[str]) -> np.ndarray[Any, Any]:
@@ -199,14 +238,25 @@ def _platt(edge: np.ndarray[Any, Any], a: float, sd: float) -> np.ndarray[Any, A
 
 
 def _served_margin(frame: pd.DataFrame, stacked: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """Stacked margin plus the recorded production QB-value adjustment (what the board serves)."""
-    delta = np.asarray(frame["qbadj_margin"] - frame["stacked"], dtype=float)
-    return np.asarray(stacked, dtype=float) + delta
+    """Apply the production QB-value adjustment (``stats_qb_adjust.adjust``) to a base margin,
+    using the QB-value inputs the replay recorded for each game."""
+    m = stats_qb_adjust.MARGIN_STACK
+    qb_diff = np.asarray(frame["qbadj_qb_value_diff"], dtype=float)
+    out: np.ndarray[Any, Any] = (
+        m["intercept"] + m["margin"] * np.asarray(stacked, dtype=float) + m["qb_diff"] * qb_diff
+    )
+    return out
 
 
 def _served_total(frame: pd.DataFrame, total: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    delta = np.asarray(frame["qbadj_total"] - frame["v3_total"], dtype=float)
-    return np.asarray(total, dtype=float) + delta
+    t = stats_qb_adjust.TOTAL_STACK
+    out: np.ndarray[Any, Any] = (
+        t["intercept"]
+        + t["total"] * np.asarray(total, dtype=float)
+        + t["qb_sum"] * np.asarray(frame["qbadj_qb_value_sum"], dtype=float)
+        + t["backup_sum"] * np.asarray(frame["qbadj_backup_sum"], dtype=float)
+    )
+    return out
 
 
 def _cover_sample(frame: pd.DataFrame, margin: np.ndarray[Any, Any]) -> tuple[Any, Any]:
@@ -232,6 +282,9 @@ def _require(frame: pd.DataFrame) -> None:
         "season",
         "qbadj_margin",
         "qbadj_total",
+        "qbadj_qb_value_diff",
+        "qbadj_qb_value_sum",
+        "qbadj_backup_sum",
         "stacked",
         "v4",
         "v3_total",
@@ -248,7 +301,9 @@ def refit(frame: pd.DataFrame, config: RefitConfig | None = None) -> RefitResult
     """Refit v4, elastic net, stack, v3 total and the Platt slopes; score the test seasons once."""
     config = config or RefitConfig()
     _require(frame)
-    data = frame[frame["result"].notna()].copy()
+    if frame["result"].isna().any():
+        raise ValueError("feature table has games without a final result")
+    data = frame.copy()
     train = data[data["season"].isin(config.train_seasons)]
     test = data[data["season"].isin(config.test_seasons)].copy()
     if train.empty or test.empty:
@@ -271,10 +326,22 @@ def refit(frame: pd.DataFrame, config: RefitConfig | None = None) -> RefitResult
         oof_parts.append(fold)
     oof = pd.concat(oof_parts, ignore_index=True)
 
-    stack = fit_ridge(oof, {"enet": "oof_enet", "v4": "oof_v4"}, "result", config.stack_alpha)
-    oof["oof_stacked"] = stack.predict(oof, {"enet": "oof_enet", "v4": "oof_v4"})
+    stack_cols = {"enet": "oof_enet", "v4": "oof_v4"}
+    stack = fit_ridge(oof, stack_cols, "result", config.stack_alpha)
+    oof["oof_stacked"] = stack.predict(oof, stack_cols)
+    # Nested walk-forward stack for the cover calibration: fold Y's stacked margin comes from a
+    # stack fit on out-of-fold rows of earlier folds only, so no calibration edge is in-sample.
+    oof["cal_stacked"] = np.nan
+    for season in config.fold_seasons[1:]:
+        earlier = oof["season"] < season
+        nested = fit_ridge(oof[earlier], stack_cols, "result", config.stack_alpha)
+        rows = oof["season"] == season
+        oof.loc[rows, "cal_stacked"] = nested.predict(oof[rows], stack_cols)
+    cal_rows = oof[oof["cal_stacked"].notna()]
 
-    cover_edge, cover_won = _cover_sample(oof, _served_margin(oof, oof["oof_stacked"].to_numpy()))
+    cover_edge, cover_won = _cover_sample(
+        cal_rows, _served_margin(cal_rows, cal_rows["cal_stacked"].to_numpy())
+    )
     over_edge, over_won = _over_sample(oof, _served_total(oof, oof["oof_total"].to_numpy()))
     cal_cover_a = fit_platt_slope(cover_edge, cover_won, config.cover_sd)
     cal_over_a = fit_platt_slope(over_edge, over_won, config.over_sd)
@@ -324,6 +391,11 @@ def _metrics(r: RefitResult) -> dict[str, Any]:
     return {
         "n_train_games": r.n_train,
         "n_oof_games": len(r.oof),
+        "n_cover_calibration_games": int(r.oof["cal_stacked"].notna().sum()),
+        "cover_calibration_seasons": sorted(
+            int(x) for x in r.oof.loc[r.oof["cal_stacked"].notna(), "season"].unique()
+        ),
+        "fitted_slopes": {"cover_a": round(r.cal_cover_a, 5), "over_a": round(r.cal_over_a, 5)},
         "n_test_games": len(t),
         "test_seasons": test_seasons,
         "margin_mae": mae_block(

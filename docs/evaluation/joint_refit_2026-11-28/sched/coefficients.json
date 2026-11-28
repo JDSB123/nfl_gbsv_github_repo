@@ -1,5 +1,5 @@
 {
-  "model_id": "stats_joint_v1_refit_2026_11_28",
+  "model_id": "stats_joint_v1_refit_2026_11_28_sched",
   "coefficients": {
     "v4": {
       "intercept": 0.2542,
@@ -62,12 +62,12 @@
       "cont_s": 1.757471
     },
     "cal_cover": {
-      "a": 0.19097,
+      "a": 0.13562,
       "b": 0.0,
       "sd": 11.75
     },
     "cal_over": {
-      "a": 0.17693,
+      "a": 0.40863,
       "b": 0.0,
       "sd": 13.5
     }

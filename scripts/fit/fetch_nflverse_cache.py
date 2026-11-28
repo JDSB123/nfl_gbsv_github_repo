@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -42,16 +43,19 @@ def targets(first: int, last: int) -> dict[str, str]:
 
 
 def fetch(url: str, dest: Path, attempts: int = 4) -> None:
-    tmp = dest.with_suffix(dest.suffix + ".part")
+    # Unique temp name per process, renamed into place only when complete, so concurrent runs
+    # sharing a cache never read or clobber each other's partial downloads.
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.part")
     for i in range(attempts):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "gbsv-nfl-fit/1"})
             with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as fh:
                 while chunk := resp.read(1 << 20):
                     fh.write(chunk)
-            tmp.replace(dest)
+            os.replace(tmp, dest)
             return
         except Exception as error:  # retry transient network errors
+            tmp.unlink(missing_ok=True)
             if i == attempts - 1:
                 raise
             print(f"retry {url}: {error}", file=sys.stderr)
@@ -81,7 +85,10 @@ def main() -> None:
             print("fetch", name, flush=True)
             fetch(url, dest)
         manifest[name] = {"url": url, "bytes": dest.stat().st_size, "sha256": sha256(dest)}
-    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    out = args.out / "manifest.json"
+    tmp = out.with_name(f".manifest.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2) + "\n")
+    os.replace(tmp, out)
     print(f"{len(manifest)} files in {args.out}")
 
 

@@ -132,7 +132,9 @@ def elo_row(r: GameRow, venue) -> EloRow:
 
 
 def depth_proxy(qb_eff, season: int, week: int) -> dict[str, tuple[str, ...]]:
-    """Team -> QBs ordered by dropbacks over the prior 8 team-weeks (depth chart proxy)."""
+    """Team -> QBs ordered by dropbacks before (season, week), within 26 compressed schedule
+    weeks (season * 18 + week; about a season and a half). The long window keeps backups who
+    have not played recently in the ranking; it is a depth-chart proxy for blind/pregame modes."""
     acc: dict[str, dict[str, float]] = {}
     for q in qb_eff:
         if (q.season, q.week) < (season, week) and (season - q.season) * 18 + week - q.week <= 26:
@@ -281,7 +283,12 @@ def main() -> None:
                 rec[f"f_{k}"] = v
             out.append(rec)
         print(s, w, len(P), round(time.time() - t0, 1), flush=True)
-    pd.DataFrame(out).to_csv(f"{args.out}/bt_{args.mode}_{s}.csv", index=False)
+    # Publish atomically (unique temp file + rename) so an interrupted or concurrent run never
+    # leaves a readable partial table behind.
+    final = Path(args.out) / f"bt_{args.mode}_{s}.csv"
+    tmp = final.with_name(f".{final.name}.{os.getpid()}.tmp")
+    pd.DataFrame(out).to_csv(tmp, index=False)
+    os.replace(tmp, final)
 
 
 if __name__ == "__main__":

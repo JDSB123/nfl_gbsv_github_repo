@@ -10,9 +10,11 @@ The serving metadata explicitly requires revalidation before new performance cla
 
 In-repo refit (2026-11-28): src/gbsv_nfl/models/joint_refit.py, run end to end with
 scripts/fit/run_joint_refit.sh. Penalties are on standardized inputs; coefficients are on the
-raw scale. Under the current GSIS QB joins it reproduces these blocks closely, and these values
-replay to the documented 2023-25 holdout (stacked margin MAE 10.103). The refit is not better
-out of sample, so these values stay. See docs/evaluation/joint_refit_2026-11-28/REPORT.md.
+raw scale. Under the current GSIS QB joins it reproduces these blocks closely. These values
+replay to the documented 2023-25 holdout (stacked margin MAE 10.103) only with hindsight
+inputs (actual starters, observed weather). On point-in-time inputs the stacked MAE is 10.152
+and the closing line is 9.786. The refit is not materially better, so these values stay. See
+docs/evaluation/joint_refit_2026-11-28/REPORT.md.
 """
 
 from __future__ import annotations
