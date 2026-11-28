@@ -46,7 +46,7 @@ fi
 
 echo "Using azd version: $(azd version | tr '\n' ' ')"
 
-# In CI, authenticate azd explicitly from the AzureCLI task context.
+# In CI, authenticate azd explicitly: Azure Pipelines (AzureCLI task) or GitHub Actions (OIDC).
 if [[ -n "${servicePrincipalId:-}" && -n "${tenantId:-}" ]]; then
   if ! azd auth login \
     --client-id "$servicePrincipalId" \
@@ -64,6 +64,14 @@ if [[ -n "${servicePrincipalId:-}" && -n "${tenantId:-}" ]]; then
       exit 1
     fi
   fi
+elif [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${AZURE_CLIENT_ID:-}" && -n "${AZURE_TENANT_ID:-}" ]]; then
+  # GitHub Actions: exchange the job's OIDC token (permissions: id-token: write)
+  # for the Entra app's workload identity federation credential.
+  azd auth login \
+    --client-id "$AZURE_CLIENT_ID" \
+    --tenant-id "$AZURE_TENANT_ID" \
+    --federated-credential-provider github \
+    --no-prompt
 elif ! azd auth login --check-status >/dev/null 2>&1; then
   echo "azd has no active authentication context." >&2
   exit 1

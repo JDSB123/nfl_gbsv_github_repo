@@ -1,0 +1,200 @@
+# GitHub Actions port of the Azure DevOps deploy_production -> verify_production ->
+# deploy_batch_jobs stages (azure-pipelines.yml), using Entra workload identity
+# federation (OIDC) — no stored Azure secrets.
+#
+# SAFETY: deploys run only when the repository variable NFL_DEPLOY_ENABLED is "true".
+# Keep it unset until the Azure DevOps pipeline (nfl-gbsv-ci, definition 12) is
+# disabled, so the two systems never deploy to the live stack at the same time.
+#
+# Rollback: run this workflow manually with `ref` = the last known-good commit SHA.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA / branch / tag to deploy (rollback = last known-good SHA)
+        type: string
+        required: false
+        default: ""
+      skip_batch:
+        description: Skip the ACA batch image build + job roll
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  ci:
+    if: vars.NFL_DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+
+  deploy:
+    name: Deploy the validated package with azd
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: nfl-production
+    # Mirrors the ADO Exclusive Lock (runLatest): one live-stack writer at a time,
+    # and a newer pending run supersedes an older pending one.
+    concurrency:
+      group: nfl-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REVISION: ${{ needs.ci.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.ci.outputs.revision }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          allow-prereleases: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation
+          path: ${{ runner.temp }}/validation
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: Azure/setup-azd@v2
+
+      - name: Deploy validated NFL production code
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZD_ENV_NAME: ${{ vars.AZD_ENV_NAME }}
+          AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME }}
+          AZD_PREVIEW: "false"
+          AZD_SKIP_PROVISION: "true"
+          BUILD_SOURCEBRANCH: ${{ github.ref }}
+          FUNCTION_PACKAGE: ${{ runner.temp }}/validation/gbsv-nfl-function.zip
+          DEPLOYMENT_COMMIT_SHA: ${{ needs.ci.outputs.revision }}
+        run: bash scripts/ado/deploy_production.sh
+
+  verify:
+    name: Verify release identity, scope, predictions, and quote freshness
+    needs: [ci, deploy]
+    runs-on: ubuntu-24.04
+    # Bounded 30-min migration step + 90-min writer wait + setup and verification.
+    timeout-minutes: 150
+    environment: nfl-production
+    concurrency:
+      group: nfl-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_FUNCTION_NAME: ${{ vars.AZURE_FUNCTION_NAME }}
+      EXPECTED_SOURCE_REVISION: ${{ needs.ci.outputs.revision }}
+    steps:
+      - name: Locate the expected release manifest
+        run: echo "EXPECTED_RELEASE_MANIFEST=$RUNNER_TEMP/validation/gbsv-nfl-function.manifest.json" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.ci.outputs.revision }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          allow-prereleases: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation
+          path: ${{ runner.temp }}/validation
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Apply versioned SQL observation-store migrations
+        run: bash scripts/ado/apply_sql_migrations.sh
+
+      - name: Rebuild the release board from stored odds without capture
+        run: bash scripts/ado/refresh_release_board.sh
+
+      - name: Verify deployed function endpoints
+        run: bash scripts/ado/verify_postdeploy.sh
+
+  batch:
+    name: Build the batch image in ACR and roll the ACA jobs
+    needs: [ci, verify]
+    if: ${{ !inputs.skip_batch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: nfl-production
+    concurrency:
+      group: nfl-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.ci.outputs.revision }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation
+          path: ${{ runner.temp }}/validation
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build image and deploy registry, environment and jobs (Bicep)
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          DEPLOYMENT_COMMIT_SHA: ${{ needs.ci.outputs.revision }}
+          FUNCTION_PACKAGE: ${{ runner.temp }}/validation/gbsv-nfl-function.zip
+        run: bash scripts/ado/deploy_batch_jobs.sh
+
+  rollback-notice:
+    name: Rollback guidance
+    needs: [ci, deploy, verify]
+    if: ${{ always() && (needs.deploy.result == 'failure' || needs.verify.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          {
+            echo "## Deployment or post-deploy verification failed"
+            echo "Follow docs/runbooks/DEPLOYMENT.md rollback guidance."
+            echo "To roll back: run the **deploy** workflow manually with \`ref\` = the last known-good commit SHA."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::NFL deploy/verify failed for ${{ needs.ci.outputs.revision }} — see the run summary for rollback steps."
+          exit 1

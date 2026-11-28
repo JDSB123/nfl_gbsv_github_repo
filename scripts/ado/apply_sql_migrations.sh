@@ -32,5 +32,6 @@ sys.exit(0 if body.get("index_ready") else 1)
 PY
   sleep 5
 done
-echo "##vso[task.logissue type=warning]readiness_index not complete within ${budget}s; it resumes next release." >&2
+msg="readiness_index not complete within ${budget}s; it resumes next release."
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then echo "::warning::${msg}" >&2; else echo "##vso[task.logissue type=warning]${msg}" >&2; fi
 exit 0
