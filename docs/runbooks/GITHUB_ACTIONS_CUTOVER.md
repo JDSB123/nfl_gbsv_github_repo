@@ -42,17 +42,23 @@ the whole subscription.
 | Role: Role Based Access Control Administrator, **conditioned** | scope `nfl_gbsv_v1.26_az_rg` (assignment `dfbeb750-61a5-4c06-b79b-ca4a4ae07e54`). It may only assign or remove **Container Apps Jobs Operator** (`b9a307c4-…`) and **AcrPull** (`7f951dda-…`), the two roles `infra/aca/*.bicep` assign. |
 
 **Subject format.** GitHub issues this repo's OIDC tokens with the immutable subject format
-`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>`. Owner id `202198339` and repo id
-`1361765188` stay fixed if the repo is renamed or transferred. A credential that uses only the
-`repo:<owner>/<repo>` names fails with AADSTS700213. When you add an environment (for example
-`nfl-infra`), create its credential in the immutable format.
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>`. For this repo the owner id is
+`202198339` and the repo id is `1361765188`, and a credential that uses only the
+`repo:<owner>/<repo>` names fails with AADSTS700213.
+- **Rename:** the ids do not change, so the credential keeps working.
+- **Transfer to another owner:** the owner (name and id) changes, so add a credential with the
+  new subject before or right after the transfer, or `azure/login` fails. The run log of the
+  failing login prints the exact subject to use.
+
+When you add an environment, create its credential in this same format.
 
 The identity has no access outside the NFL resource group. If a future Bicep change assigns
 a different role, widen the condition on assignment `dfbeb750-…`. A deploy without that
 change fails with `AuthorizationFailed`.
 
 If you add an `infra.yml` what-if/apply workflow, add a federated credential for its
-environment (for example `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-infra`).
+environment, for example
+`repo:JDSB123@202198339/nfl_gbsv_github_repo@1361765188:environment:nfl-infra`.
 
 To remove everything: delete the app registration `gh-nfl-gbsv-deploy`. That removes the
 service principal and the federated credential; then delete the two role assignments above.
@@ -78,7 +84,8 @@ Nothing is required. Optional additions:
    - 57 and 58, the 2026-11-01 one-offs that still had push triggers
 
    39 `nfl-stats-research` (manual, no production service connection) stays enabled.
-3. `deploy.yml` default-on; merging this change to `main` triggers the first GitHub deploy.
+3. `deploy.yml` made default-on (PR #3). Its merge to `main` triggered the first GitHub deploy,
+   recorded below.
 4. First GitHub deploy: **succeeded** 2026-11-28, run
    https://github.com/JDSB123/nfl_gbsv_github_repo/actions/runs/46187357096 (`main` @ `9c4ef39`).
    - Attempt 1 failed at `azure/login` and never reached Azure (AADSTS700213). See the
