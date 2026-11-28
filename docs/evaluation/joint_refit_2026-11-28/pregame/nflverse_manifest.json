@@ -1,0 +1,197 @@
+{
+  "games.csv": {
+    "url": "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv",
+    "bytes": 2192521,
+    "sha256": "4b8bcf1147c4c2bacba4b3116ca897a2ea0ff5144cb42c6702f9513b29673ebd"
+  },
+  "qbr_week_level.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/espn_data/qbr_week_level.csv.gz",
+    "bytes": 351294,
+    "sha256": "9100af1af44a47bcc6a110443560be1fc3e0be8fd7d5944f13f7233a692297c2"
+  },
+  "ngs_passing.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/nextgen_stats/ngs_passing.csv.gz",
+    "bytes": 619100,
+    "sha256": "49dd0615ae0123fbb0e487127f1423898f61f671e5149d7ed33ff502403fc0f0"
+  },
+  "pbp_2014.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2014.csv.gz",
+    "bytes": 18894334,
+    "sha256": "4eec3abdc7e240cb138782b9146decba053ba003d1f35f7b18df0bfe5859da3b"
+  },
+  "snap_counts_2014.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2014.csv",
+    "bytes": 2156558,
+    "sha256": "84540709d9483552185c8ca3ef30b2f66fb94b30c3e6c21e7a27205f337f21d3"
+  },
+  "injuries_2014.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2014.csv",
+    "bytes": 692574,
+    "sha256": "e675fd5d86c3451d76e7c5d530095db1641347eb3f9796c9a30dd7a75e3ba634"
+  },
+  "pbp_2015.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2015.csv.gz",
+    "bytes": 19129016,
+    "sha256": "110fd640ed1c37c01e8c9172b4dc5dd06f3054af5bd82a32523f7c7cce900f01"
+  },
+  "snap_counts_2015.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2015.csv",
+    "bytes": 2155797,
+    "sha256": "841496252ada825c3c50d3ba9b4b26d3f4fabd0fedc5fb44f286ddaaa5bdb7e0"
+  },
+  "injuries_2015.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2015.csv",
+    "bytes": 715948,
+    "sha256": "fbca54ef42594cc52facc0d8c8dd74802b812771b9e33032e44ae8c7e21b0360"
+  },
+  "pbp_2016.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2016.csv.gz",
+    "bytes": 18724523,
+    "sha256": "07b7891c8423b5be02f51210c18b0ed30f41d5ee295552750fde811922428b85"
+  },
+  "snap_counts_2016.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2016.csv",
+    "bytes": 2157110,
+    "sha256": "a778e24e9eb665ffe8f16093b03c5a263dca0250b3aa92bd6002f61f534bea59"
+  },
+  "injuries_2016.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2016.csv",
+    "bytes": 674980,
+    "sha256": "504e05968cb9c54ddc730fd9b6e7d1dd16a62db8029cc784d3d7bafcea7ff7cb"
+  },
+  "pbp_2017.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2017.csv.gz",
+    "bytes": 18455773,
+    "sha256": "7e8fd25fff875bfe2712da4d0f8e0d2d23e29ade8ee6fadde65d01faeaa95128"
+  },
+  "snap_counts_2017.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2017.csv",
+    "bytes": 2157818,
+    "sha256": "eab2fad2df99249d4061ed9c5c34d312cdba07cf3159d027d255bdc9b6526917"
+  },
+  "injuries_2017.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2017.csv",
+    "bytes": 665280,
+    "sha256": "0d5139fbf41b0866517bd2bd5fd85bb20dbd4dd9bc36a706fed030a88731de6f"
+  },
+  "pbp_2018.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2018.csv.gz",
+    "bytes": 18408874,
+    "sha256": "11617aecb99b99acfc053ee8eeb96f02d46c33e00e682d9395f0aabe3382d64f"
+  },
+  "snap_counts_2018.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2018.csv",
+    "bytes": 2157555,
+    "sha256": "9a408b78a55f799110aed70de3564e157faf089ce9bed780d0368bf49ae13e0b"
+  },
+  "injuries_2018.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2018.csv",
+    "bytes": 665119,
+    "sha256": "4724e1f37cc3076f564e997fbf269190e7dbe795a39315b903788e0a9c40065e"
+  },
+  "pbp_2019.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2019.csv.gz",
+    "bytes": 18471896,
+    "sha256": "166a85ff5cb4fb6c76fa4d20c5614d1d73f83ed32b2f70516d89b0d6e4c7b5e0"
+  },
+  "snap_counts_2019.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2019.csv",
+    "bytes": 2156311,
+    "sha256": "0cd52be8fa57f18503b670cb8263246c4f548375b768cbcad1c7a7462c98970d"
+  },
+  "injuries_2019.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2019.csv",
+    "bytes": 700757,
+    "sha256": "daddfe8e04ddc3a29bce14f362e774fbadfb274c807f1f0fde7b5bf32aaf6cdf"
+  },
+  "pbp_2020.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2020.csv.gz",
+    "bytes": 18636421,
+    "sha256": "71550eb9d23b0d9e835c329a81018cda3d884145c80ac5969e091be84b806023"
+  },
+  "snap_counts_2020.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2020.csv",
+    "bytes": 2257664,
+    "sha256": "512e35f17d076eb5d99b933c4a144eb95dcddf40c0320dbb397cae3c35683716"
+  },
+  "injuries_2020.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2020.csv",
+    "bytes": 737474,
+    "sha256": "706cca82824214f6b73ba0c6e537d3ee39766a50c644b8974b9fc28d7518de90"
+  },
+  "pbp_2021.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2021.csv.gz",
+    "bytes": 19537860,
+    "sha256": "82e8e33c8572d7551a7cb01478c0b728ceb6ee86c5d0ae1a6658611702bf3f67"
+  },
+  "snap_counts_2021.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2021.csv",
+    "bytes": 2388493,
+    "sha256": "8e4dae054a4749cf2d4919508d9161a6068fd67509979aefa385bfb3803d0ee5"
+  },
+  "injuries_2021.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2021.csv",
+    "bytes": 737083,
+    "sha256": "1049fb9ff0fe7cfcf3ba8bfe1f5a35d3aba985c461c8fb7bf5201735b6d34254"
+  },
+  "pbp_2022.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2022.csv.gz",
+    "bytes": 19591668,
+    "sha256": "22a11c660d79125406a31ebf1af83d2df58fe32ca9b1ddc13a8582bf3daa1488"
+  },
+  "snap_counts_2022.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2022.csv",
+    "bytes": 2379719,
+    "sha256": "0018a4833fbf0f825286c1c27450c6254391b548d6c55bcde728e93e4816815a"
+  },
+  "injuries_2022.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2022.csv",
+    "bytes": 752433,
+    "sha256": "5f0d60324e597edd1a2ced8540b04e40b51dd440591dd1df11b8d96343387c9e"
+  },
+  "pbp_2023.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2023.csv.gz",
+    "bytes": 19670413,
+    "sha256": "05c0db35e6e7276f11b4e8495dac0c4a08a1dbc1890b4ce3b840761e3ce7f553"
+  },
+  "snap_counts_2023.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2023.csv",
+    "bytes": 2394875,
+    "sha256": "303b61aa5c33ffda863f93a750fc14483f397f9187ad502b1ce71e9b516a64c0"
+  },
+  "injuries_2023.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2023.csv",
+    "bytes": 738501,
+    "sha256": "16b04e21da5aa3944cfa9c22cafcc84ed7e6d9866eaddf0344e9b8cbf2f63afe"
+  },
+  "pbp_2024.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2024.csv.gz",
+    "bytes": 19571405,
+    "sha256": "323fe04d88243977fafb83749d797cf5aa742cd4056e24b1de9d3215db286b13"
+  },
+  "snap_counts_2024.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2024.csv",
+    "bytes": 2402841,
+    "sha256": "a2aa58efe093f8aa0ad5aadf09f81d8ec690a1183bd2dde68d20e7f109a9c335"
+  },
+  "injuries_2024.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2024.csv",
+    "bytes": 816989,
+    "sha256": "498bce8e13cb64b2ab9bb0ad6cb81d0a63c2ddb24016c9fc90c2de2126fae449"
+  },
+  "pbp_2025.csv.gz": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2025.csv.gz",
+    "bytes": 19582786,
+    "sha256": "c5d8ea60b5b9163a6db133a0a7a868fb4a325cda03a22e9e1cf620a6868ac280"
+  },
+  "snap_counts_2025.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2025.csv",
+    "bytes": 2401290,
+    "sha256": "3fc2deb0e9ad86d34d4578cb80bb21c95253e088ee22ca028adf46f7485eff1f"
+  },
+  "injuries_2025.csv": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2025.csv",
+    "bytes": 696006,
+    "sha256": "873ca1606dd575bd01152508a243ef6b3a0f8f97b90b707217e62ee8c7ceb735"
+  }
+}

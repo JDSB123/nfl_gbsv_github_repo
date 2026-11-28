@@ -1,0 +1,442 @@
+{
+  "protocol": {
+    "train_seasons": [
+      2016,
+      2017,
+      2018,
+      2019,
+      2020,
+      2021,
+      2022
+    ],
+    "fold_seasons": [
+      2018,
+      2019,
+      2020,
+      2021,
+      2022
+    ],
+    "test_seasons": [
+      2023,
+      2024,
+      2025
+    ],
+    "enet": {
+      "alpha": 1.0,
+      "l1_ratio": 0.5
+    },
+    "v4_ridge_alpha": 100.0,
+    "stack_ridge_alpha": 1.0,
+    "total_ridge_alpha": 100.0,
+    "calibration": "slope-only Platt on out-of-sample served edges vs close, pushes excluded; cover uses a nested walk-forward stack (folds 2019-22), over uses 2018-22 OOF",
+    "backtest_mode": "pregame"
+  },
+  "inputs": {
+    "backtest_tables": {
+      "bt_pregame_2016.csv": "a2879ebea119281920e475257d2e4693526bff7e3260add55f229daae509fd39",
+      "bt_pregame_2017.csv": "9ef450e8807e170f0ae7366e0bcd2fc0eb48ef6de797872b301316299ad0414c",
+      "bt_pregame_2018.csv": "1ff542ca67ddfdb990764340a8c392fda0e60c91ae8379022726cc212549c076",
+      "bt_pregame_2019.csv": "18e4283c12a6eafa11b6d6762019f29d45c43afebe175f89bf6d22bf97b33bdf",
+      "bt_pregame_2020.csv": "d442cc250163c5a4ab91f9236ff871c3a59260adf2296f7b01b775100090e30f",
+      "bt_pregame_2021.csv": "5d6455625c96aa7764b847377fef6664e77522c0c0c08e78d26b7416eafbaf02",
+      "bt_pregame_2022.csv": "aad769f2921db096724a566c604c281ae56a0abc9cd7b8a05f2f6a67ca67781e",
+      "bt_pregame_2023.csv": "41fad51520807d357b13c1da20bb8721431a12877733b8c9eb8eebbce5e9ba00",
+      "bt_pregame_2024.csv": "9f5b42e2360ec20276360a0dd04fee25ecc4efc2ba6c5fbcf2f56a90813e4a28",
+      "bt_pregame_2025.csv": "b13ea026a9a708d78a21fa002fbac00c6d34e7eeaebbec8ed59765ca6439d5e0"
+    },
+    "games_csv_sha256": "4b8bcf1147c4c2bacba4b3116ca897a2ea0ff5144cb42c6702f9513b29673ebd",
+    "qb_identity_versions": [
+      "gsis_or_unique_name_v2"
+    ],
+    "rows": 2761,
+    "games_per_season": {
+      "2016": 267,
+      "2017": 267,
+      "2018": 267,
+      "2019": 267,
+      "2020": 269,
+      "2021": 285,
+      "2022": 284,
+      "2023": 285,
+      "2024": 285,
+      "2025": 285
+    },
+    "enet_candidate_features": [
+      "cold",
+      "cont_d",
+      "cont_s",
+      "depth_chg_s",
+      "div",
+      "dome",
+      "elo",
+      "epa_am",
+      "epa_d",
+      "epa_hm",
+      "epa_m",
+      "epa_s",
+      "epa_t",
+      "expl_am",
+      "expl_d",
+      "expl_hm",
+      "expl_s",
+      "inj_d",
+      "massey",
+      "od_m",
+      "od_t",
+      "pass_epa_am",
+      "pass_epa_d",
+      "pass_epa_hm",
+      "pass_epa_s",
+      "po_m",
+      "po_t",
+      "qb_a",
+      "qb_epa_d",
+      "qb_epa_s",
+      "qb_h",
+      "qbr_d",
+      "rush_epa_am",
+      "rush_epa_d",
+      "rush_epa_hm",
+      "rush_epa_s",
+      "sack_am",
+      "sack_d",
+      "sack_hm",
+      "sack_s",
+      "sr_am",
+      "sr_d",
+      "sr_hm",
+      "sr_m",
+      "sr_s",
+      "sr_t",
+      "st_epa_am",
+      "st_epa_d",
+      "st_epa_hm",
+      "st_epa_s",
+      "ttt_d",
+      "wind"
+    ]
+  },
+  "metrics": {
+    "n_train_games": 1906,
+    "n_oof_games": 1372,
+    "n_cover_calibration_games": 1105,
+    "cover_calibration_seasons": [
+      2019,
+      2020,
+      2021,
+      2022
+    ],
+    "fitted_slopes": {
+      "cover_a": 0.19838,
+      "over_a": 0.18764
+    },
+    "n_test_games": 855,
+    "test_seasons": [
+      2023,
+      2024,
+      2025
+    ],
+    "margin_mae": {
+      "refit_served": 10.171,
+      "refit_stacked": 10.15,
+      "refit_v4": 10.171,
+      "committed_served": 10.187,
+      "committed_stacked": 10.152,
+      "committed_v4": 10.176,
+      "close": 9.786
+    },
+    "total_mae": {
+      "refit_served": 10.326,
+      "refit_v3": 10.331,
+      "committed_served": 10.342,
+      "committed_v3": 10.364,
+      "close": 10.12
+    },
+    "cover_calibration_test": {
+      "n": 836,
+      "base_rate": 0.5084,
+      "log_loss_coin": 0.6931,
+      "log_loss_refit_cal": 0.6936,
+      "log_loss_committed_cal": 0.6942,
+      "hit_rate_edge_sign": 0.4964
+    },
+    "cover_calibration_test_committed_projection": {
+      "n": 836,
+      "base_rate": 0.5084,
+      "log_loss_coin": 0.6931,
+      "log_loss_refit_cal": 0.6936,
+      "log_loss_committed_cal": 0.6942,
+      "hit_rate_edge_sign": 0.494
+    },
+    "over_calibration_test": {
+      "n": 848,
+      "base_rate": 0.5071,
+      "log_loss_coin": 0.6931,
+      "log_loss_refit_cal": 0.6929,
+      "log_loss_committed_cal": 0.6931,
+      "hit_rate_edge_sign": 0.4976
+    },
+    "over_calibration_test_committed_projection": {
+      "n": 848,
+      "base_rate": 0.5071,
+      "log_loss_coin": 0.6931,
+      "log_loss_refit_cal": 0.6929,
+      "log_loss_committed_cal": 0.6931,
+      "hit_rate_edge_sign": 0.5035
+    }
+  },
+  "coefficient_diff": {
+    "v4": {
+      "continuity": {
+        "refit": 6.2463,
+        "committed": 5.7322
+      },
+      "elo": {
+        "refit": 0.17401,
+        "committed": 0.20579
+      },
+      "epa": {
+        "refit": 0.68725,
+        "committed": -3.80131
+      },
+      "injury": {
+        "refit": -1.18477,
+        "committed": -1.18489
+      },
+      "intercept": {
+        "refit": 0.33279,
+        "committed": 0.34602
+      },
+      "massey": {
+        "refit": 0.23404,
+        "committed": 0.24162
+      },
+      "offdef": {
+        "refit": 0.18101,
+        "committed": 0.19234
+      },
+      "poisson": {
+        "refit": 0.21704,
+        "committed": 0.21534
+      },
+      "qb_epa": {
+        "refit": 7.52889,
+        "committed": 10.55901
+      },
+      "sr": {
+        "refit": 37.4406,
+        "committed": 39.64699
+      }
+    },
+    "enet": {
+      "cont_d": {
+        "refit": 1.457671,
+        "committed": 1.257743
+      },
+      "depth_chg_s": {
+        "refit": 0.0,
+        "committed": 0.139411
+      },
+      "elo": {
+        "refit": 0.118891,
+        "committed": 0.152428
+      },
+      "epa_d": {
+        "refit": 12.412132,
+        "committed": 8.574449
+      },
+      "epa_hm": {
+        "refit": 2.27404,
+        "committed": 1.513817
+      },
+      "epa_m": {
+        "refit": 4.877478,
+        "committed": 3.087727
+      },
+      "expl_am": {
+        "refit": -25.6995,
+        "committed": -30.337333
+      },
+      "expl_d": {
+        "refit": 1.674691,
+        "committed": 4.013494
+      },
+      "inj_d": {
+        "refit": -0.396283,
+        "committed": -0.379222
+      },
+      "intercept": {
+        "refit": 2.333836,
+        "committed": 2.404275
+      },
+      "massey": {
+        "refit": 0.12101,
+        "committed": 0.121086
+      },
+      "od_m": {
+        "refit": 0.115158,
+        "committed": 0.115243
+      },
+      "od_t": {
+        "refit": -0.022105,
+        "committed": -0.023896
+      },
+      "pass_epa_d": {
+        "refit": 2.937718,
+        "committed": 1.345872
+      },
+      "po_m": {
+        "refit": 0.110775,
+        "committed": 0.112208
+      },
+      "po_t": {
+        "refit": -0.009241,
+        "committed": -0.009523
+      },
+      "qb_a": {
+        "refit": 0.831478,
+        "committed": 0.001138
+      },
+      "qb_epa_d": {
+        "refit": 3.061698,
+        "committed": 4.132536
+      },
+      "qb_h": {
+        "refit": -0.408153,
+        "committed": -1.34203
+      },
+      "qbr_d": {
+        "refit": 0.032075,
+        "committed": 0.040842
+      },
+      "rush_epa_d": {
+        "refit": 4.012995,
+        "committed": 3.15831
+      },
+      "sack_am": {
+        "refit": 47.210726,
+        "committed": 45.844616
+      },
+      "sack_d": {
+        "refit": -59.935726,
+        "committed": -59.888644
+      },
+      "sr_d": {
+        "refit": 30.385172,
+        "committed": 32.874502
+      },
+      "sr_m": {
+        "refit": 14.361695,
+        "committed": 13.688953
+      },
+      "st_epa_d": {
+        "refit": 0.50001,
+        "committed": 0.448335
+      },
+      "st_epa_hm": {
+        "refit": 0.30737,
+        "committed": 0.111394
+      },
+      "ttt_d": {
+        "refit": 0.0,
+        "committed": 0.18671
+      }
+    },
+    "stack": {
+      "enet": {
+        "refit": 0.245601,
+        "committed": 0.212012
+      },
+      "intercept": {
+        "refit": -0.495102,
+        "committed": -0.50917
+      },
+      "v4": {
+        "refit": 0.769479,
+        "committed": 0.807271
+      }
+    },
+    "total_v3": {
+      "cold": {
+        "refit": 0.0,
+        "committed": -1.525743
+      },
+      "cont_s": {
+        "refit": 1.225891,
+        "committed": 1.694669
+      },
+      "div": {
+        "refit": -1.04077,
+        "committed": -1.034914
+      },
+      "dome": {
+        "refit": 2.655071,
+        "committed": 2.215372
+      },
+      "epa_t": {
+        "refit": 10.391934,
+        "committed": 5.862339
+      },
+      "intercept": {
+        "refit": 21.723177,
+        "committed": 25.809645
+      },
+      "od_t": {
+        "refit": 0.124635,
+        "committed": 0.111812
+      },
+      "po_t": {
+        "refit": 0.305677,
+        "committed": 0.319617
+      },
+      "qb_a": {
+        "refit": -1.710281,
+        "committed": -0.353241
+      },
+      "qb_epa_s": {
+        "refit": 10.496466,
+        "committed": 10.010556
+      },
+      "qb_h": {
+        "refit": 2.523278,
+        "committed": -4.234931
+      },
+      "sr_t": {
+        "refit": -1.48355,
+        "committed": 3.449558
+      },
+      "wind": {
+        "refit": 0.0,
+        "committed": -0.315832
+      }
+    },
+    "cal_cover": {
+      "a": {
+        "refit": 0.19838,
+        "committed": 0.31386
+      },
+      "b": {
+        "refit": 0.0,
+        "committed": 0.0
+      },
+      "sd": {
+        "refit": 11.75,
+        "committed": 11.75
+      }
+    },
+    "cal_over": {
+      "a": {
+        "refit": 0.18764,
+        "committed": 0.03268
+      },
+      "b": {
+        "refit": 0.0,
+        "committed": 0.0
+      },
+      "sd": {
+        "refit": 13.5,
+        "committed": 13.5
+      }
+    }
+  }
+}

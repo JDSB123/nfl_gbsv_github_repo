@@ -40,3 +40,4 @@ coverage.xml
 .idempotency-cache/
 test-results/
 junit.xml
+.cache/
