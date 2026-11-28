@@ -65,15 +65,21 @@ Nothing is required. Optional additions:
 
 1. Both workflows merged to `main`; `ci` is green.
 2. ADO definition 12 `nfl-gbsv-ci` set to `queueStatus=disabled`.
-3. `deploy.yml` default-on. The first GitHub deploy ran on the merge to `main`.
+3. `deploy.yml` default-on; merging this change to `main` triggers the first GitHub deploy.
+4. First GitHub deploy (deploy → verify → batch): **pending**. Record the successful run URL
+   here once all three stages pass.
 
 ## 4. Rollback
 
 Run **deploy** manually with `ref` set to the last known-good commit SHA. It re-validates
 that commit, redeploys it, and re-verifies it. To return to Azure DevOps instead:
-1. Set `NFL_DEPLOY_ENABLED=false`.
-2. Set definition 12 back to `queueStatus=enabled`.
-3. Queue it on AZDO `main` (`159ecc6`). Note that AZDO does not contain the GitHub-only changes.
+1. Set `NFL_DEPLOY_ENABLED=false`. This only stops *new* runs: a release that already passed
+   the `ci` job keeps going.
+2. Drain GitHub: wait for (or cancel) every queued and in-progress **deploy** run, and confirm
+   in the resource group's deployment history and ACR task runs that none of its `azd deploy`,
+   `az deployment group create` or `az acr build` operations is still running.
+3. Only then set definition 12 back to `queueStatus=enabled`.
+4. Queue it on AZDO `main` (`159ecc6`). Note that AZDO does not contain the GitHub-only changes.
 
 ## Known differences from Azure DevOps
 
