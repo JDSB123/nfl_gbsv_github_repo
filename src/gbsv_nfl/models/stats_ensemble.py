@@ -47,6 +47,7 @@ STACK_MARGIN_PBP = {
 # v4 adds pre-game availability: position/snap-weighted injury impact and snap continuity
 # (nflverse injuries + snap counts; alpha=100, fit 2016-2022;
 # 2023-25 holdout margin MAE 10.128 vs v3 10.161).
+# Refit in-repo: gbsv_nfl.models.joint_refit (standardized penalty, raw-scale coefficients).
 STACK_MARGIN_AVAIL = {
     "intercept": 0.34602,
     "elo": 0.20579,
