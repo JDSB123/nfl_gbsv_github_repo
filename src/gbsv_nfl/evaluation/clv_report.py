@@ -111,11 +111,18 @@ class ClvReport:
     entry_anchor: str = "earliest_snapshot"
 
 
-def _outcome_counts(values: Sequence[float]) -> tuple[int, int, int, float | None]:
+def _outcome_counts(values: Sequence[float]) -> tuple[int, int, int, int, float | None]:
+    """(legacy strict beats, beats, ties, losses, beat rate excluding ties).
+
+    ``legacy`` is the pre-registered ``signed > 0`` count that feeds ``beat_close_*``
+    (identical to ``models/quality.py``); the tolerance-based beat/tie/lose split is
+    reported alongside it and never changes the gate.
+    """
+    legacy = sum(1 for v in values if v > 0.0)
     beat = sum(1 for v in values if v > TIE_TOLERANCE)
     lose = sum(1 for v in values if v < -TIE_TOLERANCE)
     tie = len(values) - beat - lose
-    return beat, tie, lose, (beat / (beat + lose)) if beat + lose else None
+    return legacy, beat, tie, lose, (beat / (beat + lose)) if beat + lose else None
 
 
 def target_to_cell(target: str) -> tuple[Segment, Market]:
@@ -314,7 +321,7 @@ def build_clv_report(
             all_signed.extend(scored_values)
             for reason, count in reasons.items():
                 overall_reasons[reason] += count
-            beat, tie, lose, beat_ex_ties = _outcome_counts(scored_values)
+            beat, _beat_tol, tie, lose, beat_ex_ties = _outcome_counts(scored_values)
             cells.append(
                 CellClvSummary(
                     segment=segment.value,
@@ -333,7 +340,9 @@ def build_clv_report(
                 )
             )
 
-    beat_total, tie_total, lose_total, beat_ex_ties_total = _outcome_counts(all_signed)
+    beat_total, _beat_tol, tie_total, lose_total, beat_ex_ties_total = _outcome_counts(
+        all_signed
+    )
     entry_anchor = (
         _anchor_label(set().union(*cell_anchors.values()) if cell_anchors else set())
         or "earliest_snapshot"

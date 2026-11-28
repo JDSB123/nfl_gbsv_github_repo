@@ -169,3 +169,12 @@ def test_walk_forward_rows_featurized_at_kickoff_keep_the_legacy_measure() -> No
         tuple(q.model_copy(update={"game_id": "hist"}) for q in OBS),
     )
     assert report.games_scored == 1 and report.entry_anchor == "earliest_snapshot"
+
+
+def test_legacy_beat_count_stays_strictly_positive_like_the_promotion_gate() -> None:
+    from gbsv_nfl.evaluation.clv_report import _outcome_counts
+
+    legacy, beat, tie, lose, ex_ties = _outcome_counts([5e-10, 0.0, -0.01, 0.02])
+    assert legacy == 2  # 5e-10 and 0.02: same predicate as models/quality.py (> 0)
+    assert (beat, tie, lose) == (1, 2, 1)  # tolerance split is reporting only
+    assert ex_ties == 0.5

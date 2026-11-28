@@ -187,7 +187,8 @@ def same_book_two_sided_clv(
         open_no_vig_probability=open_probability,
         close_no_vig_probability=close_probability,
         signed_clv=signed,
-        beat_close=signed > TIE_TOLERANCE,
+        # Pre-registered definition (matches models/quality.py): strictly positive.
+        beat_close=signed > 0.0,
         clv_outcome=clv_outcome(signed),
         entry_anchor=anchor,
     )
