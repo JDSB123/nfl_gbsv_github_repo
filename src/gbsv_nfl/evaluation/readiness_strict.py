@@ -1,13 +1,13 @@
 """Strict fail-closed readiness gates for the hosted NFL serving surface.
 
 This module supersedes the older compatibility gate in ``readiness.py``. It validates
-fresh odds, a clean/fresh pipeline manifest, artifact structure, model promotion state,
-and complete 15-target coverage before serving predictions.
+fresh odds and the published prediction board (fresh, stats-only, and covering every
+required target with a validated derivation) before serving predictions. Every served
+projection comes from that board; retained Stack B pipeline artifacts are not read.
 """
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observations
-from gbsv_nfl.evaluation.stats_card_source import STATS_DERIVED_TARGETS
+from gbsv_nfl.evaluation.stats_card_source import (
+    STATS_DERIVED_TARGETS,
+    board_target_rows,
+    load_published_board,
+)
 from gbsv_nfl.storage.observation_store import create_observation_store
 
 TARGETS_BY_SEGMENT: dict[str, tuple[str, ...]] = {
@@ -83,13 +87,7 @@ class ReadinessReport:
     evidence: dict[str, Any]
 
 
-@dataclass(frozen=True, slots=True)
-class ArtifactBundle:
-    directory: Path | None
-    predictions: list[dict[str, Any]]
-    model_quality: dict[str, Any]
-    pipeline_run: dict[str, Any]
-    errors: tuple[str, ...]
+STATS_BOARD_PREFIX = "stats_"
 
 
 def evaluate_readiness(
@@ -112,8 +110,8 @@ def evaluate_readiness(
         close = getattr(store, "close", None)
         if callable(close):
             close()
-    bundle = _load_artifacts(data_dir)
-    blockers: list[str] = [f"pipeline artifact error: {error}" for error in bundle.errors]
+    board = load_published_board(data_dir)
+    blockers: list[str] = []
 
     if freshness.observation_count == 0:
         blockers.append(
@@ -137,41 +135,24 @@ def evaluate_readiness(
     elif now - last_observation > timedelta(hours=ts.max_observation_age_hours):
         blockers.append("observations are stale for serving window")
 
-    run_completed = _parse_utc(bundle.pipeline_run.get("run_completed_utc"))
-    if run_completed is None:
-        blockers.append("pipeline manifest has no valid run_completed_utc")
-    elif run_completed > now:
-        blockers.append("pipeline manifest run_completed_utc is in the future")
-    elif now - run_completed > timedelta(hours=ts.max_prediction_age_hours):
-        blockers.append(
-            f"prediction artifacts are older than {ts.max_prediction_age_hours} hours"
-        )
+    board_generated = _parse_utc(board.get("generated_at_utc"))
+    primary_output = board.get("primary_output")
+    if not board:
+        blockers.append("published prediction board is unavailable")
+    elif board_generated is None:
+        blockers.append("published board has no valid generated_at_utc")
+    elif board_generated > now:
+        blockers.append("published board generated_at_utc is in the future")
+    elif now - board_generated > timedelta(hours=ts.max_prediction_age_hours):
+        blockers.append(f"published board is older than {ts.max_prediction_age_hours} hours")
+    if board and not (
+        isinstance(primary_output, str) and primary_output.startswith(STATS_BOARD_PREFIX)
+    ):
+        blockers.append(f"published board primary output is not a stats model: {primary_output!r}")
 
-    ingestion_errors = bundle.pipeline_run.get("ingestion_errors", [])
-    source_gaps = bundle.pipeline_run.get("source_gaps", [])
-    if not isinstance(ingestion_errors, list):
-        blockers.append("pipeline manifest ingestion_errors must be a list")
-        ingestion_errors = []
-    if not isinstance(source_gaps, list):
-        blockers.append("pipeline manifest source_gaps must be a list")
-        source_gaps = []
-    if ingestion_errors:
-        blockers.append(f"pipeline manifest records {len(ingestion_errors)} ingestion errors")
-    if source_gaps and not ts.allow_source_gaps:
-        blockers.append(f"pipeline manifest records {len(source_gaps)} source gaps")
-
-    prediction_evidence, prediction_blockers = _validate_predictions(bundle.predictions, ts)
+    board_rows = board_target_rows(board, ALLOWED_PREDICTION_TARGETS)
+    prediction_evidence, prediction_blockers = _validate_predictions(board_rows, ts)
     blockers.extend(prediction_blockers)
-    quality_targets = bundle.model_quality.get("target_quality")
-    if not isinstance(quality_targets, dict):
-        blockers.append("model_quality.json target_quality must be an object")
-    else:
-        required = set(_required_targets(ts))
-        missing_quality = sorted(required - set(quality_targets))
-        if missing_quality:
-            blockers.append(
-                "model quality artifact missing required targets: " + ", ".join(missing_quality)
-            )
 
     evidence = {
         "freshness": asdict(freshness),
@@ -182,15 +163,13 @@ def evaluate_readiness(
             "max_observation_age_hours": ts.max_observation_age_hours,
             "observation_count": freshness.observation_count,
         },
-        "pipeline": {
-            "directory": str(bundle.directory) if bundle.directory else None,
-            "errors": list(bundle.errors),
-            "run_completed_utc": run_completed.isoformat() if run_completed else None,
+        "board": {
+            "available": bool(board),
+            "run_id": board.get("run_id"),
+            "generated_at_utc": board_generated.isoformat() if board_generated else None,
+            "primary_output": primary_output,
+            "game_count": board.get("game_count"),
             "max_prediction_age_hours": ts.max_prediction_age_hours,
-            "ingestion_error_count": len(ingestion_errors),
-            "source_gap_count": len(source_gaps),
-            "manifest": bundle.pipeline_run,
-            "model_quality": bundle.model_quality,
         },
         "predictions": prediction_evidence,
     }
@@ -263,13 +242,13 @@ def _validate_predictions(
     required = _required_targets(thresholds)
     invalid_requirements = sorted(set(required) - ALLOWED_PREDICTION_TARGETS)
     if missing_identity:
-        blockers.append(f"prediction artifacts have {missing_identity} rows without game_id/target")
+        blockers.append(f"board predictions have {missing_identity} rows without game_id/target")
     if missing_quality:
-        blockers.append(f"prediction artifacts have {missing_quality} rows without model_quality")
+        blockers.append(f"board predictions have {missing_quality} rows without model_quality")
     if duplicates:
-        blockers.append(f"prediction artifacts contain {duplicates} duplicate game/target rows")
+        blockers.append(f"board predictions contain {duplicates} duplicate game/target rows")
     if unknown:
-        blockers.append("prediction artifacts contain unknown targets: " + ", ".join(unknown))
+        blockers.append("board predictions contain unknown targets: " + ", ".join(unknown))
     if invalid_requirements:
         blockers.append("readiness requires unknown targets: " + ", ".join(invalid_requirements))
     # Unvalidated optional targets are research-only and do not block other markets.
@@ -291,7 +270,7 @@ def _validate_predictions(
     ]
     if low_rows:
         blockers.append(
-            "prediction artifacts missing required target row counts: "
+            "board predictions missing required target row counts: "
             + ", ".join(low_rows)
         )
     distinct_counts = {target: len(games) for target, games in games_by_target.items()}
@@ -302,7 +281,7 @@ def _validate_predictions(
     ]
     if low_games:
         blockers.append(
-            "prediction artifacts missing required target game coverage: "
+            "board predictions missing required target game coverage: "
             + ", ".join(low_games)
         )
     segment_requirements = {
@@ -341,67 +320,6 @@ def _validate_predictions(
         },
         blockers,
     )
-
-
-def _load_artifacts(data_dir: Path) -> ArtifactBundle:
-    root = data_dir / "pipeline"
-    if not root.is_dir():
-        return ArtifactBundle(None, [], {}, {}, (f"pipeline artifact root missing: {root}",))
-    directories = sorted(
-        path
-        for path in root.iterdir()
-        if path.is_dir() and (path / "predictions.json").is_file()
-    )
-    if not directories:
-        directories = sorted(path for path in root.iterdir() if path.is_dir())
-    if not directories:
-        return ArtifactBundle(None, [], {}, {}, ("no pipeline artifact directories found",))
-    directory = directories[-1]
-    errors: list[str] = []
-    predictions = _load_list(directory / "predictions.json", errors)
-    quality = _load_object(directory / "model_quality.json", errors)
-    run = _load_object(directory / "pipeline_run.json", errors)
-    return ArtifactBundle(directory, predictions, quality, run, tuple(errors))
-
-
-def _load_list(path: Path, errors: list[str]) -> list[dict[str, Any]]:
-    payload = _load_json(path, errors)
-    if payload is None:
-        return []
-    if not isinstance(payload, list):
-        errors.append(f"artifact is not a JSON list: {path}")
-        return []
-    rows: list[dict[str, Any]] = []
-    non_objects = 0
-    for item in payload:
-        if isinstance(item, dict):
-            rows.append(item)
-        else:
-            non_objects += 1
-    if non_objects:
-        errors.append(f"artifact has {non_objects} non-object rows: {path}")
-    return rows
-
-
-def _load_object(path: Path, errors: list[str]) -> dict[str, Any]:
-    payload = _load_json(path, errors)
-    if payload is None:
-        return {}
-    if not isinstance(payload, dict):
-        errors.append(f"artifact is not a JSON object: {path}")
-        return {}
-    return payload
-
-
-def _load_json(path: Path, errors: list[str]) -> Any:
-    if not path.is_file():
-        errors.append(f"artifact missing: {path}")
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
-        errors.append(f"artifact is not valid JSON ({path}): {error}")
-        return None
 
 
 def _parse_utc(value: Any) -> datetime | None:

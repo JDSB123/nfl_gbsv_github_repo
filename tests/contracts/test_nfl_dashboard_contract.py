@@ -21,7 +21,7 @@ import pytest
 
 from gbsv_nfl.domain.markets import EXPECTED_CELLS, Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, OddsObservation
-from gbsv_nfl.evaluation.picks import PickArtifactError, build_today_pick_card
+from gbsv_nfl.evaluation.picks import build_today_pick_card
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import MODEL_INPUT_POLICY_VERSION
 from gbsv_nfl.pricing.odds import american_to_decimal
@@ -41,8 +41,9 @@ SEGMENTS = ("1Q", "1H", "FG")
 MARKETS = ("spread", "total", "moneyline", "away_team_total", "home_team_total")
 CONTRACT_CELLS = {(segment, market) for segment in SEGMENTS for market in MARKETS}
 NO_QUOTE_CELL = ("1Q", "home_team_total")
-NO_MODEL_CELL = ("1H", "away_team_total")
-QUOTED_RESEARCH_CELLS = CONTRACT_CELLS - {NO_QUOTE_CELL, NO_MODEL_CELL}
+# The retained Stack B artifact has no row for this cell; the board still serves it.
+NO_ARTIFACT_CELL = ("1H", "away_team_total")
+QUOTED_RESEARCH_CELLS = CONTRACT_CELLS - {NO_QUOTE_CELL}
 # Targets whose stats derivation passed the 2026-10-22 backtest: PASS research rows,
 # never leans or stakes (stats_card_source.STATS_DERIVED_TARGETS).
 DERIVED_CELLS = {
@@ -253,7 +254,7 @@ def dashboard_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dashboa
         }
         for market, line in zip(MARKETS, lines, strict=True):
             target = _target(segment, market)
-            if (segment, market) != NO_MODEL_CELL:
+            if (segment, market) != NO_ARTIFACT_CELL:
                 predictions.append(
                     {
                         "game_id": game.game_id,
@@ -403,7 +404,7 @@ def test_pick_has_required_dashboard_fields(
             abs=1e-6,
         )
         assert (dashboard_inputs.data_dir / selected.raw_payload_ref).is_file()
-    assert quoted_cells == QUOTED_RESEARCH_CELLS and len(quoted_cells) == 13
+    assert quoted_cells == QUOTED_RESEARCH_CELLS and len(quoted_cells) == 14
 
 
 def test_blocked_pick_has_block_reasons_array(sample_card_payload: dict[str, Any]) -> None:
@@ -433,9 +434,12 @@ def test_blocked_pick_has_block_reasons_array(sample_card_payload: dict[str, Any
     assert rows[NO_QUOTE_CELL]["reason"].startswith("market baseline unavailable:")
     assert diagnostics[NO_QUOTE_CELL]["model"]["available"] is True
     assert diagnostics[NO_QUOTE_CELL]["quote_context"]["available"] is False
-    assert rows[NO_MODEL_CELL]["reason"].startswith("missing prediction row for target=")
-    assert diagnostics[NO_MODEL_CELL]["model"]["available"] is False
-    assert diagnostics[NO_MODEL_CELL]["quote_context"]["available"] is False
+    # No artifact row: the cell is served from the board exactly like the others.
+    assert rows[NO_ARTIFACT_CELL]["decision"] == "PASS"
+    assert rows[NO_ARTIFACT_CELL]["model_feature_family"] == STATS_FAMILY
+    assert diagnostics[NO_ARTIFACT_CELL]["model"]["available"] is True
+    assert diagnostics[NO_ARTIFACT_CELL]["model"]["artifact_model_quality"] is None
+    assert diagnostics[NO_ARTIFACT_CELL]["quote_context"]["available"] is True
 
 
 def test_pick_text_format_examples(sample_card_payload: dict[str, Any]) -> None:
@@ -493,36 +497,48 @@ def test_pick_card_respects_decision_semantics(
     )
 
 
+def _decisions(card: dict[str, Any]) -> dict[tuple[str, str], str]:
+    return {cell: row["decision"] for cell, row in _rows(card).items()}
+
+
 @pytest.mark.parametrize(
     "malformation", ["duplicate", "unknown_segment", "non_object", "invalid_json"]
 )
-def test_malformed_artifacts_fail_instead_of_skipping(
+def test_malformed_artifacts_are_ignored_and_reported(
     dashboard_inputs: DashboardInputs, malformation: str
 ) -> None:
+    # Retained Stack B artifacts are provenance only: a malformed set is ignored with
+    # its reason published, and every cell is still served from the board.
+    baseline = _decisions(dashboard_inputs.build())
     path = dashboard_inputs.pipeline_dir / "predictions.json"
     rows = json.loads(path.read_text(encoding="utf-8"))
-    expected: type[ValueError]
     if malformation == "duplicate":
         _write_json(path, [*rows, rows[0]])
-        expected, reason = PickArtifactError, "duplicate rows"
+        reason = "duplicate rows"
     elif malformation == "unknown_segment":
         rows[0]["target"] = "home_cover_2h"
         _write_json(path, rows)
-        expected, reason = PickArtifactError, "unknown target"
+        reason = "unknown target"
     elif malformation == "non_object":
         _write_json(path, [None])
-        expected, reason = PickArtifactError, "not an object"
+        reason = "not an object"
     else:
         path.write_text("{TEST_ONLY malformed JSON", encoding="utf-8")
-        expected, reason = json.JSONDecodeError, "Expecting property name"
-    with pytest.raises(expected, match=reason):
-        dashboard_inputs.build()
+        reason = "Expecting property name"
+    card = dashboard_inputs.build()
+    status = card["source_artifacts"]["pipeline_artifact_status"]
+    assert status.startswith("IGNORED: ") and reason in status
+    assert card["source_artifacts"]["pipeline_dir"] is None
+    assert card["run_id"] == "board-unavailable"  # TEST_ONLY board has no run_id
+    assert card["model_diagnostics"]["pipeline"]["artifact_status"] == status
+    assert _decisions(card) == baseline
 
 
 @pytest.mark.parametrize("invalid_time", ["naive", "future", "stale"])
-def test_invalid_artifact_timestamps_fail_instead_of_skipping(
+def test_invalid_artifact_timestamps_are_ignored_and_reported(
     dashboard_inputs: DashboardInputs, invalid_time: str
 ) -> None:
+    baseline = _decisions(dashboard_inputs.build())
     timestamp, reason = {
         "naive": ("2026-09-10T22:58:00", "timezone-aware"),
         "future": ((NOW + timedelta(seconds=1)).isoformat(), "in the future"),
@@ -536,14 +552,34 @@ def test_invalid_artifact_timestamps_fail_instead_of_skipping(
             "test_only": True,
         },
     )
-    with pytest.raises(PickArtifactError, match=reason):
-        dashboard_inputs.build()
+    card = dashboard_inputs.build()
+    status = card["source_artifacts"]["pipeline_artifact_status"]
+    assert status.startswith("IGNORED: ") and reason in status
+    assert _decisions(card) == baseline
 
 
-def test_missing_required_artifact_is_a_failure(dashboard_inputs: DashboardInputs) -> None:
+def test_missing_artifacts_do_not_block_the_card(dashboard_inputs: DashboardInputs) -> None:
+    baseline = _decisions(dashboard_inputs.build())
     (dashboard_inputs.pipeline_dir / "features.json").unlink()
-    with pytest.raises(FileNotFoundError, match="artifact missing"):
-        dashboard_inputs.build()
+    card = dashboard_inputs.build()
+    assert "artifact missing" in card["source_artifacts"]["pipeline_artifact_status"]
+    assert _decisions(card) == baseline
+    for path in dashboard_inputs.pipeline_dir.iterdir():
+        path.unlink()
+    dashboard_inputs.pipeline_dir.rmdir()
+    card = dashboard_inputs.build()
+    assert card["source_artifacts"]["pipeline_artifact_status"] == (
+        "IGNORED: no pipeline artifact directories found"
+    )
+    assert _decisions(card) == baseline
+
+
+def test_card_without_a_board_blocks_every_cell(dashboard_inputs: DashboardInputs) -> None:
+    (dashboard_inputs.data_dir / "predictions/latest.json").unlink()
+    card = dashboard_inputs.build()
+    for row in _rows(card).values():
+        assert row["decision"] == "DATA_QUALITY_BLOCK"
+        assert row["reason"].startswith("missing prediction row for target=")
 
 
 def test_missing_odds_keeps_all_cells_explicitly_unavailable(
@@ -556,8 +592,7 @@ def test_missing_odds_keeps_all_cells_explicitly_unavailable(
     for cell, row in _rows(card).items():
         assert row["decision"] == "DATA_QUALITY_BLOCK"
         assert row.get("selected_price") is None and row.get("edge") is None
-        if cell != NO_MODEL_CELL:
-            assert row["reason"].startswith("market baseline unavailable:")
+        assert row["reason"].startswith("market baseline unavailable:")
     for diagnostic in _diagnostics(card).values():
         assert diagnostic["quote_context"]["available"] is False
         assert diagnostic["quote_context"]["market_probability_no_vig"] is None

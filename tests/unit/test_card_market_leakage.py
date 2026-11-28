@@ -101,3 +101,71 @@ def test_market_inputs_used_is_computed_from_inputs() -> None:
     assert market_inputs_used({"epa_d": 0.1, "elo": 3.0}) is False
     assert market_inputs_used({"epa_d": 0.1, "market_spread": -3.0}) is True
     assert market_inputs_used({"total_line_close": 44.5}) is True
+
+
+def test_board_serves_cells_without_any_stack_b_artifact_row() -> None:
+    card = overlay_stats_predictions({}, BOARD, ["g1"])["g1"]
+    # FG and 1H are projected by stats models; 1Q has no stats score -> no rows.
+    assert {"home_cover", "over", "home_win", "home_cover_1h", "over_1h"} <= set(card)
+    assert not any(target.endswith("_1q") for target in card)
+    for target, row in card.items():
+        assert row["artifact_row_available"] is False
+        assert row["projection_source"] == "board_stats_ensemble"
+        assert row["market_inputs_used"] is False
+        assert row["target"] == target and row["game_id"] == "g1"
+        assert row.get("artifact_model_quality") is None
+    assert card["home_cover"]["line_convention"] == "home_handicap"
+    assert card["over"]["line_convention"] == "total"
+    assert card["home_team_total"]["line_convention"] == "team_total"
+    assert card["home_win"]["line_convention"] is None
+
+
+def test_artifact_row_is_provenance_only() -> None:
+    artifact = {
+        "g1": {
+            "home_cover": {
+                "model_kind": "regression",
+                "mu": 99.0,
+                "line_used": 9.5,
+                "line_convention": "nflverse_home_margin",
+            }
+        }
+    }
+    row = overlay_stats_predictions(artifact, BOARD, ["g1"])["g1"]["home_cover"]
+    assert row["artifact_row_available"] is True
+    assert row["mu"] == 7.0  # the board's 28-21, never the artifact's 99
+    assert row["artifact_line_used"] == 9.5
+    assert row["line_convention"] == "home_handicap"
+
+
+def test_segment_needs_a_stats_game_projection_too() -> None:
+    # A stats-labelled 1H row under a market-anchored game projection is not a stats source.
+    preview = {**PREVIEW, "model_id": "ridgecv_market_anchor_v2_pit"}
+    assert not has_stats_source(preview, "1H")
+    no_game_model = {k: v for k, v in PREVIEW.items() if k != "model_id"}
+    assert not has_stats_source(no_game_model, "1H")
+    assert has_stats_source(PREVIEW, "1H")
+
+
+def test_board_rows_are_gated_on_the_board_input_policy() -> None:
+    from gbsv_nfl.evaluation.picks import _model_artifact_policy_block
+
+    row = overlay_stats_predictions({}, BOARD, ["g1"])["g1"]["home_cover"]
+    assert _model_artifact_policy_block(row, target="home_cover") is None
+    leaky = {**row, "market_inputs_used": True}
+    block = _model_artifact_policy_block(leaky, target="home_cover")
+    assert block is not None and "market-input free" in block["reason"]
+    unknown = {**row, "market_inputs_used": None}
+    assert _model_artifact_policy_block(unknown, target="home_cover") is not None
+    assert _model_artifact_policy_block(row, target=None) is not None
+
+
+def test_board_target_rows_use_model_level_quality() -> None:
+    from gbsv_nfl.evaluation.stats_card_source import board_target_rows
+
+    blocked = {**PREVIEW, "qb_integrity_status": "BLOCKED"}
+    board = {"games": [{"game": {"game_id": "g1"}, "preview": blocked}]}
+    rows = {r["target"]: r for r in board_target_rows(board, {"home_cover", "home_cover_1q"})}
+    assert set(rows) == {"home_cover"}  # 1Q has no stats score; unlisted targets excluded
+    # A per-game QB block stays per-cell on the card; the target is still validated.
+    assert rows["home_cover"]["model_quality"] == "stats_derived_validated_v1"

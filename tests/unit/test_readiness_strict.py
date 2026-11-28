@@ -33,51 +33,43 @@ def _observation(now: datetime) -> OddsObservation:
     )
 
 
-def _write_bundle(
+STATS_MODEL = "stats_ensemble_v5_joint"
+
+
+def _write_board(
     data_dir: Path,
-    now: datetime,
+    generated: datetime,
     *,
-    stub_target: str | None = None,
-    omit_target: str | None = None,
-    source_gaps: list[dict[str, str]] | None = None,
+    primary_output: str = STATS_MODEL,
+    drop_segment: str | None = None,
+    game_model: str = STATS_MODEL,
 ) -> None:
-    directory = data_dir / "pipeline" / now.date().isoformat()
-    directory.mkdir(parents=True, exist_ok=True)
-    predictions = []
-    quality = {}
-    for target in DEFAULT_REQUIRED_PREDICTION_TARGETS:
-        if target == omit_target:
-            continue
-        model_quality = (
-            "walk_forward_ridgecv_stub" if target == stub_target else "candidate_test_only"
-        )
-        predictions.append(
-            {
-                "game_id": "g1",
-                "target": target,
-                "model_quality": model_quality,
-                "clv": 0.01 if target == "home_win" else None,
-            }
-        )
-        quality[target] = {
-            "model_quality": model_quality,
-            "quality_blockers": [],
+    """A minimal TEST_ONLY published board: one game, FG + 1H + 1Q stats scores."""
+    segments = {
+        seg: {
+            "model_id": "stats_segment_test_only",
+            "predicted_home_score": None if seg == drop_segment else home,
+            "predicted_away_score": None if seg == drop_segment else away,
         }
-    (directory / "predictions.json").write_text(json.dumps(predictions), encoding="utf-8")
-    (directory / "model_quality.json").write_text(
-        json.dumps({"target_quality": quality}), encoding="utf-8"
-    )
-    (directory / "pipeline_run.json").write_text(
-        json.dumps(
-            {
-                "season": 2026,
-                "run_completed_utc": now.isoformat(),
-                "ingestion_errors": [],
-                "source_gaps": source_gaps or [],
-            }
-        ),
-        encoding="utf-8",
-    )
+        for seg, home, away in (("1H", 13.0, 10.0), ("1Q", 6.0, 4.0))
+    }
+    preview = {
+        "model_id": game_model,
+        "predicted_home_score": 27.0,
+        "predicted_away_score": 21.0,
+        "market_inputs_used": False,
+        "segments": segments,
+    }
+    board = {
+        "primary_output": primary_output,
+        "run_id": "test-only-board",
+        "generated_at_utc": generated.isoformat(),
+        "game_count": 1,
+        "games": [{"game": {"game_id": "g1"}, "preview": preview}],
+    }
+    path = data_dir / "predictions" / "latest.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(board), encoding="utf-8")
 
 
 def _thresholds() -> ReadinessThresholds:
@@ -91,10 +83,10 @@ def _thresholds() -> ReadinessThresholds:
     )
 
 
-def test_strict_readiness_requires_all_fifteen_promoted_targets(tmp_path: Path) -> None:
+def test_strict_readiness_requires_every_target_on_a_fresh_stats_board(tmp_path: Path) -> None:
     now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
     ObservationStore(tmp_path).persist((_observation(now),))
-    _write_bundle(tmp_path, now)
+    _write_board(tmp_path, now)
 
     report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
 
@@ -104,39 +96,67 @@ def test_strict_readiness_requires_all_fifteen_promoted_targets(tmp_path: Path) 
     assert set(report.evidence["predictions"]["target_counts"]) == set(
         DEFAULT_REQUIRED_PREDICTION_TARGETS
     )
-
-
-def test_strict_readiness_blocks_missing_or_stub_team_total(tmp_path: Path) -> None:
-    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
-    ObservationStore(tmp_path).persist((_observation(now),))
-    _write_bundle(tmp_path, now, omit_target="away_team_total_1q")
-    missing = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
-    assert missing.ready is False
-    assert any("required target row counts" in item for item in missing.blockers)
-
+    assert report.evidence["board"]["run_id"] == "test-only-board"
     # over_1q still fails revalidation (2026-11-19). 1Q is an optional segment, so the
     # unvalidated target is excluded (research only) and does not block FG/1H.
-    _write_bundle(tmp_path, now, stub_target="over_1q")
-    optional = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
-    assert optional.ready is True
-    assert not any("stub" in item for item in optional.blockers)
-    evidence = optional.evidence["predictions"]
+    evidence = report.evidence["predictions"]
     assert evidence["excluded_unvalidated_optional_targets"] == ["over_1q"]
     assert evidence["stub_required_targets"] == []
 
 
-def test_strict_readiness_blocks_stale_manifest_and_source_gaps(tmp_path: Path) -> None:
+def test_strict_readiness_blocks_targets_the_board_did_not_project(tmp_path: Path) -> None:
     now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
     ObservationStore(tmp_path).persist((_observation(now),))
-    old = now - timedelta(hours=25)
-    _write_bundle(
-        tmp_path,
-        old,
-        source_gaps=[{"source": "nflverse_injuries", "error": "unavailable"}],
+    _write_board(tmp_path, now, drop_segment="1Q")
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert report.ready is False
+    assert any(
+        "required target row counts" in item and "away_team_total_1q" in item
+        for item in report.blockers
     )
 
-    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
 
-    assert report.ready is False
-    assert any("older than 24 hours" in item for item in report.blockers)
-    assert any("source gaps" in item for item in report.blockers)
+def test_strict_readiness_blocks_stale_future_missing_or_non_stats_board(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+
+    _write_board(tmp_path, now - timedelta(hours=25))
+    stale = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert stale.ready is False
+    assert "published board is older than 24 hours" in stale.blockers
+
+    _write_board(tmp_path, now + timedelta(minutes=1))
+    future = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert "published board generated_at_utc is in the future" in future.blockers
+
+    _write_board(tmp_path, now, primary_output="ridgecv_market_anchor_v2", game_model="ridgecv_x")
+    market = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert market.ready is False
+    assert any("not a stats model" in item for item in market.blockers)
+    assert any("required target row counts" in item for item in market.blockers)
+
+    (tmp_path / "predictions" / "latest.json").unlink()
+    missing = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert "published prediction board is unavailable" in missing.blockers
+    assert missing.evidence["board"]["available"] is False
+
+
+def test_strict_readiness_does_not_read_retained_stack_b_artifacts(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    _write_board(tmp_path, now)
+    stale_dir = tmp_path / "pipeline" / "2026-01-01"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "predictions.json").write_text("{TEST_ONLY malformed", encoding="utf-8")
+    (stale_dir / "pipeline_run.json").write_text(
+        json.dumps(
+            {
+                "season": 2025,
+                "run_completed_utc": "2026-01-01T00:00:00+00:00",
+                "source_gaps": [{"source": "x"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert report.ready is True and report.blockers == ()

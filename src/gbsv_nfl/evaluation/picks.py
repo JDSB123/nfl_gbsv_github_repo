@@ -11,14 +11,19 @@ Design rules (no silent failures, assumptions, or fallbacks):
   There is no 50/50 prior and no single-side
   implied probability. Cells without a usable two-sided quote are emitted as
   ``DATA_QUALITY_BLOCK`` with the precise reason.
-* Malformed artifacts raise; they are not filtered away.
+* Every projection comes from the published board (``stats_card_source``). Retained
+  Stack B pipeline artifacts are optional provenance: when they are missing, stale or
+  malformed they are ignored and the reason is published in
+  ``source_artifacts.pipeline_artifact_status``; they never fail or gate the card.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -37,6 +42,7 @@ from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_REASON,
     STATS_DERIVED_STATUS,
     STATS_SOURCE,
+    load_published_board,
     overlay_stats_predictions,
 )
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
@@ -56,6 +62,7 @@ DEFAULT_LOOKAHEAD_HOURS = 120
 DEFAULT_MAX_PREDICTION_AGE_HOURS = 168
 MAX_CANDIDATE_GAMES = 16
 PASS_STAKING_POLICY = "PASS"
+logger = logging.getLogger(__name__)
 FG_ML_TARGET = "home_win"
 FG_ML_LEGACY_TARGET = "home_win_fg"
 MODEL_DIAGNOSTICS_SCHEMA_VERSION = "nfl-model-diagnostics-v1"
@@ -157,28 +164,23 @@ def build_today_pick_card(
     if max_prediction_age_hours <= 0:
         raise ValueError("max_prediction_age_hours must be positive")
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-    (
-        features,
-        predictions,
-        artifact_dir,
-        manifest_validated,
-        model_quality,
-        pipeline_manifest,
-    ) = _load_latest_pipeline_artifacts(
+    artifacts = _load_latest_pipeline_artifacts(
         data_dir,
         expected_season=season,
         now_utc=now,
         max_prediction_age_hours=max_prediction_age_hours,
     )
-    feature_by_id = _index_features(features)
-    prediction_by_game_target = _index_predictions(predictions)
+    feature_by_id = artifacts.feature_by_id
+    prediction_by_game_target = artifacts.prediction_by_game_target
+    model_quality = artifacts.model_quality
+    board = _load_board(data_dir)
     schedule = NflverseSchedules(RawObjectStore(data_dir)).fetch(season)
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
     # One source everywhere: every card projection is the board's stats-only predicted
     # score. Market lines are used only for pricing, edge and CLV.
     prediction_by_game_target = overlay_stats_predictions(
         prediction_by_game_target,
-        _load_board(data_dir),
+        board,
         [record.game.game_id for record in candidate_records],
     )
 
@@ -218,9 +220,8 @@ def build_today_pick_card(
         prediction_by_game_target=prediction_by_game_target,
         game_rows=game_rows,
         model_quality=model_quality,
-        pipeline_manifest=pipeline_manifest,
-        artifact_dir=artifact_dir,
-        manifest_validated=manifest_validated,
+        artifacts=artifacts,
+        run_id=_run_id(artifacts, board),
     )
 
     tracking_leans.sort(key=lambda row: float(row.get("edge") or 0.0), reverse=True)
@@ -266,7 +267,7 @@ def build_today_pick_card(
             "schema_version": "nfl-pick-card-v2",
             "generated_at_utc": now.isoformat(),
             "date": central_slate_date(now).isoformat(),
-            "run_id": f"pipeline-{artifact_dir.name}",
+            "run_id": _run_id(artifacts, board),
             "model_version": "+".join(model_families) if model_families else None,
             "season": season,
             "lookahead_hours": lookahead_hours,
@@ -312,11 +313,19 @@ def build_today_pick_card(
             "model_diagnostics": model_diagnostics,
             "model_projection": _model_projection(model_diagnostics),
             "source_artifacts": {
-                "pipeline_dir": str(artifact_dir),
-                "features": str(artifact_dir / "features.json"),
-                "predictions": str(artifact_dir / "predictions.json"),
+                "board_run_id": board.get("run_id"),
+                "board_generated_at_utc": board.get("generated_at_utc"),
+                # Retained Stack B artifacts are optional provenance; never a projection.
+                "pipeline_dir": str(artifacts.directory) if artifacts.directory else None,
+                "features": (
+                    str(artifacts.directory / "features.json") if artifacts.directory else None
+                ),
+                "predictions": (
+                    str(artifacts.directory / "predictions.json") if artifacts.directory else None
+                ),
+                "pipeline_artifact_status": artifacts.status,
                 "observations": _store_label(store),
-                "pipeline_manifest_validated": manifest_validated,
+                "pipeline_manifest_validated": artifacts.manifest_validated,
             },
             "policy_notes": (
                 "Research card only. A configuration flag cannot bypass CLV promotion, "
@@ -430,19 +439,7 @@ def _board_direction(preview: dict[str, Any], segment: str, market: str) -> str 
 
 def _load_board(data_dir: Path) -> dict[str, Any]:
     """Published board (local copy, else the blob the board run writes); {} if unavailable."""
-    path = data_dir / "predictions" / "latest.json"
-    try:
-        if path.is_file():
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        else:
-            from gbsv_nfl.storage.blob_sync import open_container
-
-            container = open_container()
-            raw = container.download_blob("predictions/latest.json") if container else None
-            loaded = json.loads(raw) if raw else {}
-    except Exception:  # the agreement gate must never break the card
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
+    return load_published_board(data_dir)
 
 
 def _annotate_family_agreement(
@@ -524,9 +521,8 @@ def _build_model_diagnostics(
     prediction_by_game_target: dict[str, dict[str, dict[str, Any]]],
     game_rows: list[dict[str, Any]],
     model_quality: dict[str, Any],
-    pipeline_manifest: dict[str, Any],
-    artifact_dir: Path,
-    manifest_validated: bool,
+    artifacts: PipelineArtifacts,
+    run_id: str,
 ) -> dict[str, Any]:
     """Return safe read-only score, quality, feature, and quote diagnostics.
 
@@ -598,9 +594,10 @@ def _build_model_diagnostics(
             {
                 "schema_version": MODEL_DIAGNOSTICS_SCHEMA_VERSION,
                 "pipeline": {
-                    "run_id": f"pipeline-{artifact_dir.name}",
-                    "run_completed_utc": pipeline_manifest.get("run_completed_utc"),
-                    "manifest_validated": manifest_validated,
+                    "run_id": run_id,
+                    "run_completed_utc": artifacts.manifest.get("run_completed_utc"),
+                    "manifest_validated": artifacts.manifest_validated,
+                    "artifact_status": artifacts.status,
                     "model_quality_available": bool(target_quality),
                     "overall_model_quality": model_quality.get("model_quality"),
                     "overall_quality_blockers": _string_values(
@@ -865,7 +862,22 @@ def _model_artifact_policy_block(
     *,
     target: str | None,
 ) -> dict[str, Any] | None:
-    """Return auditable fail-closed metadata when a prediction cannot be served."""
+    """Return auditable fail-closed metadata when a prediction cannot be served.
+
+    Board-projected rows (``projection_source == STATS_SOURCE``) are gated on the board's
+    own input policy: the stats-only model must not have used market inputs. Their
+    projection never comes from a Stack B artifact, so that artifact's policy fields are
+    provenance only. Any other row is checked against the Stack B artifact policy.
+    """
+    if prediction.get("projection_source") == STATS_SOURCE:
+        if prediction.get("market_inputs_used") is not False:
+            return {
+                "reason": "board projection is not certified market-input free",
+                "market_inputs_used": prediction.get("market_inputs_used"),
+            }
+        if target is None:
+            return {"reason": "cell has no configured production model target"}
+        return None
     input_policy_version = prediction.get("model_input_policy_version")
     if not has_current_model_input_policy(input_policy_version):
         return {
@@ -1302,14 +1314,9 @@ def _build_pick_row(
         "generated_at_utc": now.isoformat(),
     }
 
-    if feature is None:
-        reason = "missing feature row for game"
-        return {
-            **base,
-            "decision": "DATA_QUALITY_BLOCK",
-            "reason": reason,
-            "block_reasons": [reason],
-        }
+    # The retained Stack B feature row is display context only (feature_summary and the
+    # schedule moneylines); no gate depends on it, so its absence never blocks a cell.
+    feature = feature or {}
     if prediction is None:
         reason = f"missing prediction row for target={config.target}"
         if config.market in {"away_team_total", "home_team_total"}:
@@ -1713,31 +1720,70 @@ def _index_predictions(predictions: list[dict[str, Any]]) -> dict[str, dict[str,
     return by_game_target
 
 
+@dataclass(frozen=True)
+class PipelineArtifacts:
+    """Retained Stack B pipeline artifacts: optional provenance, never a projection.
+
+    ``status`` is ``"LOADED"`` or the reason the artifacts were ignored. Missing, stale,
+    future-dated, wrong-season or malformed artifacts never fail the card: every
+    projection comes from the published board.
+    """
+
+    status: str
+    directory: Path | None = None
+    feature_by_id: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    prediction_by_game_target: dict[str, dict[str, dict[str, Any]]] = dataclass_field(
+        default_factory=dict
+    )
+    manifest_validated: bool = False
+    model_quality: dict[str, Any] = dataclass_field(default_factory=dict)
+    manifest: dict[str, Any] = dataclass_field(default_factory=dict)
+
+
+def _run_id(artifacts: PipelineArtifacts, board: dict[str, Any]) -> str:
+    if artifacts.directory is not None:
+        return f"pipeline-{artifacts.directory.name}"
+    board_run = board.get("run_id")
+    return f"board-{board_run}" if isinstance(board_run, str) and board_run else "board-unavailable"
+
+
 def _load_latest_pipeline_artifacts(
     data_dir: Path,
     *,
     expected_season: int,
     now_utc: datetime,
     max_prediction_age_hours: int,
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    Path,
-    bool,
-    dict[str, Any],
-    dict[str, Any],
-]:
+) -> PipelineArtifacts:
     pipeline_root = data_dir / "pipeline"
     if not pipeline_root.is_dir():
-        raise FileNotFoundError(f"pipeline artifact root missing: {pipeline_root}")
+        return PipelineArtifacts(status="IGNORED: pipeline artifact root missing")
     date_dirs = sorted(
         path
         for path in pipeline_root.iterdir()
         if path.is_dir() and (path / "predictions.json").is_file()
     )
     if not date_dirs:
-        raise FileNotFoundError("no pipeline artifact directories found")
+        return PipelineArtifacts(status="IGNORED: no pipeline artifact directories found")
     latest = date_dirs[-1]
+    try:
+        return _read_pipeline_artifacts(
+            latest,
+            expected_season=expected_season,
+            now_utc=now_utc,
+            max_prediction_age_hours=max_prediction_age_hours,
+        )
+    except (PickArtifactError, OSError, ValueError) as error:
+        logger.warning("Ignoring pipeline artifacts in %s: %s", latest, error)
+        return PipelineArtifacts(status=f"IGNORED: {error}")
+
+
+def _read_pipeline_artifacts(
+    latest: Path,
+    *,
+    expected_season: int,
+    now_utc: datetime,
+    max_prediction_age_hours: int,
+) -> PipelineArtifacts:
     manifest_path = latest / "pipeline_run.json"
     manifest_validated = manifest_path.is_file()
     manifest: dict[str, Any] = {}
@@ -1768,7 +1814,15 @@ def _load_latest_pipeline_artifacts(
     predictions = _load_list_json(latest / "predictions.json")
     model_quality_path = latest / "model_quality.json"
     model_quality = _load_object_json(model_quality_path) if model_quality_path.is_file() else {}
-    return features, predictions, latest, manifest_validated, model_quality, manifest
+    return PipelineArtifacts(
+        status="LOADED",
+        directory=latest,
+        feature_by_id=_index_features(features),
+        prediction_by_game_target=_index_predictions(predictions),
+        manifest_validated=manifest_validated,
+        model_quality=model_quality,
+        manifest=manifest,
+    )
 
 
 def _load_object_json(path: Path) -> dict[str, Any]:
