@@ -387,6 +387,212 @@ def test_fill_fetches_only_uncovered_outdoor_games_and_is_read_back(tmp_path: Pa
     assert again["fetched"] == 0 and again["covered"] == 1 and len(fetch.calls) == 1
 
 
+def test_fill_refreshes_stale_forecasts_only_when_asked(tmp_path: Path) -> None:
+    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.pipeline.forecast_weather import (
+        FILL_REFRESH_AFTER,
+        fill_missing_forecasts,
+        pick_forecast,
+    )
+
+    blobs = _Blobs()
+    fetch = _Fetch()
+    records = [_record("buf", NOV22, "BUF00")]
+    fill_missing_forecasts(records, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=NOW)
+    assert len(fetch.calls) == 1
+    later = NOW + FILL_REFRESH_AFTER + timedelta(minutes=1)
+    # Default (no refresh_after): an old but usable forecast is never re-fetched.
+    kept = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=later
+    )
+    assert kept["fetched"] == 0 and kept["refreshed"] == 0 and len(fetch.calls) == 1
+    # Not stale yet: no refresh even when asked.
+    early = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch,
+        now_utc=NOW + FILL_REFRESH_AFTER - timedelta(minutes=1),
+        refresh_after=FILL_REFRESH_AFTER,
+    )
+    assert early["refreshed"] == 0 and len(fetch.calls) == 1
+    # Stale and asked: re-fetched, and the board now picks the newer ingestion.
+    fresh = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=later,
+        refresh_after=FILL_REFRESH_AFTER,
+    )
+    assert fresh["refreshed"] == 1 and fresh["fetched"] == 1 and len(fetch.calls) == 2
+    venue = resolve_venue("BUF00").venue_id
+    pick = pick_forecast(load_snapshot(tmp_path, later, blobs), venue, NOV22, later)
+    assert pick is not None and pick.ingested_at_utc == later
+    # Point in time: the blob keeps the newest ingestion per venue/hour (as write_snapshot
+    # does), so as of before the refresh nothing is returned, and never the later one.
+    as_of = later - timedelta(minutes=2)
+    assert pick_forecast(load_snapshot(tmp_path, as_of, blobs), venue, NOV22, as_of) is None
+
+
+def test_fill_fetches_missing_before_refreshing_and_caps_refreshes(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import FILL_REFRESH_AFTER, fill_missing_forecasts
+
+    blobs = _Blobs()
+    fetch = _Fetch()
+    old = [_record("buf", NOV22, "BUF00"), _record("chi", NOV22, "CHI98")]
+    fill_missing_forecasts(old, data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=NOW)
+    assert len(fetch.calls) == 2
+    later = NOW + FILL_REFRESH_AFTER + timedelta(hours=1)
+    new_game = _record("gb", NOV22 + timedelta(hours=3), "GNB00")
+    fetch.calls.clear()
+    summary = fill_missing_forecasts(
+        [*old, new_game], data_dir=tmp_path, container=blobs, fetcher=fetch, now_utc=later,
+        refresh_after=FILL_REFRESH_AFTER, max_refreshes=1,
+    )
+    # The uncovered game is fetched first; then only one of the two stale games refreshes.
+    assert summary["fetched"] == 2 and summary["refreshed"] == 1
+    assert {"game_id": "chi", "reason": "refresh cap"} in summary["skipped"]
+    from gbsv_nfl.canonical.venues import resolve_venue
+
+    gb = resolve_venue("GNB00")
+    assert fetch.calls[0] == (gb.latitude, gb.longitude)  # missing before stale
+    # With room for one fetch only, it goes to the uncovered game, never a refresh.
+    fetch.calls.clear()
+    one = fill_missing_forecasts(
+        [*old, _record("kc", NOV22 + timedelta(hours=4), "KAN00")], data_dir=tmp_path,
+        container=blobs, fetcher=fetch, now_utc=later, refresh_after=FILL_REFRESH_AFTER,
+        max_fetches=1,
+    )
+    kc = resolve_venue("KAN00")
+    assert fetch.calls == [(kc.latitude, kc.longitude)] and one["refreshed"] == 0
+    # The overall cap also bounds refreshes.
+    capped = fill_missing_forecasts(
+        [*old, new_game], data_dir=tmp_path, container=blobs, fetcher=fetch,
+        now_utc=later + FILL_REFRESH_AFTER + timedelta(hours=1),
+        refresh_after=FILL_REFRESH_AFTER, max_fetches=1,
+    )
+    assert capped["fetched"] == 1 and capped["refreshed"] == 1
+
+
+class _Scripted(_Fetch):
+    """Per-call behaviour: "ok", "fail", "stale" (provider stale cache) or "partial"."""
+
+    def __init__(self, script: list[str]) -> None:
+        super().__init__()
+        self.script = script
+
+    def fetch_hourly(self, lat: float, lon: float, start: datetime, end: datetime) -> Any:
+        from gbsv_nfl.providers.base import ProviderResponse
+
+        mode = self.script[len(self.calls)] if len(self.calls) < len(self.script) else "ok"
+        data = super().fetch_hourly(lat, lon, start, end)
+        if mode == "fail":
+            raise RuntimeError("500 Server Error")
+        if mode == "partial":
+            for hour in data["days"][0]["hours"]:
+                hour["windspeed"] = None
+        quota = {"cache": "stale"} if mode == "stale" else {}
+        return ProviderResponse(200, data, quota, raw_payload_ref=f"raw/vc/{len(self.calls)}.json")
+
+
+def test_fill_counts_failed_attempts_against_both_caps(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import FILL_REFRESH_AFTER, fill_missing_forecasts
+
+    blobs = _Blobs()
+    games = [_record(f"g{i}", NOV22 + timedelta(hours=i), v)
+             for i, v in enumerate(["BUF00", "CHI98", "GNB00", "KAN00"])]
+    fill_missing_forecasts(games, data_dir=tmp_path, container=blobs, fetcher=_Fetch(), now_utc=NOW)
+    later = NOW + FILL_REFRESH_AFTER + timedelta(hours=1)
+    failing = _Scripted(["fail"] * 10)
+    summary = fill_missing_forecasts(
+        games, data_dir=tmp_path, container=blobs, fetcher=failing, now_utc=later,
+        refresh_after=FILL_REFRESH_AFTER, max_refreshes=2,
+    )
+    assert len(failing.calls) == 2 and summary["attempts"] == 2 and summary["refreshed"] == 0
+    failing = _Scripted(["fail"] * 10)
+    capped = fill_missing_forecasts(
+        games, data_dir=tmp_path, container=blobs, fetcher=failing, now_utc=later,
+        refresh_after=FILL_REFRESH_AFTER, max_fetches=1,
+    )
+    assert len(failing.calls) == 1 and capped["attempts"] == 1
+
+
+def test_fill_rejects_provider_stale_cache_and_stops(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import FILL_BLOB, fill_missing_forecasts
+
+    blobs = _Blobs()
+    stale = _Scripted(["stale", "ok"])
+    records = [_record("buf", NOV22, "BUF00"), _record("chi", NOV22, "CHI98")]
+    summary = fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=stale, now_utc=NOW
+    )
+    # Old data is never stamped as freshly ingested, and the run stops like a 429.
+    assert len(stale.calls) == 1 and summary["fetched"] == 0
+    assert {"game_id": "chi", "reason": "rate limited"} in summary["skipped"]
+    assert FILL_BLOB not in blobs.store
+
+
+def test_incomplete_refresh_never_replaces_a_usable_forecast(tmp_path: Path) -> None:
+    from gbsv_nfl.canonical.venues import resolve_venue
+    from gbsv_nfl.pipeline.forecast_weather import (
+        FILL_REFRESH_AFTER,
+        fill_missing_forecasts,
+        pick_forecast,
+    )
+
+    blobs = _Blobs()
+    records = [_record("buf", NOV22, "BUF00")]
+    fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=_Fetch(), now_utc=NOW
+    )
+    later = NOW + FILL_REFRESH_AFTER + timedelta(hours=1)
+    fill_missing_forecasts(
+        records, data_dir=tmp_path, container=blobs, fetcher=_Scripted(["partial"]),
+        now_utc=later, refresh_after=FILL_REFRESH_AFTER,
+    )
+    venue = resolve_venue("BUF00").venue_id
+    pick = pick_forecast(load_snapshot(tmp_path, later, blobs), venue, NOV22, later)
+    assert pick is not None and pick.wind == 9.0 and pick.ingested_at_utc == NOW
+
+
+def test_fill_blob_read_failure_never_overwrites_stored_forecasts(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import FILL_BLOB, fill_missing_forecasts
+
+    blobs = _Blobs()
+    fill_missing_forecasts(
+        [_record("buf", NOV22, "BUF00")], data_dir=tmp_path, container=blobs,
+        fetcher=_Fetch(), now_utc=NOW,
+    )
+    stored = blobs.store[FILL_BLOB]
+
+    class Flaky(_Blobs):
+        reads = 0
+
+        def download_blob(self, name: str) -> bytes | None:
+            self.reads += 1
+            if self.reads > 1:  # the coverage read works, the pre-write read fails
+                raise ConnectionError("TEST_ONLY transient blob read failure")
+            return super().download_blob(name)
+
+    flaky = Flaky()
+    flaky.store = dict(blobs.store)
+    summary = fill_missing_forecasts(
+        [_record("chi", NOV22, "CHI98")], data_dir=tmp_path, container=flaky,
+        fetcher=_Fetch(), now_utc=NOW + timedelta(minutes=5),
+    )
+    assert summary["fetched"] == 1
+    assert {"reason": "fill blob read failed; not overwritten"} in summary["skipped"]
+    assert flaky.store[FILL_BLOB] == stored
+
+
+def test_fill_rows_keep_their_raw_payload_reference(tmp_path: Path) -> None:
+    from gbsv_nfl.pipeline.forecast_weather import FILL_BLOB, fill_missing_forecasts
+
+    blobs = _Blobs()
+    fill_missing_forecasts(
+        [_record("buf", NOV22, "BUF00")], data_dir=tmp_path, container=blobs,
+        fetcher=_Scripted(["ok"]), now_utc=NOW,
+    )
+    rows = json.loads(blobs.store[FILL_BLOB])["observations"]
+    assert rows and all(row["source_ref"] == "raw/vc/1.json" for row in rows)
+    loaded = load_snapshot(tmp_path, NOW + timedelta(minutes=1), blobs)
+    assert {obs.source_ref for obs in loaded} == {"raw/vc/1.json"}
+
+
 def test_fill_stops_on_rate_limit_and_writes_nothing(tmp_path: Path) -> None:
     from gbsv_nfl.pipeline.forecast_weather import fill_missing_forecasts
 
