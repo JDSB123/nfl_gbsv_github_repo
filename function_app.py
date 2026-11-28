@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -2686,9 +2686,10 @@ def pregame_weather_timer(timer: func.TimerRequest) -> None:
     except Exception as error:
         logger.warning("PREGAME_WEATHER failed: %s", safe_error_text(error))
         return
-    # Games entering the 7-day forecast window get a forecast within the hour
-    # instead of waiting for the next model-pipeline run.
-    from gbsv_nfl.pipeline.forecast_weather import fill_missing_forecasts
+    # Games entering the 7-day forecast window get a forecast within the hour, and
+    # forecasts older than FILL_REFRESH_AFTER are re-fetched. The board owns this, so
+    # forecasts keep refreshing without the model-pipeline (Stack B) weather stage.
+    from gbsv_nfl.pipeline.forecast_weather import FILL_REFRESH_AFTER, fill_missing_forecasts
     from gbsv_nfl.providers.virtual_crossing import VirtualCrossing
 
     try:
@@ -2696,8 +2697,12 @@ def pregame_weather_timer(timer: func.TimerRequest) -> None:
             schedule.records,
             data_dir=settings.gbsv_nfl_data_dir,
             container=container,
-            # The shared 6 h response cache is fine here: any forecast beats none.
-            fetcher=VirtualCrossing(key.get_secret_value(), raw_store),
+            # A 1 h response cache: a refresh must hit the API, not replay a cached
+            # copy of the forecast it is replacing under a new ingestion time.
+            fetcher=VirtualCrossing(
+                key.get_secret_value(), raw_store, cache_ttl=timedelta(hours=1)
+            ),
+            refresh_after=FILL_REFRESH_AFTER,
         )
         logger.info("WEATHER_FILL: %s", fill)
     except Exception as error:

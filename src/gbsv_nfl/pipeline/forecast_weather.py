@@ -208,6 +208,11 @@ def pick_forecast(
 # Rolling blob for forecasts captured between model-pipeline runs (hourly fill).
 FILL_BLOB = "weather/forecast_fill/latest.json"
 FILL_MAX_FETCHES = 16  # one NFL week of games; a game is fetched only until covered
+# Re-fetch a usable forecast once it is older than this. Same rule the model pipeline's
+# weather stage applied (model_pipeline.WEATHER_FRESH_AGE), so retiring that pipeline does
+# not freeze forecasts at their first capture.
+FILL_REFRESH_AFTER = timedelta(hours=6)
+FILL_MAX_REFRESHES = 4  # per run; missing forecasts are always fetched first
 
 
 class _FillContainer(_Blob, Protocol):
@@ -232,14 +237,21 @@ def fill_missing_forecasts(
     fetcher: _Fetcher,
     now_utc: datetime | None = None,
     max_fetches: int = FILL_MAX_FETCHES,
+    refresh_after: timedelta | None = None,
+    max_refreshes: int = FILL_MAX_REFRESHES,
 ) -> dict[str, Any]:
-    """Fetch a forecast for each outdoor game inside ``MAX_LEAD`` that has none.
+    """Fetch a forecast for each outdoor game inside ``MAX_LEAD`` that has none, then
+    (with ``refresh_after``) re-fetch the stalest usable ones.
 
     Forecasts were only captured inside model-pipeline windows, so a game entering
     the 7-day window stayed WEATHER_DATA_QUALITY_BLOCK until the next daily or
-    kickoff run (2026-11-16: the Nov 22 slate). Only games with no usable forecast
-    are fetched (never a refresh), so the API cost is about one call per game per
-    week. Results merge into ``FILL_BLOB``, which ``load_snapshot`` reads.
+    kickoff run (2026-11-16: the Nov 22 slate). Games with no usable forecast are
+    fetched first, nearest kickoff first, up to ``max_fetches``. With ``refresh_after``,
+    games whose usable forecast was ingested more than that long ago are then
+    re-fetched, nearest kickoff first, up to ``max_refreshes`` (and still within
+    ``max_fetches``). Without it nothing is ever refreshed. Results merge into
+    ``FILL_BLOB``, which ``load_snapshot`` reads; the newest ingestion per venue/hour
+    wins, and nothing ingested after ``now`` is ever used.
     """
     from gbsv_nfl.canonical.venues import pregame_roof_value, resolve_venue
     from gbsv_nfl.domain.models import GameStatus
@@ -247,8 +259,41 @@ def fill_missing_forecasts(
 
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     existing = load_snapshot(data_dir, now, container)
-    summary: dict[str, Any] = {"candidates": 0, "covered": 0, "fetched": 0, "skipped": []}
+    summary: dict[str, Any] = {
+        "candidates": 0, "covered": 0, "fetched": 0, "refreshed": 0, "skipped": []
+    }
     new_rows: list[_Obs] = []
+    stale: list[tuple[Any, Any]] = []  # (record, venue) with a usable but old forecast
+    rate_limited = False
+
+    def fetch(record: Any, venue: Any) -> bool:
+        """Fetch one game's kickoff window into ``new_rows``; False on failure."""
+        nonlocal rate_limited
+        game = record.game
+        kickoff = game.scheduled_start_utc
+        try:
+            response = fetcher.fetch_hourly(
+                venue.latitude, venue.longitude,
+                kickoff - timedelta(hours=1), kickoff + timedelta(hours=4),
+            )
+        except Exception as error:
+            summary["skipped"].append({"game_id": game.game_id, "reason": "fetch failed"})
+            logger.warning("Weather fill fetch failed for %s: %s", game.game_id, error)
+            rate_limited = "429" in str(error)
+            return False
+        ingested = datetime.now(UTC) if now_utc is None else now
+        for hour in normalize_weather_response(
+            venue.venue_id,
+            getattr(response, "data", response),
+            getattr(response, "raw_payload_ref", None) or "",
+            ingested_at_utc=ingested,
+        ):
+            new_rows.append(
+                _Obs(venue.venue_id, ensure_utc(hour.observed_at_utc, "observed_at_utc"), ingested,
+                     hour.temp, hour.wind)
+            )
+        return True
+
     for record in sorted(
         (
             r
@@ -271,35 +316,32 @@ def fill_missing_forecasts(
             summary["skipped"].append({"game_id": game.game_id, "reason": "no coordinates"})
             continue
         kickoff = game.scheduled_start_utc
-        if _usable(pick_forecast(existing + new_rows, venue.venue_id, kickoff, now)):
+        pick = pick_forecast(existing + new_rows, venue.venue_id, kickoff, now)
+        if _usable(pick):
             summary["covered"] += 1
+            if (
+                refresh_after is not None
+                and pick is not None
+                and now - pick.ingested_at_utc > refresh_after
+            ):
+                stale.append((record, venue))
             continue
-        if summary["fetched"] >= max_fetches:
-            summary["skipped"].append({"game_id": game.game_id, "reason": "fetch cap"})
+        if rate_limited or summary["fetched"] >= max_fetches:
+            reason = "rate limited" if rate_limited else "fetch cap"
+            summary["skipped"].append({"game_id": game.game_id, "reason": reason})
             continue
-        try:
-            response = fetcher.fetch_hourly(
-                venue.latitude, venue.longitude,
-                kickoff - timedelta(hours=1), kickoff + timedelta(hours=4),
-            )
-        except Exception as error:
-            summary["skipped"].append({"game_id": game.game_id, "reason": "fetch failed"})
-            logger.warning("Weather fill fetch failed for %s: %s", game.game_id, error)
-            if "429" in str(error):
-                break
+        if fetch(record, venue):
+            summary["fetched"] += 1
+    for record, venue in stale:
+        game_id = record.game.game_id
+        capped = summary["fetched"] >= max_fetches or summary["refreshed"] >= max_refreshes
+        if rate_limited or capped:
+            reason = "rate limited" if rate_limited else "refresh cap"
+            summary["skipped"].append({"game_id": game_id, "reason": reason})
             continue
-        summary["fetched"] += 1
-        ingested = datetime.now(UTC) if now_utc is None else now
-        for hour in normalize_weather_response(
-            venue.venue_id,
-            getattr(response, "data", response),
-            getattr(response, "raw_payload_ref", None) or "",
-            ingested_at_utc=ingested,
-        ):
-            new_rows.append(
-                _Obs(venue.venue_id, ensure_utc(hour.observed_at_utc, "observed_at_utc"), ingested,
-                     hour.temp, hour.wind)
-            )
+        if fetch(record, venue):
+            summary["fetched"] += 1
+            summary["refreshed"] += 1
     if new_rows:
         prior: list[_Obs] = []
         try:
