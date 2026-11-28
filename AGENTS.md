@@ -3,8 +3,13 @@
 Read `START_HERE.md` first. Its requirements are authoritative.
 
 ## Source of truth
-Azure DevOps Git only: `https://dev.azure.com/greenbiercapital/gbsv-dashboard/_git/nfl_gbsv_AZDO`.
-There is no GitHub repository for this product. Do not create a GitHub remote, Actions workflow, or mirror.
+Migrating to GitHub (owner-directed, 2026-11-28): `https://github.com/JDSB123/nfl_gbsv_github_repo`
+holds the full history imported from Azure DevOps (`gbsv-dashboard/nfl_gbsv_AZDO`, main @ `159ecc6`)
+and is where new work happens. CI runs in GitHub Actions (`.github/workflows/ci.yml`).
+Until the cutover in `docs/runbooks/GITHUB_ACTIONS_CUTOVER.md` is complete, the Azure DevOps
+pipeline `nfl-gbsv-ci` remains the live deployer and `.github/workflows/deploy.yml` stays off
+(`NFL_DEPLOY_ENABLED` unset). Never deploy from both systems at once, and do not commit the same
+change to both repositories.
 
 ## Scope invariant
 NFL only unless explicitly expanded.
