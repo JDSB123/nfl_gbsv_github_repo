@@ -2,7 +2,7 @@
 
 Status (2026-11-28): workflows are committed but **deploys are off**. The Azure DevOps
 pipeline `nfl-gbsv-ci` (definition 12, service connection `gbsv-dashboard-wif`) is still
-the live deployer. Nothing below has been applied in Azure or GitHub yet.
+the live deployer. Step 1 (Entra identity) **is applied**. Steps 2–3 are still pending.
 
 ## What was ported
 
@@ -18,39 +18,31 @@ The scripts in `scripts/ado/` are shared by both systems. `deploy_production.sh`
 GitHub OIDC `azd auth login` branch; the Azure Pipelines branch is unchanged.
 `apply_sql_migrations.sh` emits `::warning::` under GitHub Actions.
 
-## 1. Entra identity (recommended: a new NFL-only app, not `bd5db378`)
+## 1. Entra identity — APPLIED 2026-11-28
 
-The existing `ado-gbsv-dashboard-wif` service principal holds **Contributor + User Access
-Administrator on the whole subscription** and is shared by every sport. Give GitHub a
-narrower identity:
+A new NFL-only identity, separate from the shared `ado-gbsv-dashboard-wif`
+(`bd5db378-…`). That shared identity holds Contributor + User Access Administrator on
+the whole subscription.
 
-```bash
-SUB=3a1a4a94-45a5-4f7c-8ada-97978221052c
-RG=nfl_gbsv_v1.26_az_rg
-REPO=JDSB123/nfl_gbsv_github_repo
+| Item | Value |
+| --- | --- |
+| App registration | `gh-nfl-gbsv-deploy` (object id `e37114f5-837e-43e0-9550-f025397a468c`) |
+| Client (app) id → `AZURE_CLIENT_ID` | `be3c95c5-c729-405b-b0f4-ce145b1c164b` |
+| Service principal object id | `dd5156bb-232d-433c-8a0d-1fe2cfa8d12e` |
+| Client secrets | none (federated credential only) |
+| Federated credential `gh-nfl-production` | issuer `https://token.actions.githubusercontent.com`, subject `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-production`, audience `api://AzureADTokenExchange` |
+| Role: Contributor | scope `nfl_gbsv_v1.26_az_rg` (assignment `4dfcb61a-c2af-4644-b789-7cb943d6522a`) |
+| Role: Role Based Access Control Administrator, **conditioned** | scope `nfl_gbsv_v1.26_az_rg` (assignment `dfbeb750-61a5-4c06-b79b-ca4a4ae07e54`). It may only assign or remove **Container Apps Jobs Operator** (`b9a307c4-…`) and **AcrPull** (`7f951dda-…`), the two roles `infra/aca/*.bicep` assign. |
 
-APP_ID=$(az ad app create --display-name gh-nfl-gbsv-deploy --query appId -o tsv)
-az ad sp create --id "$APP_ID"
+The identity has no access outside the NFL resource group. If a future Bicep change assigns
+a different role, widen the condition on assignment `dfbeb750-…`. A deploy without that
+change fails with `AuthorizationFailed`.
 
-az ad app federated-credential create --id "$APP_ID" --parameters '{
-  "name": "gh-nfl-production",
-  "issuer": "https://token.actions.githubusercontent.com",
-  "subject": "repo:'"$REPO"':environment:nfl-production",
-  "audiences": ["api://AzureADTokenExchange"]
-}'
+If you add an `infra.yml` what-if/apply workflow, add a federated credential for its
+environment (for example `repo:JDSB123/nfl_gbsv_github_repo:environment:nfl-infra`).
 
-SCOPE=/subscriptions/$SUB/resourceGroups/$RG
-az role assignment create --assignee "$APP_ID" --role Contributor --scope "$SCOPE"
-# jobs.bicep creates role assignments (Container Apps Jobs Operator for the MI):
-az role assignment create --assignee "$APP_ID" \
-  --role "Role Based Access Control Administrator" --scope "$SCOPE"
-```
-
-Notes:
-- `az functionapp keys list` (used by the verify scripts) is covered by Contributor.
-- `az acr build` and `az deployment group create` are covered by Contributor on the RG.
-- If you later add an `infra.yml` what-if/apply workflow, add a federated credential for its
-  environment (for example `repo:$REPO:environment:nfl-infra`).
+To remove everything: delete the app registration `gh-nfl-gbsv-deploy`. That removes the
+service principal and the federated credential; then delete the two role assignments above.
 
 ## 2. GitHub settings (repo → Settings)
 
@@ -61,7 +53,7 @@ it to the `main` branch. Required reviewers on a private repo need GitHub Team o
 
 | Name | Value |
 | --- | --- |
-| `AZURE_CLIENT_ID` | the new app's client id |
+| `AZURE_CLIENT_ID` | `be3c95c5-c729-405b-b0f4-ce145b1c164b` |
 | `AZURE_TENANT_ID` | `18ee0910-417d-4a81-a3f5-7945bdbd5a78` |
 | `AZURE_SUBSCRIPTION_ID` | `3a1a4a94-45a5-4f7c-8ada-97978221052c` |
 | `AZURE_RESOURCE_GROUP` | `nfl_gbsv_v1.26_az_rg` |
