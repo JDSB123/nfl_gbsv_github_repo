@@ -1,0 +1,30 @@
+{
+  "model_id": "segment_calibration_refit_2026_11_29_pregame",
+  "layout": "segment|market: [a, b] for sigmoid(a * logit(p_raw) + b)",
+  "SEGMENT_CALIBRATION_partial": {
+    "fg|moneyline": [
+      0.9091,
+      -0.0269
+    ],
+    "fg|team_total": [
+      0.2946,
+      -0.0502
+    ],
+    "1h|team_total": [
+      0.252,
+      -0.0258
+    ],
+    "1q|team_total": [
+      0.0,
+      -0.1936
+    ]
+  },
+  "not_fit": [
+    "1h|moneyline",
+    "1h|spread",
+    "1h|total",
+    "1q|moneyline",
+    "1q|spread",
+    "1q|total"
+  ]
+}

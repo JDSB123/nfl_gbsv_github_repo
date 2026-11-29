@@ -1,0 +1,277 @@
+{
+  "protocol": {
+    "fit_seasons": [
+      2023,
+      2024
+    ],
+    "holdout_seasons": [
+      2025
+    ],
+    "raw_probability": "production Monte Carlo (_simulate/_cond, 10000 draws) with the committed SEGMENT_PARAMS on the replayed FG projection",
+    "fit": "unpenalized logistic on logit(p_raw), slope clamped >= 0",
+    "team_total_line": "floor(share x FG-close-implied team score) + 0.5",
+    "moneyline_sample": "FG: games with nflverse closing moneylines; ties out"
+  },
+  "inputs": {
+    "backtest_mode": "pregame",
+    "backtest_tables": {
+      "bt_pregame_2016.csv": "a2879ebea119281920e475257d2e4693526bff7e3260add55f229daae509fd39",
+      "bt_pregame_2017.csv": "9ef450e8807e170f0ae7366e0bcd2fc0eb48ef6de797872b301316299ad0414c",
+      "bt_pregame_2018.csv": "1ff542ca67ddfdb990764340a8c392fda0e60c91ae8379022726cc212549c076",
+      "bt_pregame_2019.csv": "18e4283c12a6eafa11b6d6762019f29d45c43afebe175f89bf6d22bf97b33bdf",
+      "bt_pregame_2020.csv": "d442cc250163c5a4ab91f9236ff871c3a59260adf2296f7b01b775100090e30f",
+      "bt_pregame_2021.csv": "5d6455625c96aa7764b847377fef6664e77522c0c0c08e78d26b7416eafbaf02",
+      "bt_pregame_2022.csv": "aad769f2921db096724a566c604c281ae56a0abc9cd7b8a05f2f6a67ca67781e",
+      "bt_pregame_2023.csv": "41fad51520807d357b13c1da20bb8721431a12877733b8c9eb8eebbce5e9ba00",
+      "bt_pregame_2024.csv": "9f5b42e2360ec20276360a0dd04fee25ecc4efc2ba6c5fbcf2f56a90813e4a28",
+      "bt_pregame_2025.csv": "b13ea026a9a708d78a21fa002fbac00c6d34e7eeaebbec8ed59765ca6439d5e0"
+    },
+    "pbp_sha256": {
+      "pbp_2016.csv.gz": "07b7891c8423b5be02f51210c18b0ed30f41d5ee295552750fde811922428b85",
+      "pbp_2017.csv.gz": "7e8fd25fff875bfe2712da4d0f8e0d2d23e29ade8ee6fadde65d01faeaa95128",
+      "pbp_2018.csv.gz": "11617aecb99b99acfc053ee8eeb96f02d46c33e00e682d9395f0aabe3382d64f",
+      "pbp_2019.csv.gz": "166a85ff5cb4fb6c76fa4d20c5614d1d73f83ed32b2f70516d89b0d6e4c7b5e0",
+      "pbp_2020.csv.gz": "71550eb9d23b0d9e835c329a81018cda3d884145c80ac5969e091be84b806023",
+      "pbp_2021.csv.gz": "82e8e33c8572d7551a7cb01478c0b728ceb6ee86c5d0ae1a6658611702bf3f67",
+      "pbp_2022.csv.gz": "22a11c660d79125406a31ebf1af83d2df58fe32ca9b1ddc13a8582bf3daa1488",
+      "pbp_2023.csv.gz": "05c0db35e6e7276f11b4e8495dac0c4a08a1dbc1890b4ce3b840761e3ce7f553",
+      "pbp_2024.csv.gz": "323fe04d88243977fafb83749d797cf5aa742cd4056e24b1de9d3215db286b13",
+      "pbp_2025.csv.gz": "c5d8ea60b5b9163a6db133a0a7a868fb4a325cda03a22e9e1cf620a6868ac280"
+    },
+    "games_csv_sha256": "4b8bcf1147c4c2bacba4b3116ca897a2ea0ff5144cb42c6702f9513b29673ebd",
+    "games_per_season": {
+      "2016": 267,
+      "2017": 267,
+      "2018": 267,
+      "2019": 267,
+      "2020": 269,
+      "2021": 285,
+      "2022": 284,
+      "2023": 285,
+      "2024": 285,
+      "2025": 285
+    },
+    "missing_moneyline_games": 0,
+    "missing_line_games": 0
+  },
+  "cells": {
+    "fg|moneyline": {
+      "kind": "committed_protocol",
+      "refit": [
+        0.9091,
+        -0.0269
+      ],
+      "committed": [
+        0.9934,
+        -0.0499
+      ],
+      "fit_seasons": {
+        "n": 570,
+        "base_rate": 0.5561,
+        "mean_p_raw": 0.5668,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.63108,
+        "brier_raw": 0.2202,
+        "log_loss_refit_cal": 0.63035,
+        "brier_refit_cal": 0.22003,
+        "log_loss_committed_cal": 0.63075,
+        "brier_committed_cal": 0.22005
+      },
+      "holdout": {
+        "n": 284,
+        "base_rate": 0.5352,
+        "mean_p_raw": 0.5676,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.6366,
+        "brier_raw": 0.22322,
+        "log_loss_refit_cal": 0.63438,
+        "brier_refit_cal": 0.22227,
+        "log_loss_committed_cal": 0.63512,
+        "brier_committed_cal": 0.22252
+      }
+    },
+    "fg|team_total": {
+      "kind": "committed_protocol",
+      "refit": [
+        0.2946,
+        -0.0502
+      ],
+      "committed": [
+        0.1062,
+        -0.0262
+      ],
+      "fit_seasons": {
+        "n": 1140,
+        "base_rate": 0.4939,
+        "mean_p_raw": 0.5205,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.70121,
+        "brier_raw": 0.2533,
+        "log_loss_refit_cal": 0.69158,
+        "brier_refit_cal": 0.24921,
+        "log_loss_committed_cal": 0.6922,
+        "brier_committed_cal": 0.24953
+      },
+      "holdout": {
+        "n": 570,
+        "base_rate": 0.5246,
+        "mean_p_raw": 0.5095,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.71129,
+        "brier_raw": 0.25817,
+        "log_loss_refit_cal": 0.69603,
+        "brier_refit_cal": 0.25143,
+        "log_loss_committed_cal": 0.694,
+        "brier_committed_cal": 0.25042
+      }
+    },
+    "1h|team_total": {
+      "kind": "committed_protocol",
+      "refit": [
+        0.252,
+        -0.0258
+      ],
+      "committed": [
+        0.2603,
+        -0.0271
+      ],
+      "fit_seasons": {
+        "n": 1140,
+        "base_rate": 0.4982,
+        "mean_p_raw": 0.5182,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.69815,
+        "brier_raw": 0.25237,
+        "log_loss_refit_cal": 0.69259,
+        "brier_refit_cal": 0.24972,
+        "log_loss_committed_cal": 0.69259,
+        "brier_committed_cal": 0.24972
+      },
+      "holdout": {
+        "n": 570,
+        "base_rate": 0.4579,
+        "mean_p_raw": 0.5127,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.7034,
+        "brier_raw": 0.25489,
+        "log_loss_refit_cal": 0.69277,
+        "brier_refit_cal": 0.24981,
+        "log_loss_committed_cal": 0.69277,
+        "brier_committed_cal": 0.24981
+      }
+    },
+    "1q|team_total": {
+      "kind": "committed_protocol",
+      "refit": [
+        0.0,
+        -0.1936
+      ],
+      "committed": [
+        0.0,
+        -0.1826
+      ],
+      "fit_seasons": {
+        "n": 1140,
+        "base_rate": 0.4518,
+        "mean_p_raw": 0.5106,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.70156,
+        "brier_raw": 0.25415,
+        "log_loss_refit_cal": 0.68848,
+        "brier_refit_cal": 0.24767,
+        "log_loss_committed_cal": 0.6885,
+        "brier_committed_cal": 0.24768
+      },
+      "holdout": {
+        "n": 570,
+        "base_rate": 0.4632,
+        "mean_p_raw": 0.5069,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.71061,
+        "brier_raw": 0.25862,
+        "log_loss_refit_cal": 0.69069,
+        "brier_refit_cal": 0.24877,
+        "log_loss_committed_cal": 0.69058,
+        "brier_committed_cal": 0.24872
+      }
+    },
+    "1h|moneyline": {
+      "kind": "diagnostic_direct_outcome",
+      "refit": [
+        1.2712,
+        -0.2341
+      ],
+      "committed": [
+        0.0601,
+        0.0142
+      ],
+      "fit_seasons": {
+        "n": 540,
+        "base_rate": 0.5407,
+        "mean_p_raw": 0.5761,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.64809,
+        "brier_raw": 0.22811,
+        "log_loss_refit_cal": 0.64349,
+        "brier_refit_cal": 0.22585,
+        "log_loss_committed_cal": 0.68743,
+        "brier_committed_cal": 0.24714
+      },
+      "holdout": {
+        "n": 261,
+        "base_rate": 0.5632,
+        "mean_p_raw": 0.5798,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.66191,
+        "brier_raw": 0.23496,
+        "log_loss_refit_cal": 0.66642,
+        "brier_refit_cal": 0.23712,
+        "log_loss_committed_cal": 0.68773,
+        "brier_committed_cal": 0.24729
+      }
+    },
+    "1q|moneyline": {
+      "kind": "diagnostic_direct_outcome",
+      "refit": [
+        1.4482,
+        -0.2028
+      ],
+      "committed": [
+        0.1569,
+        -0.0821
+      ],
+      "fit_seasons": {
+        "n": 449,
+        "base_rate": 0.5301,
+        "mean_p_raw": 0.5553,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.66943,
+        "brier_raw": 0.23838,
+        "log_loss_refit_cal": 0.66578,
+        "brier_refit_cal": 0.23658,
+        "log_loss_committed_cal": 0.68945,
+        "brier_committed_cal": 0.24816
+      },
+      "holdout": {
+        "n": 224,
+        "base_rate": 0.5268,
+        "mean_p_raw": 0.5528,
+        "log_loss_coin": 0.6931,
+        "log_loss_raw": 0.67564,
+        "brier_raw": 0.24156,
+        "log_loss_refit_cal": 0.6741,
+        "brier_refit_cal": 0.24087,
+        "log_loss_committed_cal": 0.69035,
+        "brier_committed_cal": 0.2486
+      }
+    }
+  },
+  "not_fit": {
+    "1h|spread": "historical closing two-way no-vig main-book 1H spread lines (line + both prices, same book and snapshot) for 2023-2025; nflverse games.csv has FG closes only and the repo's odds cache holds 2026 observations only",
+    "1h|total": "historical closing two-way no-vig main-book 1H total lines (line + both prices, same book and snapshot) for 2023-2025; nflverse games.csv has FG closes only and the repo's odds cache holds 2026 observations only",
+    "1q|spread": "historical closing two-way no-vig main-book 1Q spread lines (line + both prices, same book and snapshot) for 2023-2025; nflverse games.csv has FG closes only and the repo's odds cache holds 2026 observations only",
+    "1q|total": "historical closing two-way no-vig main-book 1Q total lines (line + both prices, same book and snapshot) for 2023-2025; nflverse games.csv has FG closes only and the repo's odds cache holds 2026 observations only",
+    "1h|moneyline": "committed protocol reuses the 1H spread coefficients, which need the missing 1H spread closes",
+    "1q|moneyline": "committed protocol reuses the 1Q spread coefficients, which need the missing 1Q spread closes"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "model_id": "qb_value_v1_refit_2026_11_29_pregame",
+  "MARGIN_STACK": {
+    "intercept": 0.330044,
+    "margin": 1.045188,
+    "qb_diff": -2.266093
+  },
+  "TOTAL_STACK": {
+    "intercept": 5.790035,
+    "total": 0.860069,
+    "qb_sum": 6.660199,
+    "backup_sum": -0.719416
+  },
+  "oof_base": {
+    "MARGIN_STACK": {
+      "intercept": 0.686785,
+      "margin": 0.925797,
+      "qb_diff": 1.514043
+    },
+    "TOTAL_STACK": {
+      "intercept": 14.707989,
+      "total": 0.680146,
+      "qb_sum": 10.123085,
+      "backup_sum": -1.222901
+    }
+  }
+}
