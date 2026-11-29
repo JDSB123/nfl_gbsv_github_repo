@@ -16,7 +16,6 @@ import pandas as pd
 import pytest
 
 from gbsv_nfl.models import model_fixes_round2 as mf
-from gbsv_nfl.models import stats_qb_adjust
 from gbsv_nfl.pipeline import board_preview_segments as seg
 from gbsv_nfl.pipeline.board_pricing import cover_probs
 
@@ -44,9 +43,8 @@ def test_pre_round2_values_are_the_rollback_values() -> None:
     assert pre["SEGMENT_PARAMS"]["1q"][:2] == (0.2052, 0.1861)
     assert pre["SEGMENT_ML_MC_SLOPE"] == {"1h": 0.0601, "1q": 0.1569}
     assert pre["FG_ML_MARKET_SLOPE"] == 1.0
-    # At the rule commit the frozen copy is exactly what production serves.
-    assert pre["MARGIN_STACK"] == stats_qb_adjust.MARGIN_STACK
-    assert pre["TOTAL_STACK"] == stats_qb_adjust.TOTAL_STACK
+    # At the rule commit the frozen copy was exactly what production served; production now
+    # follows the results (tests/unit/test_model_fixes_round2_production.py).
     for s in ("1h", "1q"):
         assert pre["SEGMENT_PARAMS"][s][:2] == seg.SEGMENT_PARAMS[s][:2]
         assert pre["SEGMENT_ML_MC_SLOPE"][s] == seg.SEGMENT_CALIBRATION[(s, "moneyline")][0]

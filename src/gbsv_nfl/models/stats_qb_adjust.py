@@ -10,6 +10,11 @@ CV MAE gain >= 0.01 pts. Final linear stack fit 2015-2022; tested once on 2023-2
 margin MAE 10.125 -> 10.088, totals MAE 10.385 -> 10.330 (closing line 9.786 / 10.120).
 Betting gate failed (ATS 49.2%, O/U 50.7%, CLV < 0), so staking is unchanged; accuracy only.
 Those historical fit metrics predate the QB identity correction and must be revalidated.
+
+2026-11-29: revalidated on point-in-time inputs by a pre-registered rule
+(docs/decisions/ADR_MODEL_FIXES_ROUND2.md). The documented gains do not reproduce and neither
+stack beats the bare base projection out of fold, so both stacks are now the identity. The QB
+inputs are still computed and published with weight 0; rollback values are kept below.
 """
 
 from __future__ import annotations
@@ -26,13 +31,23 @@ REPLACEMENT_EPA = -0.05
 SHRINK_DROPBACKS = 50.0
 MARGIN_HALFLIFE, TOTAL_HALFLIFE = 16.0, 4.0
 BACKUP_WINDOW, BACKUP_MAX_STARTS = 8, 8
-MARGIN_STACK = {"intercept": 0.644964, "margin": 0.954268, "qb_diff": 6.230461}
-TOTAL_STACK = {
-    "intercept": 26.882434,
-    "total": 0.406899,
-    "qb_sum": 9.836012,
-    "backup_sum": -2.159153,
-}
+# Stacks dropped (2026-11-29, docs/decisions/ADR_MODEL_FIXES_ROUND2.md, rule ``qb_stack`` of
+# model_fixes_round2_v1_2026_11_29). On walk-forward out-of-fold training rows (point-in-time
+# pregame replay) neither the committed stack nor an out-of-fold refit beat the bare base
+# projection by more than 1.96 SE (margin: committed -0.014 +/- 0.032 MAE; total: committed
+# -0.029 +/- 0.055), so production serves the joint model's stacked margin and v3 total as they
+# are. The QB value inputs are still computed and published (``qb_adjust`` block), weight 0.
+# One-time 2023-25 test (855 games, MAE): margin 10.152 (drop) vs 10.187 (committed); total
+# 10.364 (drop) vs 10.342 (committed), +0.022 +/- 0.055.
+# Evidence: docs/evaluation/model_fixes_2026-11-29/qb_adjust/results.json.
+# Rollback (served until 2026-11-29):
+#   MARGIN_STACK = {"intercept": 0.644964, "margin": 0.954268, "qb_diff": 6.230461}
+#   TOTAL_STACK = {"intercept": 26.882434, "total": 0.406899, "qb_sum": 9.836012,
+#                  "backup_sum": -2.159153}
+MARGIN_STACK = {"intercept": 0.0, "margin": 1.0, "qb_diff": 0.0}
+TOTAL_STACK = {"intercept": 0.0, "total": 1.0, "qb_sum": 0.0, "backup_sum": 0.0}
+STACK_RULE = "model_fixes_round2_v1_2026_11_29"
+STACK_STATUS = "STACK_DROPPED_NO_OUT_OF_FOLD_EVIDENCE"
 
 
 def qb_value_fn(
