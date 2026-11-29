@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -135,10 +136,86 @@ def _f(value: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def load_published_board_with_error(data_dir: Path) -> tuple[dict[str, Any], str | None]:
+    """Published board (local copy, else the blob the board run writes) and the load error.
+
+    Returns ``({}, reason)`` when the board is missing, unreadable or not a JSON object, so
+    callers fail closed and can still report why.
+    """
+    path = data_dir / "predictions" / "latest.json"
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            from gbsv_nfl.storage.blob_sync import open_container
+
+            container = open_container()
+            raw = container.download_blob("predictions/latest.json") if container else None
+            if not raw:
+                return {}, "no published board (predictions/latest.json)"
+            loaded = json.loads(raw)
+    except Exception as error:  # an unreadable board is no board; callers fail closed
+        return {}, f"published board unreadable: {type(error).__name__}: {error}"
+    if not isinstance(loaded, dict):
+        return {}, "published board is not a JSON object"
+    return loaded, None
+
+
+def load_published_board(data_dir: Path) -> dict[str, Any]:
+    """Published board; {} if unavailable (see ``load_published_board_with_error``)."""
+    return load_published_board_with_error(data_dir)[0]
+
+
+STATS_BOARD_PREFIX = "stats_"
+
+
+def board_validity_problem(
+    board: dict[str, Any], now: datetime, max_age_hours: int
+) -> str | None:
+    """Why this board must not be served (None when it may be): no or invalid
+    ``generated_at_utc``, generated in the future or more than ``max_age_hours`` ago, or a
+    primary output that is not a stats model. Shared by readiness and the pick card."""
+    if not board:
+        return "published prediction board is unavailable"
+    raw = board.get("generated_at_utc")
+    generated: datetime | None = None
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            generated = parsed.astimezone(UTC) if parsed.utcoffset() is not None else None
+        except ValueError:
+            generated = None
+    if generated is None:
+        return "published board has no valid generated_at_utc"
+    if generated > now:
+        return "published board generated_at_utc is in the future"
+    if now - generated > timedelta(hours=max_age_hours):
+        return f"published board is older than {max_age_hours} hours"
+    primary = board.get("primary_output")
+    if not (isinstance(primary, str) and primary.startswith(STATS_BOARD_PREFIX)):
+        return f"published board primary output is not a stats model: {primary!r}"
+    return None
+
+
+# Line convention of the board quote each market is priced against (``board_line``):
+# spreads are the home handicap, totals and team totals are the posted number.
+LINE_CONVENTION: dict[str, str | None] = {
+    "spread": "home_handicap",
+    "total": "total",
+    "home_team_total": "team_total",
+    "away_team_total": "team_total",
+    "moneyline": None,
+}
+
+
 def board_previews(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """game_id -> preview; malformed ``games`` content is skipped, never raised."""
     out: dict[str, dict[str, Any]] = {}
-    for g in (board or {}).get("games") or []:
-        gid = (g.get("game") or {}).get("game_id")
+    games = board.get("games") if isinstance(board, dict) else None
+    for g in games if isinstance(games, list) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("game"), dict):
+            continue
+        gid = g["game"].get("game_id")
         if isinstance(gid, str) and isinstance(g.get("preview"), dict):
             out[gid] = g["preview"]
     return out
@@ -200,11 +277,19 @@ def board_quote(
 
 
 def has_stats_source(preview: dict[str, Any], segment: str) -> bool:
-    """A segment is servable only when the board projected it from the stats model."""
+    """A segment is servable only when the board projected it from the stats model.
+
+    1H/1Q scores are derived from the full-game projection, so the game's (FG) model
+    must be a stats model as well as the segment's own model; a stats-labelled segment
+    under a market-anchored game projection is not a stats source.
+    """
     row = segment_row(preview, segment)
     if _f(row.get("predicted_home_score")) is None or _f(row.get("predicted_away_score")) is None:
         return False
-    model_id = row.get("model_id") or preview.get("model_id")
+    game_model = preview.get("model_id")
+    if not (isinstance(game_model, str) and game_model.startswith("stats_")):
+        return False
+    model_id = row.get("model_id") or game_model
     return isinstance(model_id, str) and model_id.startswith("stats_")
 
 
@@ -257,6 +342,31 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
     }
 
 
+
+def board_target_rows(board: dict[str, Any], targets: Any) -> list[dict[str, Any]]:
+    """One row per (game, target) the card would serve from this board.
+
+    ``model_quality`` is the target's model-level label (``stats_projection_gate`` with
+    no per-game QB/weather block): per-game integrity blocks stay per-cell on the card
+    and never mark a whole target as unvalidated.
+    """
+    rows: list[dict[str, Any]] = []
+    for game_id, preview in board_previews(board).items():
+        for target, (segment, market) in _TARGETS.items():
+            if target not in targets:
+                continue
+            if not has_stats_source(preview, segment):
+                continue
+            if stats_projection(preview, segment, market) is None:
+                continue
+            if preview.get("market_inputs_used") is not False:
+                continue  # the card's policy gate blocks it, so it is not servable
+            gate = stats_projection_gate(target, qb_blocked=False, weather_blocked=False)
+            rows.append(
+                {"game_id": game_id, "target": target, "model_quality": gate["model_quality"]}
+            )
+    return rows
+
 def stats_projection_gate(
     target: str, *, qb_blocked: bool, weather_blocked: bool
 ) -> dict[str, Any]:
@@ -299,7 +409,13 @@ def overlay_stats_predictions(
     board: dict[str, Any],
     game_ids: list[str],
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Replace every card projection with the board's stats-only score (never the market family)."""
+    """Replace every card projection with the board's stats-only score (never the market family).
+
+    The board is the only source. A retained prediction-artifact row (Stack B), when one
+    exists for the game and target, contributes provenance only (``artifact_*`` fields);
+    without one the cell is still served from the board. A game the board did not project
+    gets no rows, so the card's "missing prediction row" gate applies.
+    """
     previews = board_previews(board)
     out: dict[str, dict[str, dict[str, Any]]] = {}
     for gid in game_ids:
@@ -307,9 +423,10 @@ def overlay_stats_predictions(
         preview = previews.get(gid)
         targets: dict[str, dict[str, Any]] = {}
         for target, (segment, market) in _TARGETS.items():
-            base = artifact.get(target)
-            if base is None or preview is None:
-                continue  # no artifact row -> existing "missing prediction" gate; no board -> none
+            if preview is None:
+                continue  # no board projection for this game -> none
+            artifact_row = artifact.get(target)
+            base = artifact_row if artifact_row is not None else {"game_id": gid, "target": target}
             if not has_stats_source(preview, segment):
                 continue  # no stats score source -> unavailable on the card
             proj = stats_projection(preview, segment, market)
@@ -326,6 +443,8 @@ def overlay_stats_predictions(
                 "p_raw": proj.get("p_calibrated"),
                 # Same quote as the board summary for this run; never the artifact's line.
                 "line_used": board_line(preview, segment, market),
+                "line_convention": LINE_CONVENTION[market],
+                "artifact_row_available": artifact_row is not None,
                 "board_quote": board_quote(preview, segment, market, board.get("generated_at_utc")),
                 "artifact_line_used": base.get("line_used"),
                 "model_feature_family": STATS_FAMILY,
@@ -337,7 +456,14 @@ def overlay_stats_predictions(
                 "model_quality": gate["model_quality"],
                 "model_quality_blockers": gate["model_quality_blockers"],
                 "projection_validation_status": gate["projection_validation_status"],
-                "market_inputs_used": bool(preview.get("market_inputs_used", False)),
+                # Passed through unchanged: only an explicit False passes the card's gate.
+                "market_inputs_used": preview.get("market_inputs_used"),
+                # Stack B CLV/closing-line values never describe this projection.
+                "clv": None,
+                "clv_unavailable_reason": "board projection: CLV is tracked in the bet ledger",
+                "close_line": None,
+                "artifact_clv": base.get("clv"),
+                "artifact_close_line": base.get("close_line"),
             }
             if segment != "FG":  # same score + label the board shows for this segment
                 row = segment_row(preview, segment)

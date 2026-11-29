@@ -11,7 +11,6 @@ from gbsv_nfl.domain.markets import Market, Segment
 from gbsv_nfl.domain.models import CanonicalGame, GameStatus, OddsObservation
 from gbsv_nfl.evaluation.picks import (
     CELL_CONFIGS,
-    PickArtifactError,
     build_today_pick_card,
     write_today_pick_card,
 )
@@ -167,6 +166,8 @@ def _write_artifacts(
 ) -> None:
     pipeline_dir = data_dir / "pipeline" / "2026-09-09"
     pipeline_dir.mkdir(parents=True, exist_ok=True)
+    if pipeline_manifest is None:  # artifacts without a manifest are ignored
+        pipeline_manifest = {"season": 2026, "run_completed_utc": NOW.isoformat()}
     features = features or [
         {
             "game_id": "game-1",
@@ -359,6 +360,7 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
         "run_id": "pipeline-2026-09-09",
         "run_completed_utc": NOW.isoformat(),
         "manifest_validated": True,
+        "artifact_status": "LOADED",
         "model_quality_available": True,
         "overall_model_quality": "candidate_v3_context_market_injury_h2h_market_anchor",
         "overall_quality_blockers": [],
@@ -846,38 +848,51 @@ def test_empty_lookahead_window_is_not_widened(mock_schedules: object, tmp_path:
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_unknown_prediction_target_raises(mock_schedules: object, tmp_path: Path) -> None:
+def test_unknown_prediction_target_is_ignored(mock_schedules: object, tmp_path: Path) -> None:
     _write_artifacts(tmp_path, [_prediction("mystery_target", 0.56)])
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    with pytest.raises(PickArtifactError, match="unknown target"):
-        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    card = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    status = card.payload["source_artifacts"]["pipeline_artifact_status"]
+    assert status.startswith("IGNORED: ") and "unknown target" in status
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_non_object_artifact_row_raises(mock_schedules: object, tmp_path: Path) -> None:
+def test_non_object_artifact_row_is_ignored(mock_schedules: object, tmp_path: Path) -> None:
     pipeline_dir = tmp_path / "pipeline" / "2026-09-09"
     pipeline_dir.mkdir(parents=True)
     (pipeline_dir / "features.json").write_text(json.dumps([{"game_id": "game-1"}]))
     (pipeline_dir / "predictions.json").write_text(json.dumps([{"game_id": "game-1"}, 7]))
+    (pipeline_dir / "pipeline_run.json").write_text(
+        json.dumps({"season": 2026, "run_completed_utc": NOW.isoformat()})
+    )
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    with pytest.raises(PickArtifactError, match="not an object"):
-        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    card = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    status = card.payload["source_artifacts"]["pipeline_artifact_status"]
+    assert status.startswith("IGNORED: ") and "not an object" in status
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_duplicate_prediction_row_raises(mock_schedules: object, tmp_path: Path) -> None:
+def test_duplicate_prediction_row_is_ignored(mock_schedules: object, tmp_path: Path) -> None:
     _write_artifacts(tmp_path, [_prediction("home_win", 0.56), _prediction("home_win", 0.57)])
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
-    with pytest.raises(PickArtifactError, match="duplicate rows"):
-        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    card = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    status = card.payload["source_artifacts"]["pipeline_artifact_status"]
+    assert status.startswith("IGNORED: ") and "duplicate rows" in status
 
 
-def test_missing_pipeline_root_raises(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="pipeline artifact root missing"):
-        build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+@patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
+def test_missing_pipeline_root_does_not_fail_the_card(
+    mock_schedules: object, tmp_path: Path
+) -> None:
+    mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
+    card = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
+    artifacts = card.payload["source_artifacts"]
+    assert artifacts["pipeline_artifact_status"] == "IGNORED: pipeline artifact root missing"
+    assert artifacts["pipeline_dir"] is None
+    assert card.payload["run_id"] == "board-unavailable"
 
 
 def test_non_positive_windows_raise(tmp_path: Path) -> None:
@@ -1334,11 +1349,14 @@ def test_card_projects_from_board_stats_score_not_market_family(
         ],
     )
     board = {
+        "primary_output": "stats_ensemble_v5_joint",
+        "generated_at_utc": NOW.isoformat(),
         "games": [
             {
                 "game": {"game_id": "game-1"},
                 "preview": {
                     "model_id": "stats_ensemble_v5_joint",
+                    "market_inputs_used": False,
                     "predicted_home_score": 26.0,
                     "predicted_away_score": 20.0,
                     "segments": {
@@ -1401,6 +1419,7 @@ def test_board_projected_row_is_priced_at_board_displayed_line(
                 sigma=6.0,
                 line_used=-2.5,
                 projection_source="board_stats_ensemble",
+                market_inputs_used=False,  # the overlay always sets it from the board
                 board_quote={
                     "bookmaker": "mgm",
                     "line": -2.5,

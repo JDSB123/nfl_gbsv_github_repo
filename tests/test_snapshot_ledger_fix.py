@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from gbsv_nfl.evaluation.picks import PickCardResult, build_today_pick_card
+from gbsv_nfl.evaluation.picks import PickCardResult, PipelineArtifacts, build_today_pick_card
 from gbsv_nfl.tracking.ledger import BetRecordStore
 
 TEST_SEASON = 2026
@@ -140,7 +140,9 @@ def test_snapshot_timer_orchestration_one_store_sync_three_cards(mock_ledger_db:
         mock_container_instance.upload_blob.side_effect = upload_blob_side_effect
         mock_container.return_value = mock_container_instance
         
-        mock_artifacts.return_value = ([], [], data_dir / "pipeline/2026-11-08", True, {}, {})
+        mock_artifacts.return_value = PipelineArtifacts(
+            status="LOADED", directory=data_dir / "pipeline/2026-11-08", manifest_validated=True
+        )
         mock_schedule_instance = Mock()
         mock_schedule_instance.records = []
         mock_schedules.return_value.fetch.return_value = mock_schedule_instance
@@ -213,7 +215,9 @@ def test_snapshot_timer_failed_store_sync_fallback(tmp_path: Path) -> None:
             
             mock_container.return_value = Mock()
             
-            mock_artifacts.return_value = ([], [], data_dir / "pipeline/2026-11-08", True, {}, {})
+            mock_artifacts.return_value = PipelineArtifacts(
+            status="LOADED", directory=data_dir / "pipeline/2026-11-08", manifest_validated=True
+        )
             mock_schedule_instance = Mock()
             mock_schedule_instance.records = []
             mock_schedules.return_value.fetch.return_value = mock_schedule_instance
@@ -254,7 +258,9 @@ def test_ledger_records_passed_bypasses_store_sync(mock_ledger_db: Path) -> None
          patch("gbsv_nfl.evaluation.picks._load_board") as mock_board, \
          patch("gbsv_nfl.tracking.ledger.BetRecordStore") as mock_store_class:
         
-        mock_artifacts.return_value = ([], [], data_dir / "pipeline/2026-11-08", True, {}, {})
+        mock_artifacts.return_value = PipelineArtifacts(
+            status="LOADED", directory=data_dir / "pipeline/2026-11-08", manifest_validated=True
+        )
         mock_schedule_instance = Mock()
         mock_schedule_instance.records = []
         mock_schedules.return_value.fetch.return_value = mock_schedule_instance
@@ -380,7 +386,9 @@ def test_snapshot_timer_degraded_readiness_full_contract(mock_ledger_db: Path) -
         mock_container_instance.upload_blob.side_effect = upload_blob_side_effect
         mock_container.return_value = mock_container_instance
         
-        mock_artifacts.return_value = ([], [], data_dir / "pipeline/2026-11-08", True, {}, {})
+        mock_artifacts.return_value = PipelineArtifacts(
+            status="LOADED", directory=data_dir / "pipeline/2026-11-08", manifest_validated=True
+        )
         mock_schedule_instance = Mock()
         mock_schedule_instance.records = []
         mock_schedules.return_value.fetch.return_value = mock_schedule_instance

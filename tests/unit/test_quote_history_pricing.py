@@ -102,7 +102,7 @@ def test_material_moves_still_reject_the_old_displayed_offer(
 def test_card_builder_requests_its_actual_board_cutoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    loader = MagicMock(return_value=([], [], tmp_path, False, {}, {}))
+    loader = MagicMock(return_value=picks.PipelineArtifacts(status="LOADED", directory=tmp_path))
     monkeypatch.setattr(picks, "_load_latest_pipeline_artifacts", loader)
     schedule = MagicMock()
     schedule.fetch.return_value.records = ()

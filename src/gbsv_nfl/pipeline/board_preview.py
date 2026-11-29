@@ -219,6 +219,9 @@ def build_game_preview(
         "home_team_id": game.get("home_team_id"),
         "away_team_id": game.get("away_team_id"),
         "model_id": pred.get("model_id"),
+        # The stats model's own input-policy certification, published unchanged (None when
+        # the prediction does not state it). The pick card serves only an explicit False.
+        "market_inputs_used": pred.get("market_inputs_used"),
         "predicted_home_score": pts[0],
         "predicted_away_score": pts[1],
         "predicted_margin": margin,
