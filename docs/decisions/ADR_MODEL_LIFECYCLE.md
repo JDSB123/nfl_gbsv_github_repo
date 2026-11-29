@@ -79,6 +79,13 @@ Board and card builds call `ensure_active_coefficients()`, which has a 300 s TTL
   served.
 - **1H/1Q `SEGMENT_CALIBRATION` entries** are carried forward, because there are no historical
   1H/1Q prices.
+- **Scored on the served projection.** The replay reproduces the board's residual adjustments and
+  public rounding, and both sets are scored on that served projection.
+- **Stages that can't be replayed refuse promotion.** ESPN roster strength has no point-in-time
+  history. While it is enabled, a changed group among joint, qb_adjust, fg_calibration,
+  segment_params and segment_calibration is refused, with the reason in `gate.reasons`.
+- **Absence-sign invariant.** A set under which an own player's absence would raise his team's
+  projection (the fixed residual coefficients exceed their recomputed bounds) is rejected.
 
 ### 5. Explicit promotion
 
@@ -117,8 +124,11 @@ Staking is unchanged (PASS) in every state.
 ### 8. Alerts as code (part 2)
 
 `infra/log_alerts.bicep` gains four rules: health breach, refit failure, stale board or odds, and
-ledger grading failures. No pipeline step applies this file. It takes effect only through the
-documented, owner-approved `az deployment group create`.
+ledger grading failures.
+
+The file is applied on every deploy, by the `batch` job of `.github/workflows/deploy.yml`, to the
+fixed resource group `nfl_gbsv_v1.26_az_rg`. The owner approved this on 2026-11-29. Setting the
+repository variable `NFL_ALERTS_DEPLOY_ENABLED=false` skips the step.
 
 ## Why
 
@@ -145,6 +155,10 @@ documented, owner-approved `az deployment group create`.
   holdout. Training extends at each season rollover.
 - **Markets that can't validate.** 1H/1Q and team-total markets cannot reach FIRE_VALIDATED,
   because there are no holdout prices for them.
+- **Roster strength blocks FG-projection refits for now.** While ESPN roster strength is on (the
+  default), no refit that changes an FG-projection group can be promoted. That holds until roster
+  status is replayed point in time, or the roster adjustment is accepted as a term common to both
+  sets by an amendment to this ADR.
 - **Coefficient swaps aren't atomic across a request.** During a promote or rollback, concurrent
   board and card builds can see a mixed set for one request. Promote outside kickoff windows.
 
