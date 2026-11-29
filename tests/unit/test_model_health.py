@@ -13,7 +13,7 @@ from synthetic_refit_data import FakeBlobStore
 from gbsv_nfl.models import coefficient_registry as reg
 from gbsv_nfl.tracking import fire_status as fs
 from gbsv_nfl.tracking import model_health as mh
-from gbsv_nfl.tracking.ledger import CLV_METHOD, BetRecord
+from gbsv_nfl.tracking.ledger import CLV_METHOD, GRADING_METHOD, BetRecord
 
 NOW = datetime(2026, 12, 1, 12, 5, tzinfo=UTC)
 
@@ -31,6 +31,8 @@ def _record(
     opening: float = 0.5,
     closing: float | None = None,
     closing_line: float | None = None,
+    line: float | None = None,
+    grading_method: str | None = GRADING_METHOD,
     scores: tuple[int, int] | None = (24, 20),
     week: int = 10,
     season: int = 2026,
@@ -50,7 +52,7 @@ def _record(
         model_probability=None,
         model_family="stats",
         bookmaker="pinnacle",
-        line=-3.0,
+        line=line if line is not None else (closing_line if closing_line is not None else -3.0),
         american_price=-110,
         implied_probability_book=0.524,
         edge=None,
@@ -71,11 +73,17 @@ def _record(
         opening_no_vig_probability=opening,
         closing_no_vig_probability=closing if closing is not None else opening + (clv or 0.0),
         clv_method=CLV_METHOD,
+        grading_method=grading_method if graded else None,
     )
 
 
 def _board(ts: datetime, games: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"generated_at_utc": ts.isoformat(), "games": games, "coefficients": {"x": 1}}
+    return {
+        "generated_at_utc": ts.isoformat(),
+        "games": games,
+        "coefficients": {"x": 1},
+        "coefficient_version": "0",
+    }
 
 
 def _game(
@@ -300,22 +308,165 @@ def test_live_suspension_and_calibration_breaches() -> None:
     assert mh.status_file(report)["cells"]["FG/spread"]["status"] == fs.SUSPENDED
 
 
-def test_holdout_support_reads_the_evaluation_against_the_active_version() -> None:
+def test_holdout_support_is_for_the_served_coefficient_version() -> None:
     store = FakeBlobStore()
-    assert mh.holdout_support(store) == {}
-    evaluation = {"market_evidence": {"active": {"FG/spread": {"verdict": "SUPPORTS"}}}}
+    assert mh.holdout_support(store, "0") == {}
+    evaluation = {
+        "active_version": "0",
+        "market_evidence": {"active": {"FG/spread": {"verdict": "SUPPORTS"}}},
+    }
     store.upload_blob("models/registry/v/evaluation.json", json.dumps(evaluation).encode())
     latest = {
         "evaluation_path": "models/registry/v/evaluation.json",
         "active_version_at_evaluation": "0",
     }
     store.upload_blob(reg.LATEST_CANDIDATE_BLOB, json.dumps(latest).encode())
-    assert mh.holdout_support(store) == {"FG/spread": "SUPPORTS"}
+    assert mh.holdout_support(store, "0") == {"FG/spread": "SUPPORTS"}
+    # The board serves another version (registry off / invalid / last good): no support.
+    assert mh.holdout_support(store, "refit-v3") == {}
+    assert mh.holdout_support(store, None) == {}
+    # The pointer says v3 but the board still serves 0: evaluated against 0 -> supported.
+    pointer = {"version": "refit-v3"}
+    store.upload_blob(reg.ACTIVE_POINTER_BLOB, json.dumps(pointer).encode())
+    assert mh.holdout_support(store, "0") == {"FG/spread": "SUPPORTS"}
+    evaluation["active_version"] = "refit-old"  # latest.json and evaluation disagree
+    store.upload_blob("models/registry/v/evaluation.json", json.dumps(evaluation).encode())
+    assert mh.holdout_support(store, "0") == {}
     latest["active_version_at_evaluation"] = "refit-old"
     store.upload_blob(reg.LATEST_CANDIDATE_BLOB, json.dumps(latest).encode())
-    assert mh.holdout_support(store) == {}
+    assert mh.holdout_support(store, "0") == {}
     store.fail_reads = OSError("down")
-    assert mh.holdout_support(store) == {}
+    assert mh.holdout_support(store, "refit-old") == {}
+
+
+def test_run_passes_the_board_served_version_to_holdout_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, records = _setup()
+    seen: list[Any] = []
+
+    def fake(st: Any, version: str | None) -> dict[str, str | None]:
+        seen.append(version)
+        return {}
+
+    monkeypatch.setattr(mh, "holdout_support", fake)
+    _run(store, records)
+    assert seen == ["0"]
+
+
+def test_suspended_fires_stay_in_the_evidence() -> None:
+    """Finding: a hidden (suspended) rating must keep feeding the evidence."""
+    store, records = _setup()
+    board = json.loads(store.blobs[next(n for n in store.blobs if n.endswith("board.json"))])
+    fs.apply_to_preview(
+        board["games"][0]["preview"],
+        {
+            "cells": {
+                **{c: {"status": fs.RESEARCH} for c in fs.CELLS},
+                "FG/spread": {"status": fs.SUSPENDED, "reason": fs.SUSPENDED_REASON},
+            }
+        },
+    )
+    assert board["games"][0]["preview"]["fire_ratings"]["spread"]["rating"] is None
+    block = mh.fire_block(board, "g1", "FG", "spread")
+    assert block["rating"] == 3 and block["served_rating"] is None and block["suspended"]
+    name = next(n for n in store.blobs if n.endswith("board.json"))
+    store.upload_blob(name, json.dumps(board).encode())
+    report = _run(store, records)
+    assert report["cells"]["FG/spread"]["fires"]["n"] == 4
+
+
+def test_unresolved_attributions_are_retried_and_saved() -> None:
+    store, records = _setup()
+    name = next(n for n in store.blobs if n.endswith("board.json"))
+    board = store.blobs.pop(name)
+    store.blobs[name.replace("/run=", "/missing=")] = b""  # listing no longer finds it
+    first = _run(store, records)
+    assert first["boards_opened"] == 0
+    assert first["cells"]["FG/spread"]["attributed"] == 0
+    cache = json.loads(store.blobs[mh.EVIDENCE_BLOB.format(season=2026)])
+    assert cache["g1|FG|spread"]["board_found"] is False
+    assert cache["g1|FG|spread"]["attempts"] == 1
+    store.blobs[name] = b"{not json"  # archived but malformed: still unresolved
+    _run(store, records)
+    cache = json.loads(store.blobs[mh.EVIDENCE_BLOB.format(season=2026)])
+    assert cache["g1|FG|spread"]["attempts"] == 2  # replaced entry persisted (same length)
+    store.blobs[name] = board
+    third = _run(store, records)
+    assert third["boards_opened"] == 1
+    assert third["cells"]["FG/spread"]["fires"]["n"] == 4
+    frozen = json.loads(store.blobs[mh.EVIDENCE_BLOB.format(season=2026)])
+    assert frozen["g1|FG|spread"]["board_found"] is True
+    assert _run(store, records)["boards_opened"] == 0  # found entries are never reopened
+
+
+def test_attribution_retries_are_capped() -> None:
+    cache = {"k": {"board_found": False, "attempts": mh.MAX_ATTRIBUTION_ATTEMPTS}}
+    record = _record("g", published=NOW, kickoff=NOW)
+    cache["g|FG|spread"] = dict(cache.pop("k"))
+    calls: list[datetime] = []
+
+    def board_for(ts: datetime) -> None:
+        calls.append(ts)
+
+    mh.attribute_fires([record], cache, board_for)
+    assert calls == []
+
+
+def test_legacy_grades_and_moved_lines_are_excluded_and_counted() -> None:
+    kickoff = NOW - timedelta(days=1)
+    records = [
+        _record("a", published=kickoff - timedelta(days=1), kickoff=kickoff, grading_method=None),
+        _record(
+            "b",
+            published=kickoff - timedelta(days=1),
+            kickoff=kickoff,
+            line=-3.0,
+            closing_line=-4.5,
+        ),
+        _record(
+            "c",
+            published=kickoff - timedelta(days=1),
+            kickoff=kickoff,
+            line=-3.0,
+            closing_line=-3.0,
+        ),
+    ]
+    attributions = {
+        f"{g}|FG|spread": {"board_found": True, "fire": {"rating": 2, "side": "home"}}
+        for g in ("a", "b", "c")
+    }
+    report = mh.compute_health(
+        season=2026, records=records, attributions=attributions, latest_board=None, now=NOW
+    )
+    fires = report["cells"]["FG/spread"]["fires"]
+    assert fires["legacy_grades_excluded"] == 1
+    assert fires["n_graded"] == 2  # b and c (selected_side_v2)
+    assert fires["roi_excluded_line_moved"] == 1  # b: graded at -3.0, closed at -4.5
+    assert fires["n_roi"] == 1  # c only
+
+
+def test_ledger_failure_keeps_the_last_fire_status() -> None:
+    store = FakeBlobStore()
+    kept: dict[str, Any] = {
+        "rule_id": fs.RULE_ID,
+        "cells": {c: {"status": fs.RESEARCH} for c in fs.CELLS},
+    }
+    kept["cells"]["FG/spread"] = {"status": fs.SUSPENDED, "reason": fs.SUSPENDED_REASON}
+    store.upload_blob(fs.STATUS_BLOB, json.dumps(kept).encode())
+
+    def broken(season: int) -> list[BetRecord]:
+        if season == 2025:
+            raise OSError("blob timeout")
+        return []
+
+    report = mh.run_model_health(
+        store, season=2026, now=NOW, read_records=broken, list_names=_list(store)
+    )
+    assert "LEDGER_UNAVAILABLE" in report["breaches"] and report["fire_status_published"] is False
+    assert json.loads(store.blobs[mh.LATEST_BLOB])["status"] == "BREACH"  # report still written
+    assert json.loads(store.blobs[fs.STATUS_BLOB]) == kept
+    assert fs.load_statuses(store)["cells"]["FG/spread"]["status"] == fs.SUSPENDED
 
 
 def test_missing_ledger_is_a_breach_not_an_empty_report() -> None:

@@ -64,10 +64,32 @@ def test_model_lifecycle_alerts_match_emitted_log_text() -> None:
     assert "POST_GAME_ENRICHMENT_TIMER failed" in APP
 
 
-def test_ci_compiles_log_alerts_and_no_deploy_step_applies_it() -> None:
+def _deploy_job(text: str, job: str) -> str:
+    start = text.index(f"\n  {job}:\n")
+    nxt = re.search(r"\n  [a-z][a-z0-9-]*:\n", text[start + 1 :])
+    return text[start : start + 1 + nxt.start()] if nxt else text[start:]
+
+
+def test_ci_compiles_log_alerts_and_deploy_applies_it_with_kill_switch() -> None:
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
     assert "az bicep build --file infra/log_alerts.bicep" in ci
-    assert "log_alerts" not in deploy
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    batch = _deploy_job(deploy, "batch")
+    assert deploy.count("-f infra/log_alerts.bicep") == 1 and "-f infra/log_alerts.bicep" in batch
+    steps = batch.split("\n      - ")
+    names = [st.split("\n", 1)[0] for st in steps]
+    jobs_step = names.index("name: Build image and deploy registry, environment and jobs (Bicep)")
+    alerts = names.index("name: Apply Log Analytics alert rules (Bicep)")
+    assert alerts == jobs_step + 1  # right after deploy_batch_jobs.sh
+    assert any("uses: azure/login@" in st for st in steps[:alerts])  # same OIDC login
+    step = steps[alerts]
+    assert "if: ${{ vars.NFL_ALERTS_DEPLOY_ENABLED != 'false' }}" in step
+    assert "set -euo pipefail" in step and "|| true" not in step
+    assert "continue-on-error" not in step
+    assert "az deployment group create" in step
+    assert "-g nfl_gbsv_v1.26_az_rg" in step  # fixed RG, never a variable target
+    assert "-f infra/log_alerts.bicep" in step
+    assert '-n "nfl-log-alerts-${GITHUB_SHA::8}"' in step
+    assert "${{" not in step.split("run:", 1)[1]  # no expression-interpolated target
     for script in ("deploy_production.sh", "deploy_batch_jobs.sh"):
         assert "log_alerts" not in (ROOT / "scripts/ado" / script).read_text(encoding="utf-8")

@@ -16,7 +16,10 @@ Per segment x market (all 15 cells, empty ones included):
   side; the opposite side's two-way no-vig CLV is its negative). Reported for fires
   (rating >= 2) overall and per rating bucket with a (season, week) cluster-bootstrap 95% CI
   (``live_clv.describe`` for the per-record distribution).
-* **Hit rate and flat ROI at the close**: graded fires only (pushes excluded). ROI is per unit
+* **Hit rate and flat ROI at the close**: fires graded by the ledger's ``selected_side_v2``
+  method only (legacy grades are counted in ``legacy_grades_excluded``; pushes excluded). ROI
+  only where the close is at the entry line (``roi_excluded_line_moved`` counts the rest), since
+  ``won`` is graded at the entry line. ROI is per unit
   at the *no-vig* closing price of the fire's side (``won / p_close - 1``): the ledger keeps the
   closing two-way no-vig probability for both sides but the closing American price only for the
   primary side, so the vig-inclusive ROI is not available for every fire.
@@ -48,7 +51,7 @@ import numpy as np
 from gbsv_nfl.domain.markets import MARKETS, SEGMENTS
 from gbsv_nfl.evaluation import live_clv
 from gbsv_nfl.tracking import fire_status as fs
-from gbsv_nfl.tracking.ledger import BetRecord, dedupe_game_market
+from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecord, dedupe_game_market
 from gbsv_nfl.tracking.stats_accuracy import BOARD_PREFIX, run_time
 
 logger = logging.getLogger(__name__)
@@ -59,6 +62,8 @@ HISTORY_PREFIX = "models/health/history"
 EVIDENCE_BLOB = "models/health/fire_evidence/season={season}.json"
 LATEST_BOARD_BLOB = "predictions/latest.json"
 LOG_TAG = "MODEL_HEALTH:"
+# Daily runs: an entry whose board archive is missing or unreadable is retried for two weeks.
+MAX_ATTRIBUTION_ATTEMPTS = 14
 Z_CRIT = 1.959963984540054
 P_CLIP = 1e-4
 # Breach thresholds (pre-registered with the fire rule; ADR_MODEL_LIFECYCLE).
@@ -103,8 +108,15 @@ def fire_block(board: Mapping[str, Any], game_id: str, segment: str, market: str
         block = (row.get("fire_ratings") or {}).get(market)
         if not isinstance(block, dict):
             return None
+        served = block.get("rating")
+        # A FIRE_SUSPENDED market hides the served rating (``fire_status.apply_to_preview``
+        # moves it to ``suspended_rating``). Monitoring keeps scoring the underlying fire so
+        # a suspension can lift on new evidence; the board keeps showing it hidden.
+        underlying = served if served is not None else block.get("suspended_rating")
         return {
-            "rating": block.get("rating"),
+            "rating": underlying,
+            "served_rating": served,
+            "suspended": served is None and block.get("suspended_rating") is not None,
             "side": _SIDES.get(str(block.get("side"))),
             "edge_prob": block.get("edge_prob"),
             "status": block.get("status"),
@@ -119,11 +131,18 @@ def attribute_fires(
     cache: dict[str, Any],
     board_for: Callable[[datetime], Mapping[str, Any] | None],
 ) -> int:
-    """Freeze the publishing board's fire for every new first entry; returns boards opened."""
+    """Freeze the publishing board's fire for every first entry; returns boards opened.
+
+    An entry whose board was found is frozen for good. An entry whose board archive was missing
+    or unreadable is retried on later runs, at most ``MAX_ATTRIBUTION_ATTEMPTS`` times.
+    """
     opened: dict[datetime, Mapping[str, Any] | None] = {}
     for record in first:
         key = _key(record)
-        if key in cache:
+        prior = cache.get(key)
+        if prior is not None and (
+            prior.get("board_found") or int(prior.get("attempts", 1)) >= MAX_ATTRIBUTION_ATTEMPTS
+        ):
             continue
         stamp = record.published_at_utc.astimezone(UTC).replace(microsecond=0)
         if stamp not in opened:
@@ -138,6 +157,7 @@ def attribute_fires(
             "published_at_utc": stamp.isoformat(),
             "board_found": board is not None,
             "fire": block,
+            "attempts": (int(prior.get("attempts", 1)) + 1) if prior is not None else 1,
         }
     return sum(1 for b in opened.values() if b is not None)
 
@@ -162,8 +182,17 @@ def evidence_rows(
         if sign and status == live_clv.STATUS_COMPARABLE and record.clv_probability is not None:
             clv = sign * float(record.clv_probability)
         won = None
-        if sign and record.won is not None and record.result in ("win", "loss"):
+        legacy_grade = record.won is not None and record.grading_method != GRADING_METHOD
+        if (
+            sign
+            and not legacy_grade
+            and record.won is not None
+            and record.result in ("win", "loss")
+        ):
             won = bool(record.won) if sign == 1 else not bool(record.won)
+        # ``won`` is graded at the entry line; a no-vig close is only a price for that same
+        # bet when the line did not move (moneyline: no line).
+        same_line = record.closing_line == record.line
 
         def side_p(p: float | None, sign: int = sign) -> float | None:
             if p is None or not sign:
@@ -193,6 +222,8 @@ def evidence_rows(
                 "clv": clv,
                 "clv_reason": reason if clv is None else None,
                 "won": won,
+                "legacy_grade": bool(sign) and legacy_grade,
+                "same_line_close": same_line,
                 "p_entry": p_entry,
                 "p_close": p_close,
                 "p_model": p_model,
@@ -232,10 +263,11 @@ def _fire_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         confidence=float(rule["confidence"]),
     )
     graded = [r for r in rows if r["won"] is not None]
+    priced = [r for r in graded if r["p_close"] is not None and 0 < float(r["p_close"]) < 1]
     roi = [
         (1.0 / float(r["p_close"]) - 1.0) if r["won"] else -1.0
-        for r in graded
-        if r["p_close"] is not None and 0 < float(r["p_close"]) < 1
+        for r in priced
+        if r["same_line_close"]
     ]
     return {
         "n": len(rows),
@@ -245,6 +277,8 @@ def _fire_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "hit_rate": (sum(1 for r in graded if r["won"]) / len(graded)) if graded else None,
         "n_roi": len(roi),
         "flat_roi_at_no_vig_close": (sum(roi) / len(roi)) if roi else None,
+        "roi_excluded_line_moved": sum(1 for r in priced if not r["same_line_close"]),
+        "legacy_grades_excluded": sum(1 for r in rows if r["legacy_grade"]),
         "missing_clv_reasons": _counts(r["clv_reason"] for r in rows if r["clv"] is None),
     }
 
@@ -517,24 +551,26 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def holdout_support(store: Any) -> dict[str, str | None]:
+def holdout_support(store: Any, served_version: str | None) -> dict[str, str | None]:
     """Per-cell rolling-holdout evidence for the *served* set: the newest refit evaluation made
-    against the active version (``market_evidence.active``); {} when there is none."""
+    against ``served_version`` (the board's published ``coefficient_version``, which can differ
+    from the registry pointer when the registry is off, invalid or on its last good set);
+    ``market_evidence.active``. {} when there is none or the versions differ."""
     from gbsv_nfl.models import coefficient_registry as reg
 
+    if not served_version:
+        return {}
     try:
         latest_raw = store.download_blob(reg.LATEST_CANDIDATE_BLOB)
-        pointer_raw = store.download_blob(reg.ACTIVE_POINTER_BLOB)
         if latest_raw is None:
             return {}
         latest = json.loads(latest_raw)
-        active = reg.BASELINE_VERSION
-        if pointer_raw is not None:
-            active = reg.parse_pointer(pointer_raw).version
-        if latest.get("active_version_at_evaluation") != active:
+        if latest.get("active_version_at_evaluation") != served_version:
             return {}
         raw = store.download_blob(str(latest["evaluation_path"]))
         evaluation = json.loads(raw) if raw else {}
+        if evaluation.get("active_version") != served_version:
+            return {}
     except Exception as error:  # evidence missing -> nothing can be validated
         logger.warning("MODEL_HEALTH holdout evidence unreadable: %s", type(error).__name__)
         return {}
@@ -558,8 +594,7 @@ def run_model_health(
         try:
             records.extend(read_records(s))
         except FileNotFoundError:
-            if s == season:
-                ledger_error = "ledger not found"
+            ledger_error = "ledger not found"
         except Exception as error:
             ledger_error = f"ledger unreadable: {type(error).__name__}"
     runs: dict[datetime, str] | None = None
@@ -585,9 +620,9 @@ def run_model_health(
         blob = EVIDENCE_BLOB.format(season=s)
         raw = store.download_blob(blob)
         cache: dict[str, Any] = json.loads(raw) if raw else {}
-        before = len(cache)
+        before = json.dumps(cache, sort_keys=True)
         opened += attribute_fires([r for r in first if r.season == s], cache, board_for)
-        if len(cache) != before:
+        if json.dumps(cache, sort_keys=True) != before:  # new or replaced entries
             store.upload_blob(blob, json.dumps(cache, sort_keys=True).encode("utf-8"))
         attributions.update(cache)
     raw_board = store.download_blob(LATEST_BOARD_BLOB)
@@ -596,13 +631,15 @@ def run_model_health(
     except (ValueError, UnicodeError):
         latest_board = None
     coefficients = (latest_board or {}).get("coefficients")
+    served = (latest_board or {}).get("coefficient_version")
+    served_version = served if isinstance(served, str) else None
     report = compute_health(
         season=season,
         records=records,
         attributions=attributions,
         latest_board=latest_board,
         now=now,
-        holdout=holdout_support(store),
+        holdout=holdout_support(store, served_version),
         coefficients=coefficients if isinstance(coefficients, dict) else None,
         ledger_error=ledger_error,
     )
@@ -610,7 +647,13 @@ def run_model_health(
     body = json.dumps(_jsonable(report), indent=1, sort_keys=True).encode("utf-8")
     store.upload_blob(LATEST_BLOB, body)
     store.upload_blob(f"{HISTORY_PREFIX}/{now.strftime('%Y%m%dT%H%M%SZ')}.json", body)
-    store.upload_blob(fs.STATUS_BLOB, json.dumps(status_file(report), indent=1).encode("utf-8"))
+    # An unavailable or incomplete ledger yields no evidence, which would read as
+    # FIRE_RESEARCH everywhere: keep the last evaluated statuses (e.g. a FIRE_SUSPENDED).
+    report["fire_status_published"] = ledger_error is None
+    if ledger_error is None:
+        store.upload_blob(fs.STATUS_BLOB, json.dumps(status_file(report), indent=1).encode("utf-8"))
+    else:
+        logger.warning("MODEL_HEALTH fire_status.json kept (ledger: %s)", ledger_error)
     line = log_line(report)
     if report["breaches"]:
         logger.warning(line)

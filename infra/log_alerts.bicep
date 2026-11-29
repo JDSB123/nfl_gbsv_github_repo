@@ -1,9 +1,10 @@
 // Log alerts on the NFL Log Analytics workspace -> one email action group.
 // Created 2026-10-19 (owner-approved) with az CLI; this file is the source of truth and
 // is idempotent against those exact names. Not wired into resources.bicep because CI
-// deploys with AZD_SKIP_PROVISION=true. Neither .github/workflows/deploy.yml nor
-// scripts/ado/deploy_production.sh / deploy_batch_jobs.sh applies this file; CI only compiles
-// it. The four model-lifecycle rules below exist only after an owner-approved apply:
+// deploys with AZD_SKIP_PROVISION=true. Applied on every deploy by the `batch` job of
+// .github/workflows/deploy.yml (step "Apply Log Analytics alert rules (Bicep)", right after
+// deploy_batch_jobs.sh; kill switch: repository variable NFL_ALERTS_DEPLOY_ENABLED=false).
+// CI compiles it. Manual equivalent:
 //   az deployment group create -g nfl_gbsv_v1.26_az_rg -f infra/log_alerts.bicep
 
 param location string = resourceGroup().location
