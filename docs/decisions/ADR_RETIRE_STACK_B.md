@@ -113,8 +113,16 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
 ## Rollback
 
 - **B:** revert the PR. Stack B keeps writing artifacts until C, so the old gates work again.
-- **C:** set the Function App setting `GBSV_NFL_STACK_B_ENABLED=true`. That needs no deploy,
-  but card and readiness remain board-only from B. Alternatively revert C, or run the deploy
-  workflow with a known-good SHA. The scoring timer retrains
+- **C:** the flag must be set in two places, because the ACA jobs run the timer bodies with
+  their own environment and a job start passes no overrides:
+  1. the Function App setting `GBSV_NFL_STACK_B_ENABLED=true` (needed with either batch
+     runner);
+  2. the repository variable `GBSV_NFL_STACK_B_ENABLED=true`, then a deploy (e.g. a dispatch of
+     the current `main` SHA). The batch stage passes it to `infra/aca/jobs.bicep`
+     (`stackBEnabled`), and every deploy re-applies the job environment, so a hand-edited job
+     variable would not survive.
+
+  Card and readiness stay board-only from B either way. Alternatively revert C, or run the
+  deploy workflow with a known-good SHA. The scoring timer retrains
   inline when no model cache exists (`model_pipeline.py`), so the first run after a rollback may
   take longer.

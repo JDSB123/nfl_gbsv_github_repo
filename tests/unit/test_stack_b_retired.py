@@ -180,3 +180,16 @@ def test_manual_train_or_predict_is_refused_board_only_still_works(mode: str) ->
             )
         assert ok.status_code == 200
         board.assert_called_once()
+
+
+def test_aca_jobs_get_the_flag_from_the_deploy_and_default_off() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    bicep = (root / "infra/aca/jobs.bicep").read_text(encoding="utf-8")
+    assert "param stackBEnabled string = 'false'" in bicep
+    assert "{ name: 'GBSV_NFL_STACK_B_ENABLED', value: stackBEnabled }" in bicep
+    script = (root / "scripts/ado/deploy_batch_jobs.sh").read_text(encoding="utf-8")
+    assert 'stackBEnabled="$stack_b_enabled"' in script
+    workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert "GBSV_NFL_STACK_B_ENABLED: ${{ vars.GBSV_NFL_STACK_B_ENABLED || 'false' }}" in workflow
