@@ -39,9 +39,13 @@ from gbsv_nfl.evaluation.market_quotes import (
 )
 from gbsv_nfl.evaluation.quote_history import board_quote_cutoffs, latest_quote_context
 from gbsv_nfl.evaluation.stats_card_source import (
+    JOINT_FEATURES_SOURCE,
     STATS_DERIVED_REASON,
     STATS_DERIVED_STATUS,
     STATS_SOURCE,
+    BoardSnapshot,
+    board_identity,
+    board_joint_features,
     board_validity_problem,
     load_published_board,
     overlay_stats_predictions,
@@ -162,7 +166,15 @@ def build_today_pick_card(
     observations: tuple[OddsObservation, ...] | None = None,
     observation_store: ObservationStoreProtocol | None = None,
     ledger_records: tuple[Any, ...] | None = None,
+    board: BoardSnapshot | None = None,
 ) -> PickCardResult:
+    """Build the research pick card.
+
+    ``board`` is the board snapshot readiness evaluated; hosted callers pass the same
+    snapshot to readiness and to every card build of a request or snapshot run. Without
+    it the published board is loaded once here. ``source_artifacts.board_identity``
+    names the board the card was built from.
+    """
     if lookahead_hours <= 0:
         raise ValueError("lookahead_hours must be positive")
     if max_quote_age_hours <= 0:
@@ -179,12 +191,14 @@ def build_today_pick_card(
     feature_by_id = artifacts.feature_by_id
     prediction_by_game_target = artifacts.prediction_by_game_target
     model_quality = artifacts.model_quality
-    board = _load_board(data_dir)
+    # One board read per card: projections, quotes, family agreement and feature summary
+    # all come from this snapshot, never a second load.
+    published = board.board if board is not None else _load_board(data_dir)
     # The board is the only projection source, so it carries the freshness gate the
     # Stack B artifacts used to: a missing, stale, future-dated or non-stats board serves
     # nothing (every cell becomes "missing prediction row"), and the reason is published.
-    board_problem = board_validity_problem(board, now, max_prediction_age_hours)
-    serving_board = board if board_problem is None else {}
+    board_problem = board_validity_problem(published, now, max_prediction_age_hours)
+    serving_board = published if board_problem is None else {}
     schedule = NflverseSchedules(RawObjectStore(data_dir)).fetch(season)
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
     # One source everywhere: every card projection is the board's stats-only predicted
@@ -223,7 +237,7 @@ def build_today_pick_card(
         unlock_staking=unlock_staking,
     )
     tracking_leans, official_bets = _annotate_family_agreement(
-        data_dir, game_rows, tracking_leans, official_bets
+        data_dir, game_rows, tracking_leans, official_bets, board=published
     )
     model_diagnostics = _build_model_diagnostics(
         candidate_records,
@@ -232,7 +246,9 @@ def build_today_pick_card(
         game_rows=game_rows,
         model_quality=model_quality,
         artifacts=artifacts,
-        run_id=_run_id(artifacts, board),
+        run_id=_run_id(artifacts, published),
+        serving_board=serving_board,
+        board_problem=board_problem,
     )
 
     tracking_leans.sort(key=lambda row: float(row.get("edge") or 0.0), reverse=True)
@@ -278,7 +294,7 @@ def build_today_pick_card(
             "schema_version": "nfl-pick-card-v2",
             "generated_at_utc": now.isoformat(),
             "date": central_slate_date(now).isoformat(),
-            "run_id": _run_id(artifacts, board),
+            "run_id": _run_id(artifacts, published),
             "model_version": "+".join(model_families) if model_families else None,
             "season": season,
             "lookahead_hours": lookahead_hours,
@@ -324,8 +340,11 @@ def build_today_pick_card(
             "model_diagnostics": model_diagnostics,
             "model_projection": _model_projection(model_diagnostics),
             "source_artifacts": {
-                "board_run_id": board.get("run_id"),
-                "board_generated_at_utc": board.get("generated_at_utc"),
+                "board_run_id": published.get("run_id"),
+                "board_generated_at_utc": published.get("generated_at_utc"),
+                # The board this card was built from; hosted callers compare it with
+                # readiness ``evidence.board.identity`` before claiming READY.
+                "board_identity": board_identity(published),
                 "board_status": "SERVED" if board_problem is None else f"BLOCKED: {board_problem}",
                 # Retained Stack B artifacts are optional provenance; never a projection.
                 "pipeline_dir": str(artifacts.directory) if artifacts.directory else None,
@@ -459,9 +478,15 @@ def _annotate_family_agreement(
     game_rows: list[dict[str, Any]],
     tracking_leans: list[dict[str, Any]],
     official_bets: list[dict[str, Any]],
+    *,
+    board: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Annotate (never hide) rows whose direction disagrees with the board projected score."""
-    board = _load_board(data_dir)
+    """Annotate (never hide) rows whose direction disagrees with the board projected score.
+
+    ``board`` is the card's board snapshot; it is loaded only when not given.
+    """
+    if board is None:
+        board = _load_board(data_dir)
     previews: dict[str, dict[str, Any]] = {}
     for g in (board or {}).get("games") or []:
         gid = (g.get("game") or {}).get("game_id")
@@ -535,6 +560,8 @@ def _build_model_diagnostics(
     model_quality: dict[str, Any],
     artifacts: PipelineArtifacts,
     run_id: str,
+    serving_board: dict[str, Any] | None = None,
+    board_problem: str | None = None,
 ) -> dict[str, Any]:
     """Return safe read-only score, quality, feature, and quote diagnostics.
 
@@ -587,7 +614,12 @@ def _build_model_diagnostics(
                 "kickoff_central": central_label(game.scheduled_start_utc),
                 "away_team_id": game.away_team_id,
                 "home_team_id": game.home_team_id,
-                "feature_summary": _public_feature_summary(feature),
+                "feature_summary": _game_feature_summary(
+                    serving_board or {},
+                    game.game_id,
+                    feature,
+                    board_problem=board_problem,
+                ),
                 "score_projection": _public_score_projection(
                     predictions,
                     target_quality=target_quality,
@@ -945,6 +977,80 @@ def _public_quote_context(row: dict[str, Any]) -> dict[str, Any]:
         "market_probability_no_vig": _as_float(p_market) if quoted else None,
         "edge": _as_float(row.get("edge")) if quoted else None,
     }
+
+
+STACK_B_FEATURE_SOURCE = "stack_b_retained_feature_row"
+STACK_B_FEATURE_PROVENANCE = (
+    "retained Stack B feature row: provenance only, not an input of the served board projection"
+)
+
+
+def _game_feature_summary(
+    serving_board: dict[str, Any],
+    game_id: str,
+    feature: dict[str, Any] | None,
+    *,
+    board_problem: str | None,
+) -> dict[str, Any]:
+    """Feature summary for one card game, sourced from the served board.
+
+    The source is the board's own joint-model inputs for the game
+    (``prediction.components.joint.features``), which the served projection was computed
+    from. A retained Stack B feature row is published only as labelled provenance under
+    ``stack_b_fallback``; it becomes the ``source`` only when the board has no usable
+    feature block for the game. Never raises: a missing or malformed block is reported as
+    unavailable with the reason, and never fails the card.
+    """
+    try:
+        if board_problem is not None:
+            board_block: dict[str, Any] = {
+                "available": False,
+                "reason": f"board not served: {board_problem}",
+            }
+        else:
+            board_block = board_joint_features(serving_board, game_id)
+            if board_block.get("available") is True:
+                generated = serving_board.get("generated_at_utc")
+                run_id = serving_board.get("run_id")
+                board_block = {
+                    **board_block,
+                    "board_run_id": run_id if isinstance(run_id, str) else None,
+                    # Computed when the board was built, from pre-event data only.
+                    "computed_at_utc": generated if isinstance(generated, str) else None,
+                }
+    except Exception as error:  # diagnostics only
+        board_block = {
+            "available": False,
+            "reason": f"board feature block unreadable: {type(error).__name__}",
+        }
+    stack_b: dict[str, Any] | None = None
+    if isinstance(feature, dict):
+        try:
+            stack_b = {
+                **_public_feature_summary(feature),
+                "provenance": STACK_B_FEATURE_PROVENANCE,
+            }
+        except Exception as error:  # diagnostics only
+            stack_b = {
+                "available": False,
+                "reason": f"retained feature row unreadable: {type(error).__name__}",
+                "provenance": STACK_B_FEATURE_PROVENANCE,
+            }
+    if board_block.get("available") is True:
+        source: str | None = JOINT_FEATURES_SOURCE
+    elif stack_b is not None and stack_b.get("available") is True:
+        source = STACK_B_FEATURE_SOURCE
+    else:
+        source = None
+    summary: dict[str, Any] = {
+        "available": source is not None,
+        "source": source,
+        "reason": None if source == JOINT_FEATURES_SOURCE else board_block.get("reason"),
+        "board_joint": board_block,
+    }
+    if stack_b is not None:
+        summary["stack_b_fallback"] = stack_b
+    return summary
 
 
 def _public_feature_summary(feature: dict[str, Any] | None) -> dict[str, Any]:

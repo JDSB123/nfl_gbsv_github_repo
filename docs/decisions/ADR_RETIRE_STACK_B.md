@@ -106,9 +106,41 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
 - **Pick grading:** the CLI `reports grade-picks` and `reports clv` read realized 1H/1Q scores
   from Stack B `features.json`. They need a schedule/pbp outcome source. They are research
   tooling; production settles from the ledger.
-- **Feature summary:** `model_diagnostics.games[].feature_summary` shows the retained Stack B
-  features while they exist, then `available: false`. The board's `components.joint.features`
-  is the replacement source.
+- **Feature summary (done, 2026-11-29):** `model_diagnostics.games[].feature_summary` now
+  comes from the served board's own joint-model inputs
+  (`games[].prediction.components.joint.features`), with `source:
+  "board_components_joint_features"`. Its `board_joint` block carries the numeric inputs, the
+  joint `model_id`, `board_run_id` and `computed_at_utc` (the board build time). It publishes
+  nothing when the board is not served, or when the game's projection is not certified
+  market-input free. A retained Stack B feature row appears only as labelled provenance under
+  `stack_b_fallback`. It becomes the `source` (`stack_b_retained_feature_row`) only when the
+  board has no usable feature block. A missing or malformed block gives `available: false`
+  with a `reason`; it never fails the card.
+
+## Board snapshot consistency (2026-11-29)
+
+Readiness and the card used to load the published board separately. A board refresh between
+the two loads could make readiness certify board X while the card served board Y. Now each
+request, and each snapshot-timer run, reads the board once (`load_board_snapshot`) and passes
+that `BoardSnapshot` to everything that uses it:
+- `evaluate_readiness(..., board=)`;
+- every `build_today_pick_card(..., board=)`, including all three snapshot horizons, which
+  share one readiness;
+- the card's family-agreement annotation and its feature summary.
+
+Both parameters are optional. Without them each function loads the board itself, as before.
+
+Readiness publishes `evidence.board.identity` and the card publishes
+`source_artifacts.board_identity`. Each identity is the board's `run_id`, `generated_at_utc`
+and `board_sha256`. Before a hosted response claims READY, the two identities must be equal.
+If they differ, or either side is missing, the response fails closed with a
+`BOARD_SNAPSHOT_MISMATCH` reason:
+- the dashboard gets `DEGRADED_RESEARCH_ONLY`, with the reason in `warnings` and
+  `staking_blockers`, and no official bets;
+- `/picks/today` gets a 503 with the reason in `blockers`;
+- `/fetch/nfl` gets `ready: false`.
+
+Readiness stays global per snapshot run. Its semantics are unchanged.
 
 ## Rollback
 
