@@ -61,24 +61,38 @@ _GROUP_OF = {
     **dict.fromkeys(("CB", "S", "SS", "FS", "DB"), "db"),
 }
 
-# Margin points the joint base removes per unit of a team's ``injury_impact`` (Out = 1.0 x
-# position weight x snap share): stacked v4 injury term + elastic-net ``inj_d`` term.
-BASE_INJURY_POINTS_PER_UNIT = -(
-    stats_joint_coefs.STACK["v4"] * stats_ensemble.STACK_MARGIN_AVAIL["injury"]
-    + stats_joint_coefs.STACK["enet"] * stats_joint_coefs.ENET_COEFS["inj_d"]
+
+def base_injury_points_per_unit(
+    stack: Mapping[str, float], v4: Mapping[str, float], enet_coefs: Mapping[str, float]
+) -> float:
+    """Margin points the joint base removes per unit of a team's ``injury_impact`` (Out = 1.0
+    x position weight x snap share): stacked v4 injury term + elastic-net ``inj_d`` term.
+    Recomputed by ``coefficient_registry`` when a registry coefficient set is installed."""
+    return -(stack["v4"] * v4["injury"] + stack["enet"] * enet_coefs.get("inj_d", 0.0))
+
+
+BASE_INJURY_POINTS_PER_UNIT = base_injury_points_per_unit(
+    stats_joint_coefs.STACK, stats_ensemble.STACK_MARGIN_AVAIL, stats_joint_coefs.ENET_COEFS
 )
 _MIN_BASE_STATUS = min(STATUS_WEIGHTS[s] for s in ABSENT_STATUSES)
+
+
+def absence_upper_bounds(base_points: float) -> dict[str, float]:
+    """Raw-unit upper bounds on residual coefficients for a given base injury penalty."""
+    return {
+        **{
+            g: base_points
+            * _MIN_BASE_STATUS
+            * min(POSITION_WEIGHTS.get(p, 0.3) for p, grp in _GROUP_OF.items() if grp == g)
+            for g in GROUPS
+        },
+        "dep": 0.0,
+    }
+
+
 # Raw-unit upper bounds on residual coefficients: the smallest base penalty any Out/Doubtful
 # player in the group receives, so the combined effect of an own absence is always <= 0.
-ABSENCE_UPPER_BOUNDS: dict[str, float] = {
-    **{
-        g: BASE_INJURY_POINTS_PER_UNIT
-        * _MIN_BASE_STATUS
-        * min(POSITION_WEIGHTS.get(p, 0.3) for p, grp in _GROUP_OF.items() if grp == g)
-        for g in GROUPS
-    },
-    "dep": 0.0,
-}
+ABSENCE_UPPER_BOUNDS: dict[str, float] = absence_upper_bounds(BASE_INJURY_POINTS_PER_UNIT)
 
 # Live-code fit on 2017-2025 rows (alpha tuned on 2019-2022 folds). Walk-forward check:
 # 2026 wk1-6 margin MAE 9.684 -> 9.531, winner 57.0% -> 63.4%; 2023-25 10.213 -> 10.182.
@@ -382,6 +396,25 @@ def features(
     }
     if home_dep is not None or away_dep is not None:  # research-only departure feature
         out["dep"] = float(home_dep or 0.0) - float(away_dep or 0.0)
+    return out
+
+
+def absence_sign_violations(
+    base_points: float, coefs: Mapping[str, Any] | None = None
+) -> dict[str, dict[str, float]]:
+    """Groups whose served residual coefficient breaks the sign policy for a base penalty.
+
+    The residual ``COEFS`` are fixed; their absence coefficients were fit under bounds derived
+    from the base ``inj_d`` penalty. A base with a smaller penalty (another joint coefficient
+    set) lowers the bounds, and a residual coefficient above its bound would make a team's own
+    Out/Doubtful players *raise* its margin. ``{}`` means the combined effect stays <= 0.
+    """
+    raw = raw_coefficients(coefs)
+    bounds = absence_upper_bounds(base_points)
+    out: dict[str, dict[str, float]] = {}
+    for group, bound in bounds.items():
+        if group in raw and raw[group] > bound:
+            out[group] = {"raw_coefficient": raw[group], "upper_bound": bound}
     return out
 
 

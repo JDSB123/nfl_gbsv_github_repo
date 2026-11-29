@@ -2,7 +2,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -313,3 +313,128 @@ def bakeoff_models(
     write_bakeoff(payload, out_path)
     typer.echo(render_table(payload))
     typer.echo(f"wrote {out_path}")
+
+
+# --- coefficient registry (docs/runbooks/MODEL_LIFECYCLE.md) ---------------------------------
+
+
+def _registry_store() -> Any:
+    """The blob container that holds ``models/registry`` (operator ``az login`` or MI)."""
+    from gbsv_nfl.storage.blob_sync import open_publish_container
+
+    store = open_publish_container()
+    if store is None:
+        typer.echo(
+            "UNAVAILABLE: blob storage is not configured "
+            "(set AzureWebJobsStorage__accountName and GBSV_NFL_BLOB_CONTAINER)",
+            err=True,
+        )
+        raise typer.Exit(2)
+    return store
+
+
+def _echo_json(payload: Any) -> None:
+    typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
+
+
+@models_app.command("registry-status")
+def registry_status_command() -> None:
+    """Show the active coefficient version and the newest refit candidate (read-only)."""
+    from gbsv_nfl.models.model_lifecycle import registry_status
+
+    _echo_json(registry_status(_registry_store()))
+
+
+@models_app.command("promote")
+def promote_command(
+    version: Annotated[str, typer.Argument(help="Candidate version under models/registry/")],
+    actor: Annotated[str, typer.Option(help="Who promotes (recorded in active.json)")],
+    reason: Annotated[str, typer.Option(help="Why (recorded in active.json)")] = "",
+) -> None:
+    """Serve a refit candidate. Refused unless its evaluation passed the pre-registered gate
+    against the version that is active now. Atomic: ETag-conditional pointer swap."""
+    from gbsv_nfl.models.model_lifecycle import PromotionError, promote
+
+    try:
+        pointer = promote(_registry_store(), version, actor=actor, reason=reason)
+    except PromotionError as error:
+        typer.echo(f"REFUSED: {error}", err=True)
+        raise typer.Exit(1) from None
+    _echo_json(pointer.model_dump(mode="json"))
+
+
+@models_app.command("rollback")
+def rollback_command(
+    actor: Annotated[str, typer.Option(help="Who rolls back (recorded in active.json)")],
+    to: Annotated[
+        str | None, typer.Option(help="Target version (default: the previous one; 0 = code)")
+    ] = None,
+    reason: Annotated[str, typer.Option(help="Why (recorded in active.json)")] = "",
+) -> None:
+    """Serve the previous (or a formerly active, or the baseline) coefficient version again."""
+    from gbsv_nfl.models.model_lifecycle import PromotionError, rollback
+
+    try:
+        pointer = rollback(_registry_store(), actor=actor, to_version=to, reason=reason)
+    except PromotionError as error:
+        typer.echo(f"REFUSED: {error}", err=True)
+        raise typer.Exit(1) from None
+    _echo_json(pointer.model_dump(mode="json"))
+
+
+@models_app.command("export-baseline")
+def export_baseline_command(
+    out: Annotated[Path, typer.Option(help="Where to write the version-0 coefficients JSON")],
+) -> None:
+    """Write the in-code baseline (version 0) coefficient set; byte-identical to
+    src/gbsv_nfl/models/registry_data/baseline_coefficients.json."""
+    from gbsv_nfl.models import coefficient_registry as reg
+
+    data = reg.canonical_bytes(reg.baseline_set())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    typer.echo(f"wrote {out} sha256={reg.sha256_hex(data)}")
+
+
+@models_app.command("refit")
+def refit_command(
+    work_dir: Annotated[Path, typer.Option(help="Scratch dir (nflverse cache, replay)")] = Path(
+        ".cache/refit"
+    ),
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Write candidate + evaluation here instead of the blob registry"),
+    ] = None,
+    workers: Annotated[int, typer.Option(min=1, help="Processes for replay/pbp")] = 2,
+) -> None:
+    """Run the weekly shadow refit by hand. With --out nothing is written to blob storage
+    (the active set is read from the registry when blob storage is readable, else version 0).
+    Without --out the candidate is written to the blob registry exactly like the job."""
+    from gbsv_nfl.models import coefficient_registry as reg
+    from gbsv_nfl.models import model_lifecycle as life
+    from gbsv_nfl.models import refit_job
+
+    if out is None:
+        summary = refit_job.run_refit(
+            _registry_store(),
+            work_dir=work_dir,
+            workers=workers,
+        )
+        _echo_json(summary)
+        return
+    from gbsv_nfl.storage.blob_sync import open_publish_container
+
+    store = open_publish_container()
+    if store is not None:
+        active, sha = life.active_set(store)
+    else:
+        active = reg.baseline_set()
+        sha = reg.sha256_hex(reg.canonical_bytes(active))
+    if active.version != reg.BASELINE_VERSION:
+        reg.install(active.groups)
+    inputs = refit_job.load_inputs(work_dir, workers=workers, active=active.groups)
+    candidate, evaluation = refit_job.build_candidate(inputs, active, sha, now=datetime.now(UTC))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "coefficients.json").write_bytes(reg.canonical_bytes(candidate))
+    (out / "evaluation.json").write_bytes(reg.canonical_bytes(refit_job._jsonable(evaluation)))
+    _echo_json({"version": candidate.version, "gate": evaluation["gate"], "out": str(out)})

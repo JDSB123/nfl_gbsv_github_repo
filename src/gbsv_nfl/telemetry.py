@@ -23,7 +23,12 @@ OTEL_LOGGER_NAME = "gbsv_nfl.otel"
 OTEL_EXPORT_ALL_LOGS_VAR = "GBSV_NFL_OTEL_EXPORT_ALL_LOGS"
 # Scoring ticks take 20-160 s; a train on the scoring timer took 35-44 min on
 # 2026-11-02. Above this a model run is logged MODEL_RUN_SLOW (alerted in Bicep).
-MODEL_RUN_SLOW_SECONDS = {"model_pipeline_timer": 600.0, "model_train_timer": 3300.0}
+# model_refit: the weekly shadow refit job (3 h replica timeout); slow past 150 min.
+MODEL_RUN_SLOW_SECONDS = {
+    "model_pipeline_timer": 600.0,
+    "model_train_timer": 3300.0,
+    "model_refit": 9000.0,
+}
 _telemetry_configured = False
 _duration_histogram: Any = None
 

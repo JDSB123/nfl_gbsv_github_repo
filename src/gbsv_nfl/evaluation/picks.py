@@ -186,6 +186,10 @@ def build_today_pick_card(
     if max_prediction_age_hours <= 0:
         raise ValueError("max_prediction_age_hours must be positive")
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    from gbsv_nfl.models.coefficient_registry import ensure_active_coefficients
+
+    # Same coefficient set as the board (registry, TTL cached) or the in-code baseline.
+    coefficients = ensure_active_coefficients().as_payload()
     artifacts = _load_latest_pipeline_artifacts(
         data_dir,
         expected_season=season,
@@ -317,6 +321,9 @@ def build_today_pick_card(
                 "observation_count": len(observations),
             },
             "staking_policy": staking_policy,
+            "coefficient_version": coefficients["coefficient_version"],
+            "coefficient_source": coefficients["coefficient_source"],
+            "coefficients": coefficients,
             "staking_override_requested": unlock_staking,
             "staking_override_status": (
                 "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE"
@@ -350,6 +357,7 @@ def build_today_pick_card(
                 # readiness ``evidence.board.identity`` before claiming READY.
                 "board_identity": board_identity(published),
                 "board_status": "SERVED" if board_problem is None else f"BLOCKED: {board_problem}",
+                "board_coefficient_version": published.get("coefficient_version"),
                 # Retained Stack B artifacts are optional provenance; never a projection.
                 "pipeline_dir": str(artifacts.directory) if artifacts.directory else None,
                 "features": (

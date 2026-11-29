@@ -1,0 +1,718 @@
+{
+  "created_at_utc": "2026-11-29T00:00:00Z",
+  "groups": {
+    "fg_calibration": {
+      "cal_cover": {
+        "a": 0.31386,
+        "b": 0.0,
+        "sd": 11.75
+      },
+      "cal_method": "platt_walk_forward_2018_2022",
+      "cal_moneyline_market": {
+        "a": 1.0,
+        "sd": 11.75
+      },
+      "cal_moneyline_method": "fg_ml_raw_normal_owner_override_2026_11_29",
+      "cal_over": {
+        "a": 0.03268,
+        "b": 0.0,
+        "sd": 13.5
+      }
+    },
+    "joint": {
+      "enet_coefs": {
+        "cont_d": 1.257743,
+        "depth_chg_s": 0.139411,
+        "elo": 0.152428,
+        "epa_d": 8.574449,
+        "epa_hm": 1.513817,
+        "epa_m": 3.087727,
+        "expl_am": -30.337333,
+        "expl_d": 4.013494,
+        "inj_d": -0.379222,
+        "massey": 0.121086,
+        "od_m": 0.115243,
+        "od_t": -0.023896,
+        "pass_epa_d": 1.345872,
+        "po_m": 0.112208,
+        "po_t": -0.009523,
+        "qb_a": 0.001138,
+        "qb_epa_d": 4.132536,
+        "qb_h": -1.34203,
+        "qbr_d": 0.040842,
+        "rush_epa_d": 3.15831,
+        "sack_am": 45.844616,
+        "sack_d": -59.888644,
+        "sr_d": 32.874502,
+        "sr_m": 13.688953,
+        "st_epa_d": 0.448335,
+        "st_epa_hm": 0.111394,
+        "ttt_d": 0.18671
+      },
+      "enet_intercept": 2.404275,
+      "stack": {
+        "enet": 0.212012,
+        "intercept": -0.50917,
+        "v4": 0.807271
+      },
+      "total_sd": 13.5,
+      "total_v3": {
+        "cold": -1.525743,
+        "cont_s": 1.694669,
+        "div": -1.034914,
+        "dome": 2.215372,
+        "epa_t": 5.862339,
+        "intercept": 25.809645,
+        "od_t": 0.111812,
+        "po_t": 0.319617,
+        "qb_a": -0.353241,
+        "qb_epa_s": 10.010556,
+        "qb_h": -4.234931,
+        "sr_t": 3.449558,
+        "wind": -0.315832
+      },
+      "unit_lambda": 15.0,
+      "unit_lookback_weeks": 60,
+      "unit_tau_weeks": 6.0,
+      "v4": {
+        "continuity": 5.7322,
+        "elo": 0.20579,
+        "epa": -3.80131,
+        "injury": -1.18489,
+        "intercept": 0.34602,
+        "massey": 0.24162,
+        "offdef": 0.19234,
+        "poisson": 0.21534,
+        "qb_epa": 10.55901,
+        "sr": 39.64699
+      }
+    },
+    "qb_adjust": {
+      "backup_max_starts": 8,
+      "backup_window": 8,
+      "margin_halflife": 16.0,
+      "margin_stack": {
+        "intercept": 0.0,
+        "margin": 1.0,
+        "qb_diff": 0.0
+      },
+      "replacement_epa": -0.05,
+      "shrink_dropbacks": 50.0,
+      "stack_rule": "model_fixes_round2_v1_2026_11_29",
+      "stack_status": "STACK_DROPPED_NO_OUT_OF_FOLD_EVIDENCE",
+      "total_halflife": 4.0,
+      "total_stack": {
+        "backup_sum": 0.0,
+        "intercept": 0.0,
+        "qb_sum": 0.0,
+        "total": 1.0
+      }
+    },
+    "segment_calibration": {
+      "entries": {
+        "1h/moneyline": [
+          0.0601,
+          0.0142
+        ],
+        "1h/spread": [
+          0.0601,
+          0.0142
+        ],
+        "1h/team_total": [
+          0.2603,
+          -0.0271
+        ],
+        "1h/total": [
+          0.6703,
+          -0.037
+        ],
+        "1q/moneyline": [
+          0.1569,
+          -0.0821
+        ],
+        "1q/spread": [
+          0.1569,
+          -0.0821
+        ],
+        "1q/team_total": [
+          0.0,
+          -0.1826
+        ],
+        "1q/total": [
+          0.564,
+          -0.2812
+        ],
+        "fg/moneyline": [
+          0.9934,
+          -0.0499
+        ],
+        "fg/team_total": [
+          0.1062,
+          -0.0262
+        ]
+      },
+      "fire_thresholds": {
+        "1h/moneyline": [
+          0.1905,
+          0.1648,
+          0.0954,
+          0.0822
+        ],
+        "1h/spread": [
+          0.0507,
+          0.0322,
+          0.0198,
+          0.0098
+        ],
+        "1h/team_total": [
+          0.0764,
+          0.0573,
+          0.0384,
+          0.0268
+        ],
+        "1h/total": [
+          0.101,
+          0.0738,
+          0.0491,
+          0.0279
+        ],
+        "1q/moneyline": [
+          0.1646,
+          0.1258,
+          0.0767,
+          0.0473
+        ],
+        "1q/spread": [
+          0.1038,
+          0.0873,
+          0.0612,
+          0.0463
+        ],
+        "1q/team_total": null,
+        "1q/total": [
+          0.102,
+          0.0732,
+          0.0503,
+          0.0366
+        ],
+        "fg/moneyline": [
+          0.1622,
+          0.1073,
+          0.0676,
+          0.0375
+        ],
+        "fg/team_total": [
+          0.035,
+          0.0231,
+          0.0124,
+          0.0082
+        ]
+      },
+      "mc_to_analytic_beta": {
+        "1h/away_team_total": 1.0168,
+        "1h/home_team_total": 0.9786,
+        "1h/moneyline": 0.9909,
+        "1h/spread": 1.0207,
+        "1h/total": 1.0353,
+        "1q/away_team_total": 1.029,
+        "1q/home_team_total": 0.9692,
+        "1q/moneyline": 1.0194,
+        "1q/spread": 1.1318,
+        "1q/total": 1.1446,
+        "fg/away_team_total": 1.0127,
+        "fg/home_team_total": 0.9924,
+        "fg/moneyline": 0.996
+      },
+      "method": "segment_platt_logit_slope_2023_24_analytic",
+      "shrunk_entries": []
+    },
+    "segment_outcome_calibration": {
+      "entries": {
+        "1h/moneyline": 0.9573,
+        "1q/moneyline": 0.8934
+      },
+      "method": "segment_ml_outcome_platt_oof_2017_22_shrunk_v1"
+    },
+    "segment_params": {
+      "params": {
+        "1h": [
+          0.5175,
+          0.4814,
+          6.901,
+          6.727,
+          -0.149
+        ],
+        "1q": [
+          0.2036,
+          0.1822,
+          4.45,
+          4.221,
+          -0.164
+        ],
+        "fg": [
+          1.0,
+          1.0,
+          9.466,
+          9.285,
+          0.051
+        ]
+      }
+    },
+    "segment_scores": {
+      "halflife_games": 6,
+      "raw_means": {
+        "dEpa": 0.000808,
+        "epa": 0.000808,
+        "fg_ag": 22.840276,
+        "fg_for": 22.840276,
+        "h1_ag": 11.481256,
+        "h1_for": 11.481256,
+        "od_ag": 2.103653,
+        "od_for": 2.103653,
+        "opp_plays": 30.946812,
+        "passr": 0.613162,
+        "plays": 30.946812,
+        "q1_ag": 4.444889,
+        "q1_for": 4.444889,
+        "q1plays": 14.144024,
+        "succ": 0.433866
+      },
+      "segments": {
+        "h1": {
+          "alpha": 100,
+          "coef": [
+            -0.211589,
+            0.120748,
+            0.120122,
+            -0.103257,
+            0.21085,
+            -0.048689,
+            -0.349065,
+            0.075904,
+            0.978539,
+            -0.479634,
+            -0.16003,
+            0.533603,
+            0.293192,
+            -0.009431,
+            -0.103363,
+            0.045226,
+            0.049955,
+            0.308164,
+            0.14224,
+            0.076936,
+            0.178383,
+            0.004734,
+            -0.056647,
+            0.465117,
+            0.320487,
+            -0.041794,
+            0.271333,
+            -0.496441,
+            0.129324,
+            0.41321,
+            0.762222
+          ],
+          "columns": [
+            "o_f_q1_for",
+            "d_f_q1_for",
+            "o_f_q1_ag",
+            "d_f_q1_ag",
+            "o_f_h1_for",
+            "d_f_h1_for",
+            "o_f_h1_ag",
+            "d_f_h1_ag",
+            "o_f_fg_for",
+            "d_f_fg_for",
+            "o_f_fg_ag",
+            "d_f_fg_ag",
+            "o_f_od_for",
+            "d_f_od_for",
+            "o_f_od_ag",
+            "d_f_od_ag",
+            "o_f_plays",
+            "d_f_plays",
+            "o_f_q1plays",
+            "d_f_q1plays",
+            "o_f_passr",
+            "d_f_passr",
+            "o_f_epa",
+            "d_f_epa",
+            "o_f_dEpa",
+            "d_f_dEpa",
+            "o_f_succ",
+            "d_f_succ",
+            "o_f_opp_plays",
+            "d_f_opp_plays",
+            "is_home"
+          ],
+          "intercept": 11.498679,
+          "mean": [
+            4.442388,
+            4.442388,
+            4.434731,
+            4.434731,
+            11.499118,
+            11.499118,
+            11.482936,
+            11.482936,
+            22.858636,
+            22.858636,
+            22.826329,
+            22.826329,
+            2.083998,
+            2.083998,
+            2.080558,
+            2.080558,
+            31.022163,
+            31.022163,
+            14.19643,
+            14.19643,
+            0.613833,
+            0.613833,
+            0.001517,
+            0.001517,
+            0.000956,
+            0.000956,
+            0.433942,
+            0.433942,
+            31.016774,
+            31.016774,
+            0.5
+          ],
+          "scale": [
+            1.388154,
+            1.388154,
+            1.232029,
+            1.232029,
+            2.606772,
+            2.606772,
+            2.181554,
+            2.181554,
+            4.0631,
+            4.0631,
+            3.290873,
+            3.290873,
+            0.87565,
+            0.87565,
+            0.787228,
+            0.787228,
+            1.947311,
+            1.947311,
+            1.211458,
+            1.211458,
+            0.041722,
+            0.041722,
+            0.10271,
+            0.10271,
+            0.086162,
+            0.086162,
+            0.040616,
+            0.040616,
+            1.798022,
+            1.798022,
+            0.500041
+          ]
+        },
+        "q1": {
+          "alpha": 1000,
+          "coef": [
+            0.02736,
+            0.007841,
+            0.025836,
+            -0.073723,
+            0.088524,
+            0.074281,
+            -0.12112,
+            0.060951,
+            0.247615,
+            -0.049576,
+            -0.049093,
+            0.143048,
+            0.001499,
+            -0.070802,
+            -0.052997,
+            0.000358,
+            0.032665,
+            0.047227,
+            0.013607,
+            -0.017408,
+            0.049916,
+            -0.025844,
+            0.053378,
+            0.037126,
+            0.023106,
+            0.049358,
+            0.077775,
+            -0.119058,
+            0.020738,
+            0.12746,
+            0.289407
+          ],
+          "columns": [
+            "o_f_q1_for",
+            "d_f_q1_for",
+            "o_f_q1_ag",
+            "d_f_q1_ag",
+            "o_f_h1_for",
+            "d_f_h1_for",
+            "o_f_h1_ag",
+            "d_f_h1_ag",
+            "o_f_fg_for",
+            "d_f_fg_for",
+            "o_f_fg_ag",
+            "d_f_fg_ag",
+            "o_f_od_for",
+            "d_f_od_for",
+            "o_f_od_ag",
+            "d_f_od_ag",
+            "o_f_plays",
+            "d_f_plays",
+            "o_f_q1plays",
+            "d_f_q1plays",
+            "o_f_passr",
+            "d_f_passr",
+            "o_f_epa",
+            "d_f_epa",
+            "o_f_dEpa",
+            "d_f_dEpa",
+            "o_f_succ",
+            "d_f_succ",
+            "o_f_opp_plays",
+            "d_f_opp_plays",
+            "is_home"
+          ],
+          "intercept": 4.449967,
+          "mean": [
+            4.442388,
+            4.442388,
+            4.434731,
+            4.434731,
+            11.499118,
+            11.499118,
+            11.482936,
+            11.482936,
+            22.858636,
+            22.858636,
+            22.826329,
+            22.826329,
+            2.083998,
+            2.083998,
+            2.080558,
+            2.080558,
+            31.022163,
+            31.022163,
+            14.19643,
+            14.19643,
+            0.613833,
+            0.613833,
+            0.001517,
+            0.001517,
+            0.000956,
+            0.000956,
+            0.433942,
+            0.433942,
+            31.016774,
+            31.016774,
+            0.5
+          ],
+          "scale": [
+            1.388154,
+            1.388154,
+            1.232029,
+            1.232029,
+            2.606772,
+            2.606772,
+            2.181554,
+            2.181554,
+            4.0631,
+            4.0631,
+            3.290873,
+            3.290873,
+            0.87565,
+            0.87565,
+            0.787228,
+            0.787228,
+            1.947311,
+            1.947311,
+            1.211458,
+            1.211458,
+            0.041722,
+            0.041722,
+            0.10271,
+            0.10271,
+            0.086162,
+            0.086162,
+            0.040616,
+            0.040616,
+            1.798022,
+            1.798022,
+            0.500041
+          ]
+        }
+      },
+      "trained_seasons": [
+        2015,
+        2025
+      ],
+      "vars": [
+        "q1_for",
+        "q1_ag",
+        "h1_for",
+        "h1_ag",
+        "fg_for",
+        "fg_ag",
+        "od_for",
+        "od_ag",
+        "plays",
+        "q1plays",
+        "passr",
+        "epa",
+        "dEpa",
+        "succ",
+        "opp_plays"
+      ]
+    }
+  },
+  "kind": "baseline",
+  "notes": "in-code constants (version 0); generated by coefficient_registry.baseline_set",
+  "owner_overrides": [
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "fg_calibration.cal_cover.a",
+      "rule_output": 0.0,
+      "set_on": "2026-11-29",
+      "value": 0.31386
+    },
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "fg_calibration.cal_over.a",
+      "rule_output": 0.0,
+      "set_on": "2026-11-29",
+      "value": 0.03268
+    },
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "fg_calibration.cal_method",
+      "rule_output": "platt_oof_shrunk_v1_2026_11_29",
+      "set_on": "2026-11-29",
+      "value": "platt_walk_forward_2018_2022"
+    },
+    {
+      "adr": "docs/decisions/ADR_MODEL_FIXES_ROUND2.md",
+      "path": "fg_calibration.cal_moneyline_market.a",
+      "rule_output": 0.0,
+      "set_on": "2026-11-29",
+      "value": 1.0
+    },
+    {
+      "adr": "docs/decisions/ADR_MODEL_FIXES_ROUND2.md",
+      "path": "fg_calibration.cal_moneyline_method",
+      "rule_output": "fg_ml_market_relative_oof_shrunk_v1_2026_11_29",
+      "set_on": "2026-11-29",
+      "value": "fg_ml_raw_normal_owner_override_2026_11_29"
+    },
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "segment_calibration.entries.fg/team_total",
+      "rule_output": [
+        0.0,
+        -0.0262
+      ],
+      "set_on": "2026-11-29",
+      "value": [
+        0.1062,
+        -0.0262
+      ]
+    },
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "segment_calibration.fire_thresholds.fg/team_total",
+      "rule_output": null,
+      "set_on": "2026-11-29",
+      "value": [
+        0.035,
+        0.0231,
+        0.0124,
+        0.0082
+      ]
+    },
+    {
+      "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "path": "segment_calibration.shrunk_entries",
+      "rule_output": [
+        "fg/team_total"
+      ],
+      "set_on": "2026-11-29",
+      "value": []
+    }
+  ],
+  "parent_version": null,
+  "provenance": {
+    "fg_calibration": {
+      "evidence": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "method": "slope-only Platt 2018-22 walk-forward OOF (owner override of the shrink rule)",
+      "status": "SERVED",
+      "trained_seasons": [
+        2018,
+        2022
+      ]
+    },
+    "joint": {
+      "evidence": "docs/evaluation/joint_refit_2026-11-28/REPORT.md",
+      "method": "external research fit (prod_joint_fit.py), reproduced in-repo by joint_refit",
+      "status": "SERVED",
+      "trained_seasons": [
+        2016,
+        2022
+      ]
+    },
+    "qb_adjust": {
+      "evidence": "docs/evaluation/model_fixes_2026-11-29/qb_adjust/results.json",
+      "method": "stacks dropped by rule qb_stack (model_fixes_round2_v1_2026_11_29)",
+      "status": "SERVED",
+      "trained_seasons": [
+        2016,
+        2022
+      ]
+    },
+    "segment_calibration": {
+      "evidence": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+      "method": "segment Platt on 2023-24 MC probabilities (FG team total: owner override)",
+      "status": "SERVED",
+      "trained_seasons": [
+        2023,
+        2024
+      ]
+    },
+    "segment_outcome_calibration": {
+      "evidence": "docs/evaluation/model_fixes_2026-11-29/segment_ml_calibration/results.json",
+      "method": "slope-only Platt on 2017-22 OOF ridge predictions, positive-part shrunk",
+      "status": "SERVED",
+      "trained_seasons": [
+        2017,
+        2022
+      ]
+    },
+    "segment_params": {
+      "evidence": "docs/evaluation/model_fixes_2026-11-29/segment_shares/results.json",
+      "method": "1H/1Q shares by rule segment_shares (2016-22); SDs and rho from the research fit on 2015-2026 games",
+      "status": "SERVED",
+      "trained_seasons": [
+        2015,
+        2026
+      ]
+    },
+    "segment_scores": {
+      "evidence": "docs/evaluation/segment_qb_refit_2026-11-29",
+      "method": "ridge team points, research prototype",
+      "status": "SERVED",
+      "trained_seasons": [
+        2015,
+        2025
+      ]
+    }
+  },
+  "schema_version": "gbsv-nfl-coefficients-v1",
+  "version": "0"
+}

@@ -2624,6 +2624,86 @@ def run_model_training_once(*, runner: str = "function") -> str:
         )
 
 
+MODEL_REFIT_LOCK_SCOPE = "model-refit"
+MODEL_REFIT_ENABLED_ENV = "GBSV_NFL_REFIT_ENABLED"
+
+
+def model_refit_enabled() -> bool:
+    """Weekly shadow refit switch (default on; ``false`` stops new refit job starts)."""
+    return os.environ.get(MODEL_REFIT_ENABLED_ENV, "true").strip().lower() != "false"
+
+
+@app.timer_trigger(
+    schedule="0 17 12 * * 2", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def model_refit_timer(timer: func.TimerRequest) -> None:
+    """Weekly shadow refit (Tuesday 12:17 UTC: after Monday Night Football and the overnight
+    nflverse update). Starts the ``refit`` run of the idle train Container Apps Job
+    (``azcaj-train-*``; ``infra/aca/jobs.bicep`` runs kind ``refit`` there while Stack B is
+    retired). Never runs in-process: the refit needs the job's 2 vCPU / 4 GiB / 3 h.
+
+    The refit only writes a candidate and its evaluation to ``models/registry``; it never
+    changes the served coefficients (``models/registry/active.json``) unless
+    ``GBSV_NFL_REFIT_AUTO_PROMOTE=true`` is set on the job (default off).
+    """
+    del timer
+    from gbsv_nfl.pipeline.training_schedule import stack_b_enabled
+
+    if not model_refit_enabled():
+        logger.info("MODEL_REFIT_SKIPPED: %s=false", MODEL_REFIT_ENABLED_ENV)
+        return
+    if stack_b_enabled():
+        # The train job runs Stack B training again (rollback); it does not run refits then.
+        logger.info("MODEL_REFIT_SKIPPED: train job reserved for Stack B (Stack B enabled)")
+        return
+    _dispatch_batch_job("refit", "Model refit timer")
+
+
+def run_model_refit_once(*, runner: str = "function") -> str:
+    """One shadow refit under the ``model-refit`` lease (the ``refit`` batch kind).
+
+    Returns ``"succeeded"``, ``"lock_held"`` or ``"skipped"``; raises on failure.
+    """
+    import shutil
+
+    from gbsv_nfl.models.refit_job import run_refit
+
+    settings = Settings()
+    started = time.monotonic()
+    logger.info("Model refit fired: %s runner=%s", datetime.now(UTC).isoformat(), runner)
+    container = open_container()
+    if container is None:
+        logger.warning("MODEL_REFIT_SKIPPED: blob persistence not configured")
+        return "skipped"
+    lock = _acquire_model_lock(settings, MODEL_REFIT_LOCK_SCOPE, "Model refit")
+    if lock is None:
+        return "lock_held"
+    status = "failed"
+    work_dir = settings.gbsv_nfl_data_dir / "refit"
+    try:
+        summary = run_refit(container, work_dir=work_dir)
+        status = "succeeded"
+        logger.info(
+            "Model refit complete: candidate=%s promotable=%s promoted=%s",
+            summary.get("version"),
+            summary.get("promotable"),
+            summary.get("promoted"),
+        )
+        return status
+    except Exception as error:
+        logger.error(
+            "MODEL_REFIT_FAILED: error=%s",
+            safe_error_text(error),
+            exc_info=True,
+            extra={"custom_dimensions": {"alert": "model_refit_failure"}},
+        )
+        raise
+    finally:
+        lock.release()
+        shutil.rmtree(work_dir, ignore_errors=True)
+        record_model_run_duration("model_refit", time.monotonic() - started, status=status)
+
+
 def _dispatch_or_fallback(kind: str, label: str, run_in_process: Any) -> None:
     """Start the job; if the dispatch itself cannot run (config, ARM, permission), run
     the body in-process under the same lease so serving never stops, then raise so the

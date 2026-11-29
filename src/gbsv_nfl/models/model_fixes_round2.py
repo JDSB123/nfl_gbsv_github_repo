@@ -286,17 +286,31 @@ _KIND: dict[str, dict[str, Any]] = {
 }
 
 
-def fixed_stacks(kind: str) -> dict[str, dict[str, float]]:
+def fixed_stacks(
+    kind: str, committed: Mapping[str, float] | None = None
+) -> dict[str, dict[str, float]]:
+    """``committed`` (default: the frozen PRE_ROUND2 stack) and ``drop``."""
     spec = _KIND[kind]
-    return {"committed": dict(PRE_ROUND2[spec["committed"]]), "drop": dict(spec["drop"])}
+    base = PRE_ROUND2[spec["committed"]] if committed is None else committed
+    return {"committed": dict(base), "drop": dict(spec["drop"])}
 
 
-def qb_stack_rule(oof: pd.DataFrame, kind: str) -> dict[str, Any]:
-    """Rule 1 on out-of-fold training rows (no test season may be present)."""
+def qb_stack_rule(
+    oof: pd.DataFrame,
+    kind: str,
+    *,
+    test_seasons: Sequence[int] = TEST_SEASONS,
+    committed: Mapping[str, float] | None = None,
+) -> dict[str, Any]:
+    """Rule 1 on out-of-fold training rows (no test season may be present).
+
+    ``test_seasons`` / ``committed`` default to the round-2 protocol; the scheduled refit
+    (``refit_job``) passes its own holdout seasons and the active stack.
+    """
     spec = _KIND[kind]
     base, target = spec["oof_base"], spec["target"]
     rows = oof[oof[base].notna()].reset_index(drop=True)
-    if set(oof["season"].astype(int)) & set(TEST_SEASONS):
+    if set(oof["season"].astype(int)) & set(test_seasons):
         raise ValueError("out-of-fold rows include test seasons")
     seasons = sorted(int(s) for s in rows["season"].unique())
     if len(seasons) < 2:
@@ -312,7 +326,8 @@ def qb_stack_rule(oof: pd.DataFrame, kind: str) -> dict[str, Any]:
     scored = rows[ev]
     actual = scored[target].to_numpy(dtype=float)
     preds = {
-        name: qb_adjust_refit.apply(s, scored, inputs) for name, s in fixed_stacks(kind).items()
+        name: qb_adjust_refit.apply(s, scored, inputs)
+        for name, s in fixed_stacks(kind, committed).items()
     }
     preds["refit_oof"] = refit_pred[ev]
     err = {k: np.abs(np.asarray(v, dtype=float) - actual) for k, v in preds.items()}
@@ -326,7 +341,7 @@ def qb_stack_rule(oof: pd.DataFrame, kind: str) -> dict[str, Any]:
     mae = {k: _r(v, 4) for k, v in mae_raw.items()}
     paired_out = {k: rounded_stats(p) for k, p in paired.items()}
     final_refit = qb_adjust_refit.fit_ols(rows, inputs, target)
-    served = {**fixed_stacks(kind), "refit_oof": final_refit}[chosen]
+    served = {**fixed_stacks(kind, committed), "refit_oof": final_refit}[chosen]
     return {
         "kind": kind,
         "training_rows": {
@@ -579,14 +594,17 @@ def score_shares(
 # --- rule 3: 1H/1Q moneyline outcome calibration -------------------------------------------
 
 
-def segment_margin_sigma(seg: str) -> float:
-    _, _, sh, sa, rho = PRE_ROUND2["SEGMENT_PARAMS"][seg]
+def segment_margin_sigma(seg: str, params: Sequence[float] | None = None) -> float:
+    """Margin SD of ``params`` (default: the frozen PRE_ROUND2 SEGMENT_PARAMS)."""
+    _, _, sh, sa, rho = PRE_ROUND2["SEGMENT_PARAMS"][seg] if params is None else params
     return math.sqrt(sh * sh + sa * sa - 2 * rho * sh * sa)
 
 
-def ml_p_raw(margin_pred: Iterable[float], seg: str) -> np.ndarray[Any, Any]:
+def ml_p_raw(
+    margin_pred: Iterable[float], seg: str, params: Sequence[float] | None = None
+) -> np.ndarray[Any, Any]:
     """Production analytic ``P(home leads | not tied)`` (``board_preview_segments._block``)."""
-    sigma = segment_margin_sigma(seg)
+    sigma = segment_margin_sigma(seg, params)
     return np.array([cover_probs(float(m), sigma, 0.0)[0] for m in margin_pred], dtype=float)
 
 
@@ -607,12 +625,14 @@ def ml_sample(
     y_home: Any,
     y_away: Any,
     seg: str,
+    params: Sequence[float] | None = None,
 ) -> pd.DataFrame:
-    """One row per untied game: ``x = logit(p_raw)``, ``won`` = home led at segment end."""
+    """One row per untied game: ``x = logit(p_raw)``, ``won`` = home led at segment end.
+    ``params``: the SEGMENT_PARAMS row whose margin SD prices it (default PRE_ROUND2)."""
     ph, pa = np.asarray(pred_home, dtype=float), np.asarray(pred_away, dtype=float)
     yh, ya = np.asarray(y_home, dtype=float), np.asarray(y_away, dtype=float)
     keep = yh != ya
-    p_raw = ml_p_raw(ph[keep] - pa[keep], seg)
+    p_raw = ml_p_raw(ph[keep] - pa[keep], seg, params)
     return pd.DataFrame(
         {
             "game_id": np.asarray(game_ids, dtype=object)[keep],
@@ -625,13 +645,15 @@ def ml_sample(
     )
 
 
-def ml_outcome_estimate(sample: pd.DataFrame, seg: str) -> cs.SlopeEstimate:
+def ml_outcome_estimate(
+    sample: pd.DataFrame, seg: str, *, test_seasons: Sequence[int] = TEST_SEASONS
+) -> cs.SlopeEstimate:
     """Rule 3's training estimate (full precision; ``.as_dict()`` rounds for output).
 
     ``calibration_shrink.estimate`` uses an undamped Newton fit; the score at its estimate is
     checked here and anything that is not a stationary point is refused.
     """
-    if set(sample["season"].astype(int)) & set(TEST_SEASONS):
+    if set(sample["season"].astype(int)) & set(test_seasons):
         raise ValueError("the outcome slope must be estimated on training seasons only")
     est = cs.estimate(sample, f"{seg}_moneyline_outcome")
     x = sample["x"].to_numpy(dtype=float)
@@ -734,12 +756,15 @@ def offset_slope_ses(
     return 1.0 / math.sqrt(info), math.sqrt(meat) / info, g
 
 
-def fg_ml_sample(rows: pd.DataFrame, margin: Any) -> tuple[pd.DataFrame, dict[str, int]]:
+def fg_ml_sample(
+    rows: pd.DataFrame, margin: Any, *, sd: float = FG_SIGMA_MARGIN
+) -> tuple[pd.DataFrame, dict[str, int]]:
     """Rows with both nflverse closing moneylines and no tie: ``p_model``, ``p_close``,
-    ``offset = logit(p_close)``, ``x = logit(p_model) - logit(p_close)``, ``won``."""
+    ``offset = logit(p_close)``, ``x = logit(p_model) - logit(p_close)``, ``won``.
+    ``sd``: the Normal margin SD of ``p_model`` (default: the frozen 11.75)."""
     m = np.asarray(margin, dtype=float)
     p_model = np.clip(
-        np.array([0.5 * (1 + math.erf(v / (FG_SIGMA_MARGIN * math.sqrt(2)))) for v in m]),
+        np.array([0.5 * (1 + math.erf(v / (sd * math.sqrt(2)))) for v in m]),
         P_CLIP,
         1 - P_CLIP,
     )
@@ -776,9 +801,11 @@ def fg_ml_sample(rows: pd.DataFrame, margin: Any) -> tuple[pd.DataFrame, dict[st
     }
 
 
-def fg_ml_estimate(sample: pd.DataFrame) -> cs.SlopeEstimate:
+def fg_ml_estimate(
+    sample: pd.DataFrame, *, test_seasons: Sequence[int] = TEST_SEASONS
+) -> cs.SlopeEstimate:
     """Rule 4's training estimate (full precision; ``.as_dict()`` rounds for output)."""
-    if set(sample["season"].astype(int)) & set(TEST_SEASONS):
+    if set(sample["season"].astype(int)) & set(test_seasons):
         raise ValueError("the market-relative slope must be estimated on training seasons only")
     x, off, won = sample["x"], sample["offset"], sample["won"]
     a_hat = fit_offset_slope(x, off, won)

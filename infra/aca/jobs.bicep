@@ -1,5 +1,5 @@
-// NFL batch Container Apps Jobs: model runs and training (manual trigger; started by
-// the Functions timers when NFL_BATCH_RUNNER=aca). Owner-approved 2026-11-25.
+// NFL batch Container Apps Jobs: model runs and training / weekly refit (manual trigger;
+// started by the Functions timers: model/train when NFL_BATCH_RUNNER=aca, refit weekly). Owner-approved 2026-11-25.
 // Functions keep every timer and the API; the jobs run the same timer bodies, under
 // the same blob leases (model-pipeline / model-train) and write the same status blobs.
 targetScope = 'resourceGroup'
@@ -99,17 +99,29 @@ var commonEnv = [
   { name: 'GBSV_NFL_OTEL_EXPORT_ALL_LOGS', value: 'true' }
 ]
 
+// The train job runs the weekly shadow coefficient refit (batch kind 'refit', started by the
+// Functions model_refit_timer) while Stack B is retired. With the Stack B rollback switch on it
+// runs 'train' again, exactly as before (the refit timer then starts nothing).
+// docs/decisions/ADR_MODEL_LIFECYCLE.md.
+var trainRunKind = stackBEnabled == 'true' ? 'train' : 'refit'
+
 var jobSpecs = [
-  { name: 'azcaj-model-${resourceToken}', kind: 'model', cpu: json('1.0'), memory: '2Gi', timeout: 3600 }
-  { name: 'azcaj-train-${resourceToken}', kind: 'train', cpu: json('2.0'), memory: '4Gi', timeout: 10800 }
+  { name: 'azcaj-model-${resourceToken}', kind: 'model', cpu: json('1.0'), memory: '2Gi', timeout: 3600, runKind: 'model' }
+  { name: 'azcaj-train-${resourceToken}', kind: 'train', cpu: json('2.0'), memory: '4Gi', timeout: 10800, runKind: trainRunKind }
 ]
 
 // Per-kind env. Training may use the 3 h job timeout (owner-approved 2026-11-25 11:52 PM
 // ET): 170 min train budget leaves 10 min to checkpoint and publish before the replica
 // timeout. The Functions default stays 40 min (GBSV_NFL_TRAIN_BUDGET_MINUTES unset).
+// refit: shadow mode. GBSV_NFL_REFIT_AUTO_PROMOTE stays 'false' (pre-registered default):
+// a candidate is written to models/registry and never served until promoted explicitly.
 var kindEnv = {
   model: []
   train: [ { name: 'GBSV_NFL_TRAIN_BUDGET_MINUTES', value: '170' } ]
+  refit: [
+    { name: 'GBSV_NFL_REFIT_AUTO_PROMOTE', value: 'false' }
+    { name: 'GBSV_NFL_REFIT_WORKERS', value: '2' }
+  ]
 }
 
 resource jobs 'Microsoft.App/jobs@2024-03-01' = [for spec in jobSpecs: {
@@ -146,15 +158,15 @@ resource jobs 'Microsoft.App/jobs@2024-03-01' = [for spec in jobSpecs: {
           name: 'nfl-batch'
           image: image
           command: [ 'python', '-m', 'gbsv_nfl.batch_job' ]
-          args: [ spec.kind ]
+          args: [ spec.runKind ]
           resources: {
             cpu: spec.cpu
             memory: spec.memory
           }
           env: concat(commonEnv, [
-            { name: 'NFL_BATCH_JOB_KIND', value: spec.kind }
-            { name: 'OTEL_SERVICE_NAME', value: 'nfl-batch-${spec.kind}' }
-          ], kindEnv[spec.kind])
+            { name: 'NFL_BATCH_JOB_KIND', value: spec.runKind }
+            { name: 'OTEL_SERVICE_NAME', value: 'nfl-batch-${spec.runKind}' }
+          ], kindEnv[spec.runKind])
         }
       ]
     }

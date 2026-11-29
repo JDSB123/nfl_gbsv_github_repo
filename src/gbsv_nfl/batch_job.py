@@ -1,8 +1,11 @@
-"""Container Apps Job entrypoint: ``python -m gbsv_nfl.batch_job {model|train|selfcheck}``.
+"""Container Apps Job entrypoint: ``python -m gbsv_nfl.batch_job <kind>``.
 
+Kinds: ``model``, ``train``, ``refit``, ``selfcheck``, ``selfcheck-train``.
 ``model`` / ``train`` run the exact Functions timer bodies
 (``function_app.run_model_pipeline_once`` / ``run_model_training_once``) under the
-same blob leases. ``selfcheck`` (alias ``selfcheck-train`` adds training imports) is
+same blob leases. ``refit`` (``function_app.run_model_refit_once``) is the weekly shadow
+coefficient refit; it runs on the train job while Stack B is retired. ``selfcheck``
+(alias ``selfcheck-train`` adds training imports) is
 the read-only dark test. Exit code 0 = success or lock held, 1 = failure.
 """
 
@@ -13,7 +16,7 @@ import logging
 import os
 import sys
 
-KINDS = ("model", "train", "selfcheck", "selfcheck-train")
+KINDS = ("model", "train", "refit", "selfcheck", "selfcheck-train")
 
 
 def _configure_logging() -> None:
@@ -59,11 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             import function_app
 
-            runner = (
-                function_app.run_model_pipeline_once
-                if kind == "model"
-                else function_app.run_model_training_once
-            )
+            runner = {
+                "model": function_app.run_model_pipeline_once,
+                "train": function_app.run_model_training_once,
+                "refit": function_app.run_model_refit_once,
+            }[kind]
             status = runner(runner="aca")
             logger.info("BATCH_JOB_END kind=%s status=%s", kind, status)
             code = 0
