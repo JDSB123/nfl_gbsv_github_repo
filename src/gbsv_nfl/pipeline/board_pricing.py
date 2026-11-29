@@ -54,7 +54,24 @@ def cover_probs(edge_pts: float, sigma: float, line: float | None) -> tuple[floa
 # and fire therefore use the calibrated value; the raw Normal is kept as a labelled
 # diagnostic. b=0 keeps the map odd-symmetric: P > 0.5 exactly when the projection is on
 # that side of the line, so the side shown never flips.
-FG_CALIBRATION_METHOD = "platt_walk_forward_2018_2022"
+#
+# 2026-11-29 (docs/decisions/ADR_CALIBRATION_SHRINK.md): both slopes were shrunk to 0 by a
+# pre-registered rule (their walk-forward OOF 95% intervals include 0). The calibrated signal
+# is then 0.5 at every edge, so the value probability is exactly the market's no-vig, the edge
+# is 0 and fire is 1. The label says which calibration is live; the slopes are published too.
+# Rollback: "platt_walk_forward_2018_2022" with CAL_COVER a=0.31386, CAL_OVER a=0.03268.
+FG_CALIBRATION_METHOD = stats_joint_coefs.CAL_METHOD
+# Published for a market whose live calibration slope is 0: the model adds nothing to the price.
+NO_SIGNAL_BEYOND_MARKET = stats_joint_coefs.NO_SIGNAL_STATUS
+NO_SIGNAL_REASON = (
+    "calibration slope shrunk to 0 (walk-forward 95% interval includes 0): the stats model "
+    "adds no information beyond the market price; no edge, no lean"
+)
+
+
+def has_market_signal(slope: float | None) -> bool:
+    """True when a calibration slope lets the stats projection move a price off the market."""
+    return slope is not None and slope > 0
 
 
 def platt_side_prob(edge_pts: float, cal: dict[str, float]) -> float:
@@ -92,6 +109,8 @@ def market_anchored_prob(p_stats: float, market_prob: float | None) -> float:
     """
     if market_prob is None:
         return p_stats
+    if p_stats == 0.5:
+        return market_prob  # no signal (slope 0): exactly the market, no float residue
     m = min(max(market_prob, 1e-6), 1 - 1e-6)
     q = min(max(p_stats, 1e-6), 1 - 1e-6)
     z = math.log(m / (1 - m)) + math.log(q / (1 - q))

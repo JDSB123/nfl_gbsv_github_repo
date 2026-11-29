@@ -11,6 +11,8 @@ from gbsv_nfl.pricing.odds import american_to_decimal, implied_probability, prop
 from gbsv_nfl.tracking.ledger import BetRecord, BetRecordStore, generate_bet_id
 
 logger = logging.getLogger(__name__)
+# block_reason of an AVAILABLE cell the board published as a LEAN (tracking only).
+LEAN_BLOCK_REASON = "LEAN (tracking only)"
 
 
 def publish_board_to_ledger(
@@ -134,7 +136,7 @@ def publish_board_to_ledger(
                     block_reason = None
                 elif decision == DecisionStatus.LEAN.value:
                     stake_policy = "PASS"
-                    block_reason = "LEAN (tracking only)"
+                    block_reason = LEAN_BLOCK_REASON
                 elif decision == DecisionStatus.DATA_QUALITY_BLOCK.value:
                     stake_policy = "PASS"
                     block_reason = cell.get("reason", "DATA_QUALITY_BLOCK")

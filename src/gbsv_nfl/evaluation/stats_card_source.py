@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gbsv_nfl.pipeline.board_preview_segments import _sigmas
+from gbsv_nfl.models import stats_joint_coefs
+from gbsv_nfl.pipeline.board_preview_segments import _sigmas, calibration_slope
 from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
 
 STATS_FAMILY = "stats_ensemble_v5_joint"
@@ -142,8 +144,8 @@ def load_published_board_with_error(data_dir: Path) -> tuple[dict[str, Any], str
     Returns ``({}, reason)`` when the board is missing, unreadable or not a JSON object, so
     callers fail closed and can still report why.
     """
-    path = data_dir / "predictions" / "latest.json"
     try:
+        path = Path(data_dir) / "predictions" / "latest.json"
         if path.is_file():
             loaded = json.loads(path.read_text(encoding="utf-8"))
         else:
@@ -164,6 +166,94 @@ def load_published_board_with_error(data_dir: Path) -> tuple[dict[str, Any], str
 def load_published_board(data_dir: Path) -> dict[str, Any]:
     """Published board; {} if unavailable (see ``load_published_board_with_error``)."""
     return load_published_board_with_error(data_dir)[0]
+
+
+def board_identity(board: Any) -> dict[str, str | None]:
+    """The fields that identify one published board: ``run_id``, ``generated_at_utc`` and
+    ``board_sha256`` exactly as published (None when absent). Readiness and the card both
+    publish it, so a response can show that both read the same board."""
+
+    def text(key: str) -> str | None:
+        value = board.get(key) if isinstance(board, dict) else None
+        return value if isinstance(value, str) and value else None
+
+    return {
+        "run_id": text("run_id"),
+        "generated_at_utc": text("generated_at_utc"),
+        "board_sha256": text("board_sha256"),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class BoardSnapshot:
+    """One read of the published board.
+
+    A request (or one snapshot-timer run) loads the board once and passes this snapshot
+    to readiness and to every card build, so a board refresh in between cannot make
+    readiness certify one board while the card serves another. Consumers treat
+    ``board`` as read-only.
+    """
+
+    board: dict[str, Any]
+    load_error: str | None = None
+
+    @property
+    def identity(self) -> dict[str, str | None]:
+        return board_identity(self.board)
+
+
+def load_board_snapshot(data_dir: Path) -> BoardSnapshot:
+    """Read the published board once (see ``load_published_board_with_error``)."""
+    board, error = load_published_board_with_error(data_dir)
+    return BoardSnapshot(board=board, load_error=error)
+
+
+BOARD_SNAPSHOT_MISMATCH = "BOARD_SNAPSHOT_MISMATCH"
+BOARD_IDENTITY_REQUIRED_KEYS = ("run_id", "generated_at_utc")
+
+
+def board_snapshot_mismatch(readiness_evidence: Any, card_payload: Any) -> str | None:
+    """Why a READY claim is unsafe because readiness and the card read different boards.
+
+    Compares readiness ``evidence.board.identity`` with the card's
+    ``source_artifacts.board_identity``. Fails closed: a side that does not publish the
+    identity it used counts as a mismatch. None when both name the same board.
+    """
+
+    def identity(container: Any, *path: str) -> dict[str, Any] | None:
+        node = container
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        return node if isinstance(node, dict) else None
+
+    certified = identity(readiness_evidence, "board", "identity")
+    served = identity(card_payload, "source_artifacts", "board_identity")
+    if certified is None or served is None:
+        missing = "readiness" if certified is None else "pick card"
+        return f"{BOARD_SNAPSHOT_MISMATCH}: {missing} did not publish the board identity it used"
+    # Every published board carries run_id and generated_at_utc (pipeline/board.py), so an
+    # identity without both cannot name one board: two empty or timestamp-only identities
+    # would otherwise compare equal for different projections. board_sha256 stays optional.
+    for side, ident in (("readiness", certified), ("pick card", served)):
+        incomplete = [
+            key
+            for key in BOARD_IDENTITY_REQUIRED_KEYS
+            if not (isinstance(ident.get(key), str) and ident.get(key))
+        ]
+        if incomplete:
+            return (
+                f"{BOARD_SNAPSHOT_MISMATCH}: {side} board identity is incomplete "
+                f"(missing {', '.join(incomplete)})"
+            )
+    if certified != served:
+        return (
+            f"{BOARD_SNAPSHOT_MISMATCH}: readiness certified board "
+            f"run_id={certified.get('run_id')!r} "
+            f"generated_at_utc={certified.get('generated_at_utc')!r} but the pick card was "
+            f"built from board run_id={served.get('run_id')!r} "
+            f"generated_at_utc={served.get('generated_at_utc')!r}"
+        )
+    return None
 
 
 STATS_BOARD_PREFIX = "stats_"
@@ -219,6 +309,73 @@ def board_previews(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if isinstance(gid, str) and isinstance(g.get("preview"), dict):
             out[gid] = g["preview"]
     return out
+
+
+def board_predictions(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """game_id -> the board's stats ``prediction`` object; malformed content is skipped."""
+    out: dict[str, dict[str, Any]] = {}
+    games = board.get("games") if isinstance(board, dict) else None
+    for g in games if isinstance(games, list) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("game"), dict):
+            continue
+        gid = g["game"].get("game_id")
+        if isinstance(gid, str) and isinstance(g.get("prediction"), dict):
+            out[gid] = g["prediction"]
+    return out
+
+
+JOINT_FEATURES_SOURCE = "board_components_joint_features"
+
+
+def board_joint_features(board: dict[str, Any], game_id: str) -> dict[str, Any]:
+    """The board's own joint-model inputs for one game (``prediction.components.joint``).
+
+    These are the pre-event values the served projection was computed from. Only
+    string-named finite numbers are published; anything else is counted in
+    ``dropped_feature_count``. A game whose projection is not certified market-input
+    free publishes none, matching the card, which serves no cell for it. Never raises:
+    a missing or malformed block is ``available: False`` with the reason.
+    """
+    try:
+        prediction = board_predictions(board).get(game_id)
+        if prediction is None:
+            return {"available": False, "reason": "board has no prediction for this game"}
+        components = prediction.get("components")
+        joint = components.get("joint") if isinstance(components, dict) else None
+        if not isinstance(joint, dict):
+            return {"available": False, "reason": "board prediction has no joint component"}
+        raw = joint.get("features")
+        if not isinstance(raw, dict) or not raw:
+            return {"available": False, "reason": "board joint component has no feature block"}
+        if prediction.get("market_inputs_used") is not False:
+            return {
+                "available": False,
+                "reason": "board projection is not certified market-input free",
+            }
+        features: dict[str, float] = {}
+        for name, value in raw.items():
+            number = _f(value)
+            if isinstance(name, str) and name and number is not None:
+                features[name] = number
+        if not features:
+            return {"available": False, "reason": "board joint feature block has no numeric values"}
+        model_id = joint.get("model_id")
+        return {
+            "available": True,
+            "model_id": model_id if isinstance(model_id, str) else None,
+            "prediction_model_id": (
+                prediction.get("model_id") if isinstance(prediction.get("model_id"), str) else None
+            ),
+            "market_inputs_used": False,
+            "feature_count": len(features),
+            "dropped_feature_count": len(raw) - len(features),
+            "features": dict(sorted(features.items())),
+        }
+    except Exception as error:  # diagnostics only: never fail the card
+        return {
+            "available": False,
+            "reason": f"board joint feature block unreadable: {type(error).__name__}",
+        }
 
 
 def segment_row(preview: dict[str, Any], segment: str) -> dict[str, Any]:
@@ -334,12 +491,33 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
         "home_team_total": (h, sig["team"]),
         "away_team_total": (a, sig["team"]),
     }[market]
-    return {
+    out: dict[str, Any] = {
         "model_kind": "regression",
         "mu": round(mu, 4),
         "sigma": round(sd, 4),
         "p_calibrated": None,  # never carry the market family's probability forward
     }
+    slope = live_calibration_slope(segment, market)
+    if slope is not None:
+        out["calibration_slope"] = slope
+    return out
+
+
+def live_calibration_slope(segment: str, market: str) -> float | None:
+    """The board's live calibration slope for an FG regression cell (None elsewhere).
+
+    0 means the board's value probability is the market's (ADR_CALIBRATION_SHRINK); the
+    card then prices the cell at the market too, so board and card show no edge.
+    """
+    if segment != "FG":
+        return None
+    if market == "spread":
+        return float(stats_joint_coefs.CAL_COVER["a"])
+    if market == "total":
+        return float(stats_joint_coefs.CAL_OVER["a"])
+    if market in {"home_team_total", "away_team_total"}:
+        return calibration_slope("fg", market)
+    return None
 
 
 

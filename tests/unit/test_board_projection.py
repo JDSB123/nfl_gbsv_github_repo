@@ -58,6 +58,7 @@ def test_publish_stashes_monte_carlo_under_diagnostics() -> None:
     assert pred["ensemble"]["diagnostics"]["monte_carlo_home_points"] == 27.4
 
 
+@pytest.mark.usefixtures("pre_shrink_calibration")
 def test_preview_probs_and_fire_use_calibrated_signal_not_raw_normal() -> None:
     game = {
         "game_id": "g1",
@@ -137,8 +138,8 @@ def test_preview_probs_and_fire_use_calibrated_signal_not_raw_normal() -> None:
     )
     assert row["lean_vs_market_spread"] == -3.5
     assert row["lean_vs_market_side"] == "home_cover"
-    assert row["probability_source"] == "platt_walk_forward_2018_2022"
-    assert row["calibration_method"] == "platt_walk_forward_2018_2022"
+    assert row["probability_source"] == "platt_oof_shrunk_v1_2026_11_29"
+    assert row["calibration_method"] == "platt_oof_shrunk_v1_2026_11_29"
     assert row["probability_combination"] == "market_logit_plus_calibrated_stats_signal"
     # 3.5-pt edge: the overconfident raw Normal says ~0.62; the walk-forward calibration
     # (CAL_COVER a=0.31386, sd=11.75) says sigmoid(0.31386 * 3.5 / 11.75) = 0.5234. At an

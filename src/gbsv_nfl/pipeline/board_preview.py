@@ -22,7 +22,10 @@ CAL_OVER, b=0), combined with the book's two-way no-vig on the log-odds scale
 probability (edge ~0) instead of a phantom edge from the market's own lean, and the
 edge always has the sign of projection minus line, so a projection under the line can
 never show an Over edge. Raw Normal and stats-only calibrated values are published as
-labelled diagnostics. Lines/prices are the board cell's own book. Published side
+labelled diagnostics. Lines/prices are the board cell's own book.
+Since 2026-11-29 both slopes are 0 (docs/decisions/ADR_CALIBRATION_SHRINK.md): the value
+probability is the market's, every edge is 0, fire is 1 and there is no lean; the payload
+says so (``value_signal_status``) and publishes the live slopes. Published side
 probabilities are unconditional and symmetric:
     home_cover = p * (1 - push), away_cover = (1 - p) * (1 - push)
     over = q * (1 - push_t),     under = (1 - q) * (1 - push_t)
@@ -45,8 +48,11 @@ from gbsv_nfl.models import stats_joint_coefs
 from gbsv_nfl.pipeline.board_pricing import (
     FG_CALIBRATION_METHOD,
     FG_SIGMA_MARGIN,
+    NO_SIGNAL_BEYOND_MARKET,
+    NO_SIGNAL_REASON,
     calibrated_cover_probs,
     fire,
+    has_market_signal,
     market_anchored_prob,
     research_fire,
 )
@@ -195,7 +201,10 @@ def build_game_preview(
         projected.append("home_cover" if spread_edge > 0 else "away_cover")
     if total_edge is not None and total_edge != 0:
         projected.append("over" if total_edge > 0 else "under")
-    known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None}
+    # Only a positive edge names a best-edge side. A zero edge (calibration slope 0: the value
+    # probability is the market's) leaves it to ``board_sides``, which publishes the projection
+    # side labelled ``projection_vs_line`` instead of as an edge.
+    known: dict[str, float] = {k: v for k in projected if (v := edges.get(k)) is not None and v > 0}
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
     # Official fire is gated below. Research fire is this same bucket, ungated.
@@ -210,7 +219,16 @@ def build_game_preview(
     )
     methods = {m for m in (spread_method, total_method) if m}
 
-    lean_side = projected[0] if projected and projected[0].endswith("cover") else None
+    cover_slope = float(stats_joint_coefs.CAL_COVER["a"])
+    over_slope = float(stats_joint_coefs.CAL_OVER["a"])
+    spread_signal = has_market_signal(cover_slope)
+    total_signal = has_market_signal(over_slope)
+    projected_spread = projected[0] if projected and projected[0].endswith("cover") else None
+    # A lean vs the market needs a calibrated signal: with a slope of 0 the value probability
+    # is the market's, so the projection side is still published (``projected_spread_side``)
+    # but never as a lean.
+    lean_side = projected_spread if spread_signal else None
+    no_signal = [m for m, ok in (("spread", spread_signal), ("total", total_signal)) if not ok]
     preview = {
         "status": "preview",
         "game_id": game.get("game_id"),
@@ -265,6 +283,14 @@ def build_game_preview(
         "total_push_prob": _r(push_t),
         "probs_calibrated": calibrated,
         "calibration_method": FG_CALIBRATION_METHOD if calibrated else None,
+        # Live slopes of the calibrated signal; 0 means the value probability is the market's.
+        "spread_calibration_slope": cover_slope,
+        "total_calibration_slope": over_slope,
+        "value_signal_status": {
+            "spread": "CALIBRATED" if spread_signal else NO_SIGNAL_BEYOND_MARKET,
+            "total": "CALIBRATED" if total_signal else NO_SIGNAL_BEYOND_MARKET,
+        },
+        "value_signal_unavailable_reason": NO_SIGNAL_REASON if no_signal else None,
         # Calibrated stats-only P(side | no push) before combining with the market.
         "stats_calibrated_home_cover_prob": _r(stats_home),
         "stats_calibrated_over_prob": _r(stats_over),
@@ -290,7 +316,7 @@ def build_game_preview(
         "fire_rating": fire_rating_value,
         "research_fire_rating": research_fire_value,
         "pick_rule": "side_from_projected_score_vs_displayed_line",
-        "projected_spread_side": lean_side,
+        "projected_spread_side": projected_spread,
         "staking_policy": pred.get("staking_policy", "PASS"),
         "probability_source": FG_CALIBRATION_METHOD if calibrated else None,
         "diagnostics": {

@@ -103,12 +103,61 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
 - the CLV ledger, which was already board-published.
 
 **Follow-ups after C:**
-- **Pick grading:** the CLI `reports grade-picks` and `reports clv` read realized 1H/1Q scores
-  from Stack B `features.json`. They need a schedule/pbp outcome source. They are research
-  tooling; production settles from the ledger.
-- **Feature summary:** `model_diagnostics.games[].feature_summary` shows the retained Stack B
-  features while they exist, then `available: false`. The board's `components.joint.features`
-  is the replacement source.
+- **Pick grading: done.** `reports grade-picks` no longer needs Stack B. By default it reads
+  realized scores from `evaluation/realized_outcomes.py`: FG finals from the nflverse schedule
+  (the source `pipeline/post_game.py` grades the ledger from) and 1H/1Q from nflverse
+  play-by-play end-of-quarter rows (the period-label source Stack B used). Outcomes are keyed
+  by canonical game id; pbp joins on the schedule's nflverse event id with teams verified.
+  Missing or inconsistent period scores stay missing, with a reason in `outcome_source`;
+  card/schedule kickoff disagreements are flagged in `outcome_join`. `--features` keeps the
+  legacy `features.json` input.
+  `uv run gbsv-nfl reports grade-picks [--season 2026] [--output grades.json]`
+- **CLV report: done.** `reports clv` reads the bet ledger by default and applies the ledger's
+  own `compute_clv_summary` (`same_book_two_sided_v2`) overall and per segment x market.
+  `--pipeline-dir <run>` keeps the legacy Stack B report.
+  `uv run gbsv-nfl reports clv [--season 2026] [--population picks]`
+- **Live CLV: done.** `reports live-clv` is a read-only report over the ledger: per segment x
+  market, per week and overall, with n, mean/median signed CLV (no-vig probability and line
+  points), share positive, a seeded bootstrap CI and coverage reasons. It is not wired into
+  any gate. See `docs/runbooks/LIVE_CLV.md`.
+- **Still open:** production ledger grading (`post_game.enrich_completed_games`) passes no
+  1H/1Q scores, so 1H/1Q ledger records stay ungraded. Wiring the same pbp source into it is
+  a production change and needs its own PR.
+- **Feature summary (done, 2026-11-29):** `model_diagnostics.games[].feature_summary` now
+  comes from the served board's own joint-model inputs
+  (`games[].prediction.components.joint.features`), with `source:
+  "board_components_joint_features"`. Its `board_joint` block carries the numeric inputs, the
+  joint `model_id`, `board_run_id` and `computed_at_utc` (the board build time). It publishes
+  nothing when the board is not served, or when the game's projection is not certified
+  market-input free. A retained Stack B feature row appears only as labelled provenance under
+  `stack_b_fallback`. It becomes the `source` (`stack_b_retained_feature_row`) only when the
+  board has no usable feature block. A missing or malformed block gives `available: false`
+  with a `reason`; it never fails the card.
+
+## Board snapshot consistency (2026-11-29)
+
+Readiness and the card used to load the published board separately. A board refresh between
+the two loads could make readiness certify board X while the card served board Y. Now each
+request, and each snapshot-timer run, reads the board once (`load_board_snapshot`) and passes
+that `BoardSnapshot` to everything that uses it:
+- `evaluate_readiness(..., board=)`;
+- every `build_today_pick_card(..., board=)`, including all three snapshot horizons, which
+  share one readiness;
+- the card's family-agreement annotation and its feature summary.
+
+Both parameters are optional. Without them each function loads the board itself, as before.
+
+Readiness publishes `evidence.board.identity` and the card publishes
+`source_artifacts.board_identity`. Each identity is the board's `run_id`, `generated_at_utc`
+and `board_sha256`. Before a hosted response claims READY, the two identities must be equal.
+If they differ, or either side is missing, the response fails closed with a
+`BOARD_SNAPSHOT_MISMATCH` reason:
+- the dashboard gets `DEGRADED_RESEARCH_ONLY`, with the reason in `warnings` and
+  `staking_blockers`, and no official bets;
+- `/picks/today` gets a 503 with the reason in `blockers`;
+- `/fetch/nfl` gets `ready: false`.
+
+Readiness stays global per snapshot run. Its semantics are unchanged.
 
 ## Rollback
 
