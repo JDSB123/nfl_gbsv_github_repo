@@ -1,0 +1,157 @@
+# ADR: Model lifecycle — versioned coefficients, scheduled shadow refit, live evidence
+
+Date: 2026-11-29 UTC
+
+## Status
+
+Accepted. Three rules were committed before any scheduled refit or live evaluation ran, and tests
+pin each one's code and JSON as equal:
+
+| Rule | Id | Code | JSON |
+| --- | --- | --- | --- |
+| Promotion gate | `coefficient_promotion_gate_v1_2026_11_29` | `src/gbsv_nfl/models/model_lifecycle.py` | `registry_data/promotion_rule.json` |
+| Holdout market evidence | `fg_market_evidence_v1_2026_11_29` | `refit_job.MARKET_EVIDENCE_RULE` | — |
+| Fire status | `fire_status_rule_v1_2026_11_29` | `tracking/fire_status.py` | `fire_status_rule.json` |
+
+The work ships in two PRs:
+- **Part 1:** the registry, runtime loading, the refit and the promotion gate.
+- **Part 2:** live health, fire status and alerts.
+
+## Context
+
+Stack A (`stats_ensemble_v5_joint`) served coefficients that were frozen as Python constants from
+one-off fits. In-repo fitters existed, but:
+- nothing refit on new data;
+- nothing checked live whether fires beat the close;
+- changes happened through manual overrides, for example the 2026-11-29 owner override of the
+  shrink rule.
+
+## Decision
+
+### 1. Coefficient registry
+
+- **Schema.** Every served constant group is one group of a schema-validated JSON set
+  (`coefficient_registry.CoefficientSet`).
+- **Version 0.** The in-code constants are version `0`
+  (`registry_data/baseline_coefficients.json`), equal to the code exactly, types included.
+- **Storage.** Versions are immutable in blob (`models/registry/<v>/coefficients.json`).
+  `active.json` is the only mutable pointer. It holds version, sha256, promoted_at_utc,
+  previous_version, evidence_path, action, actor and reason.
+- **History.** Every change appends a history record.
+
+### 2. Runtime
+
+Board and card builds call `ensure_active_coefficients()`, which has a 300 s TTL.
+- **Install.** A valid pointer to a sha-matching, schema-valid set is installed by rebinding the
+  served module attributes, their aliases and the constants derived from them.
+- **Fallback.**
+  - An absent, invalid or sha-mismatched set falls back to the in-code baseline.
+  - A transient read error keeps the last good set for up to 6 h, then falls back to the
+    baseline.
+  - It never raises.
+- **Visibility.** `coefficient_version` and `coefficient_source` are published on the board, the
+  card and the readiness evidence.
+- **Kill switch.** `GBSV_NFL_COEFFICIENT_REGISTRY=off` forces the code constants.
+
+### 3. Scheduled shadow refit
+
+- **Where it runs.** Batch kind `refit`, on the idle train Container Apps Job (2 vCPU, 4 GiB, 3 h).
+  `jobs.bicep` runs it there only while Stack B is retired.
+- **When.** `model_refit_timer` starts it weekly, Tuesday 12:17 UTC.
+- **What it does.**
+  - Runs a pregame point-in-time replay (`pit_replay`, shared with `backtest_joint.py`) through
+    the last fully completed week.
+  - Refits with the in-repo fitters, on training seasons only.
+  - Writes the candidate and `evaluation.json` to the registry. `active.json` is left untouched.
+
+### 4. Pre-registered promotion gate
+
+- **Holdout.** The last 2 seasons, in season order, never random.
+- **Metrics.** 17 paired metrics. A metric fails iff mean(candidate − active) > 1.96 SE, where
+  SE = max(iid, (season, week) cluster) at full precision. Each metric has a minimum row count.
+- **Promotable** only if all four hold:
+  - every metric passes;
+  - the candidate differs from the active set;
+  - the projection consistency check passes;
+  - the evaluation was made against the version that is still active.
+- **Calibration slopes** follow ADR_CALIBRATION_SHRINK.
+- **Owner overrides** are carried forward unchanged. The rule's new output is recorded but never
+  served.
+- **1H/1Q `SEGMENT_CALIBRATION` entries** are carried forward, because there are no historical
+  1H/1Q prices.
+
+### 5. Explicit promotion
+
+- **Commands.** `gbsv-nfl models promote|rollback`, which swap the pointer with an
+  ETag-conditional write.
+- **Auto-promotion.** `GBSV_NFL_REFIT_AUTO_PROMOTE` exists and defaults to false. It is also set
+  to false in Bicep.
+
+### 6. Live model health (part 2)
+
+The daily `model_health_timer` reports:
+- fire CLV, from the ledger's first entry, signed to the fire's side;
+- hit rate and flat ROI at the no-vig close, by rating bucket;
+- live log loss and Brier against the entry no-vig;
+- FG projection MAE against the close;
+- freshness.
+
+It writes `models/health/latest.json` (plus history) and one `MODEL_HEALTH:` line, at WARNING
+level when there is a breach.
+
+### 7. Evidence-driven fire status (part 2)
+
+Per segment × market:
+- **FIRE_VALIDATED** iff both hold:
+  - at least 100 settled fires (rating ≥ 2), with a (season, week) cluster-bootstrap 95% CI
+    above 0;
+  - the rolling-holdout market evidence for the served set says SUPPORTS. That is FG spread,
+    total and moneyline only: value-vs-close log loss better beyond 1.96 SE on at least 200
+    holdout games.
+- **FIRE_SUSPENDED** iff at least 100 settled fires have a CI entirely below 0. The rating is
+  hidden and the reason shown.
+- **FIRE_RESEARCH** otherwise.
+
+Staking is unchanged (PASS) in every state.
+
+### 8. Alerts as code (part 2)
+
+`infra/log_alerts.bicep` gains four rules: health breach, refit failure, stale board or odds, and
+ledger grading failures. No pipeline step applies this file. It takes effect only through the
+documented, owner-approved `az deployment group create`.
+
+## Why
+
+- **Holdout.** It is season-ordered, and the candidate never trained on it.
+  - The active set may have trained on holdout seasons: the baseline segment ridge covers 2015-25,
+    and the SDs/rho cover 2015-26.
+  - That biases the comparison toward the active set, and it is reported
+    (`active_trained_on_holdout_seasons`).
+- **Non-inferiority at 1.96 SE.** A refit must not be measurably worse anywhere. Minimum row
+  counts stop a tiny holdout from passing trivially.
+- **Shadow by default.** With explicit, gated, atomic promotion, every served change is
+  auditable and reversible. Automation never undoes an owner decision.
+- **Fire status.** Validating needs both live CLV and independent holdout evidence; suspending
+  needs live evidence alone. The costs are asymmetric: a false "validated" label is worse than a
+  missed one.
+
+## Consequences
+
+- **Served numbers.** No served number changes until a version is promoted. Today the status is
+  FIRE_RESEARCH everywhere: there is no health file, so `default_statuses` apply.
+- **Train job.** Its container args become `refit` on the next main deploy (the deploy.yml batch
+  job).
+- **Trade-off.** The promoted candidate's training data lags the newest seasons by the 2-season
+  holdout. Training extends at each season rollover.
+- **Markets that can't validate.** 1H/1Q and team-total markets cannot reach FIRE_VALIDATED,
+  because there are no holdout prices for them.
+- **Coefficient swaps aren't atomic across a request.** During a promote or rollback, concurrent
+  board and card builds can see a mixed set for one request. Promote outside kickoff windows.
+
+## Rollback
+
+- **Served coefficients.** `gbsv-nfl models rollback --actor <you> [--to 0]`, or set
+  `GBSV_NFL_COEFFICIENT_REGISTRY=off` on the Function App to serve the code constants.
+- **Refit.** Set `GBSV_NFL_REFIT_ENABLED=false` on the Function App. Re-enabling Stack B also
+  restores the train job.
+- **Fire status.** Delete `models/health/fire_status.json`; the board reverts to FIRE_RESEARCH.
