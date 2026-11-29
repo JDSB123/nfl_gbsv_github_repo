@@ -33,6 +33,7 @@ from gbsv_nfl.providers.the_odds_api import TheOddsApi, validate_regions
 from gbsv_nfl.settings import Settings, get_settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.tracking.ledger import BetRecord
 
 app = typer.Typer(no_args_is_help=True)
 providers = typer.Typer(no_args_is_help=True)
@@ -411,42 +412,137 @@ def coverage_report(
     )
 
 
+_POPULATION_HELP = (
+    "Ledger records to include: picks (BET + LEAN, default), bets (BET only), quoted "
+    "(every quoted cell, incl. PASS) or all (incl. unquoted cells)"
+)
+
+
+def _ledger_records_or_exit(
+    settings: Settings, season: int | None
+) -> tuple[tuple[BetRecord, ...], str]:
+    from gbsv_nfl.evaluation.live_clv import read_ledger_records
+
+    try:
+        return read_ledger_records(settings.gbsv_nfl_data_dir, season=season)
+    except FileNotFoundError as error:
+        raise typer.BadParameter(str(error)) from error
+
+
+def _check_population(population: str) -> str:
+    from gbsv_nfl.evaluation.live_clv import POPULATIONS
+
+    if population not in POPULATIONS:
+        raise typer.BadParameter(f"--population must be one of {sorted(POPULATIONS)}")
+    return population
+
+
 @reports.command("clv")
 def clv_report(
+    season: Annotated[
+        int | None, typer.Option(min=1920, help="Limit ledger records to one season")
+    ] = None,
+    population: Annotated[str, typer.Option(help=_POPULATION_HELP)] = "picks",
     pipeline_dir: Annotated[
         str | None,
         typer.Option(
             "--pipeline-dir",
-            help="Pipeline run directory with predictions.json and features.json; "
-            "defaults to the latest under data/pipeline/",
+            help="LEGACY: Stack B pipeline run directory with predictions.json and "
+            "features.json. When given, the report is built from that run instead of "
+            "the bet ledger.",
         ),
     ] = None,
 ) -> None:
-    """Emit a read-only, strict same-book CLV report for a pipeline run.
+    """Emit a read-only CLV report from the bet ledger (default) or a legacy pipeline run.
 
-    Diagnostic only: this report is not wired into any model promotion gate. CLV is
-    reported exactly where two comparable same-book, two-sided no-vig pre-kickoff
-    prints exist; no line-value equivalence is assumed where lines moved.
+    Diagnostic only: this report is not wired into any model promotion gate. The default
+    reads the board-published bet ledger and applies the ledger's own CLV summary
+    (``compute_clv_summary``, method ``same_book_two_sided_v2``) overall and per segment x
+    market. ``--pipeline-dir`` keeps the legacy Stack B strict same-book report.
     """
     settings = get_settings()
     if pipeline_dir is not None:
         run_dir = Path(pipeline_dir)
+        for name in ("predictions.json", "features.json"):
+            if not (run_dir / name).exists():
+                raise typer.BadParameter(f"missing {run_dir / name}")
+        payload = {"source": "pipeline_legacy", **_build_clv_report_payload(settings, run_dir)}
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    from gbsv_nfl.evaluation.live_clv import ledger_clv_summary
+
+    records, source = _ledger_records_or_exit(settings, season)
+    summary = ledger_clv_summary(
+        records,
+        population=_check_population(population),
+        season=season,
+        ledger_source=source,
+    )
+    typer.echo(json.dumps(summary, indent=2, allow_nan=False))
+
+
+@reports.command("live-clv")
+def live_clv_report(
+    season: Annotated[
+        int | None, typer.Option(min=1920, help="Limit ledger records to one season")
+    ] = None,
+    population: Annotated[str, typer.Option(help=_POPULATION_HELP)] = "picks",
+    as_of: Annotated[
+        str | None,
+        typer.Option(
+            "--as-of",
+            help="Timezone-aware ISO instant; games kicking off later are pending "
+            "(defaults to now, UTC)",
+        ),
+    ] = None,
+    bootstrap_samples: Annotated[
+        int, typer.Option(min=0, help="Bootstrap resamples for the CI of the mean (0 = off)")
+    ] = 2000,
+    seed: Annotated[int, typer.Option(help="Bootstrap seed (reproducible CIs)")] = 20261129,
+    output: Annotated[
+        str | None, typer.Option("--output", help="Also write the JSON report to this path")
+    ] = None,
+    markdown: Annotated[
+        str | None, typer.Option("--markdown", help="Also write a markdown summary to this path")
+    ] = None,
+) -> None:
+    """Live CLV of board-published picks from the bet ledger. Read-only; not a gate.
+
+    Per segment x market, per week and overall: n, mean/median signed CLV in no-vig
+    probability (and percentage points) and in line points, share positive, a seeded
+    bootstrap CI, and coverage (pending, and why records lack a comparable close).
+    """
+    from gbsv_nfl.evaluation.live_clv import build_live_clv_report, render_markdown
+
+    if as_of is None:
+        as_of_utc = datetime.now(UTC)
     else:
-        candidates = sorted(
-            p for p in (settings.gbsv_nfl_data_dir / "pipeline").glob("*") if p.is_dir()
-        )
-        if not candidates:
-            raise typer.BadParameter("no pipeline run directories found under data/pipeline/")
-        run_dir = candidates[-1]
-
-    predictions_path = run_dir / "predictions.json"
-    features_path = run_dir / "features.json"
-    if not predictions_path.exists():
-        raise typer.BadParameter(f"missing {predictions_path}")
-    if not features_path.exists():
-        raise typer.BadParameter(f"missing {features_path}")
-
-    typer.echo(json.dumps(_build_clv_report_payload(settings, run_dir), indent=2))
+        try:
+            as_of_utc = _parse_utc(as_of)
+        except ValueError as error:
+            raise typer.BadParameter(f"--as-of: {error}") from error
+    settings = get_settings()
+    records, source = _ledger_records_or_exit(settings, season)
+    report = build_live_clv_report(
+        records,
+        as_of_utc=as_of_utc,
+        population=_check_population(population),
+        season=season,
+        bootstrap_samples=bootstrap_samples,
+        seed=seed,
+        ledger_source=source,
+    )
+    text = json.dumps(report, indent=2, allow_nan=False)
+    if output is not None:
+        out = Path(output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+    if markdown is not None:
+        md = Path(markdown)
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(render_markdown(report), encoding="utf-8")
+    typer.echo(text)
 
 
 @reports.command("grade-picks")
@@ -463,9 +559,17 @@ def grade_picks_report(
         typer.Option(
             "--features",
             help=(
-                "features.json carrying realized scores; defaults to the latest "
-                "data/pipeline/*/features.json"
+                "LEGACY: a Stack B features.json carrying realized scores. Without it, "
+                "scores come from the nflverse schedule (FG) and play-by-play (1H/1Q)."
             ),
+        ),
+    ] = None,
+    season: Annotated[
+        list[int] | None,
+        typer.Option(
+            "--season",
+            min=1920,
+            help="Season(s) to fetch outcomes for; defaults to the leans' kickoff seasons",
         ),
     ] = None,
     output: Annotated[
@@ -473,31 +577,52 @@ def grade_picks_report(
         typer.Option("--output", help="Optional path to write per-pick grades JSON"),
     ] = None,
 ) -> None:
-    """Settle every emitted lean against realized scores. Read-only; not a promotion gate."""
+    """Settle every emitted lean against realized scores. Read-only; not a promotion gate.
+
+    Missing scores stay missing: the lean is reported ungraded with its reason.
+    """
     from dataclasses import asdict
 
-    from gbsv_nfl.evaluation.pick_grading import grade_pick_cards
+    from gbsv_nfl.evaluation.pick_grading import (
+        grade_loaded_leans,
+        load_leans,
+        outcomes_from_feature_rows,
+    )
+    from gbsv_nfl.evaluation.realized_outcomes import (
+        load_realized_outcomes,
+        nflverse_fetchers,
+        outcome_join_diagnostics,
+        seasons_for_leans,
+    )
 
     settings = get_settings()
     picks_path = Path(picks_dir) if picks_dir else settings.gbsv_nfl_data_dir / "picks"
-    if features is not None:
-        features_path = Path(features)
-    else:
-        candidates = sorted(
-            p for p in (settings.gbsv_nfl_data_dir / "pipeline").glob("*/features.json")
-        )
-        if not candidates:
-            raise typer.BadParameter("no features.json found under data/pipeline/")
-        features_path = candidates[-1]
     if not picks_path.is_dir():
         raise typer.BadParameter(f"missing picks directory {picks_path}")
-    if not features_path.exists():
-        raise typer.BadParameter(f"missing {features_path}")
+    cards, raw_leans = load_leans(picks_path)
 
-    rows = json.loads(features_path.read_text(encoding="utf-8"))
-    if not isinstance(rows, list):
-        raise typer.BadParameter(f"{features_path} must contain a list of feature rows")
-    summary, grades = grade_pick_cards(picks_path, rows)
+    outcome_source: dict[str, object]
+    if features is not None:
+        features_path = Path(features)
+        if not features_path.exists():
+            raise typer.BadParameter(f"missing {features_path}")
+        rows = json.loads(features_path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            raise typer.BadParameter(f"{features_path} must contain a list of feature rows")
+        outcomes = outcomes_from_feature_rows(rows)
+        outcome_source = {"source": "stack_b_features_legacy", "path": str(features_path)}
+        join: dict[str, object] | None = None
+    else:
+        seasons = tuple(season) if season else seasons_for_leans(raw_leans)
+        fetch_schedule, fetch_period_boxes = nflverse_fetchers(settings.gbsv_nfl_data_dir)
+        realized = load_realized_outcomes(
+            seasons, fetch_schedule=fetch_schedule, fetch_period_boxes=fetch_period_boxes
+        )
+        outcomes = realized.outcomes
+        outcome_source = realized.summary()
+        join = outcome_join_diagnostics(raw_leans, realized)
+
+    summary, grades = grade_loaded_leans(cards, raw_leans, outcomes)
     if output is not None:
         out = Path(output)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -506,7 +631,9 @@ def grade_picks_report(
         )
     payload = {
         "picks_dir": str(picks_path),
-        "features_path": str(features_path),
+        "features_path": str(features) if features is not None else None,
+        "outcome_source": outcome_source,
+        "outcome_join": join,
         **asdict(summary),
     }
     typer.echo(json.dumps(payload, indent=2, allow_nan=False))

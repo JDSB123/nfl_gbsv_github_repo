@@ -148,7 +148,9 @@ later rejects Option B, revert `_apply_clv_gate` wiring (single call site).
 - No derived/implied prices are treated as sportsbook quotes.
 
 ## Evidence / commands
-- `uv run gbsv-nfl reports clv` — read-only CLV over the latest pipeline run.
+- `uv run gbsv-nfl reports clv --pipeline-dir data/pipeline/<run>` — read-only CLV over a
+  retained Stack B pipeline run (legacy). Without `--pipeline-dir` the command now reads the
+  bet ledger (see `docs/decisions/ADR_RETIRE_STACK_B.md`, follow-ups).
 - `data/pipeline/<date>/clv_report.json` — persisted per run.
 - `uv run gbsv-nfl pipeline weekly-dry-run --season 2026` — regenerates
   `model_quality.json` and `clv_report.json`.

@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -441,14 +441,27 @@ def summarize(
     )
 
 
-def grade_pick_cards(
-    picks_dir: Path, feature_rows: Iterable[Mapping[str, Any]]
+def grade_loaded_leans(
+    cards: int,
+    raw_leans: Sequence[tuple[str, Mapping[str, Any]]],
+    outcomes: Mapping[str, GameOutcome],
 ) -> tuple[PickGradeSummary, list[PickGrade]]:
-    cards, raw = load_leans(picks_dir)
-    deduped = deduplicate_leans(raw)
-    outcomes = outcomes_from_feature_rows(feature_rows)
+    """Grade already-loaded leans against outcomes keyed by canonical game id.
+
+    Outcome source agnostic: ``evaluation.realized_outcomes`` (nflverse schedule + pbp,
+    the default) or legacy Stack B feature rows via :func:`outcomes_from_feature_rows`.
+    """
+    deduped = deduplicate_leans(raw_leans)
     grades = [
         grade_pick(lean, outcomes.get(str(lean["game_id"])), card_date=card_date)
         for card_date, lean in deduped
     ]
-    return summarize(grades, cards_read=cards, leans_read=len(raw)), grades
+    return summarize(grades, cards_read=cards, leans_read=len(raw_leans)), grades
+
+
+def grade_pick_cards(
+    picks_dir: Path, feature_rows: Iterable[Mapping[str, Any]]
+) -> tuple[PickGradeSummary, list[PickGrade]]:
+    """Legacy entry point: realized scores from Stack B ``features.json`` rows."""
+    cards, raw = load_leans(picks_dir)
+    return grade_loaded_leans(cards, raw, outcomes_from_feature_rows(feature_rows))
