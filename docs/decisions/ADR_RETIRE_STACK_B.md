@@ -120,9 +120,27 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
   market, per week and overall, with n, mean/median signed CLV (no-vig probability and line
   points), share positive, a seeded bootstrap CI and coverage reasons. It is not wired into
   any gate. See `docs/runbooks/LIVE_CLV.md`.
-- **Still open:** production ledger grading (`post_game.enrich_completed_games`) passes no
-  1H/1Q scores, so 1H/1Q ledger records stay ungraded. Wiring the same pbp source into it is
-  a production change and needs its own PR.
+- **Ledger 1H/1Q grading: done (2026-11-29).** `post_game.enrich_completed_games` now grades
+  1H/1Q ledger records from the same source, `realized_outcomes.load_realized_outcomes`
+  (nflverse pbp end-of-quarter rows, joined on the schedule's nflverse event id with teams
+  verified, canonical game ids, aware UTC kickoffs). No second pbp parser. Behaviour:
+  - FG grading is unchanged: schedule finals in the lookback window, graded first, and
+    written to the ledger before any pbp work starts.
+  - Each run scans every final game of the season for 1H/1Q records that have no result
+    and a recorded side. Only when one exists does it download the season's pbp file, once,
+    outside the ledger lock. A game whose pbp lags the final whistle is graded on a later
+    run, even after it leaves the FG lookback window.
+  - A period is graded only when its score is present and consistent with the later
+    cumulative scores. Otherwise it stays ungraded, and the run summary
+    (`period_grading.ungraded_reasons` / `ungraded_games`) records the realized-outcome
+    reason: no pbp, ambiguous pbp, team mismatch, missing quarter end, inconsistent score,
+    conflicting schedule rows or fetch failure.
+  - The period pass never overwrites a record that already has a result, legacy results
+    included. A second run with nothing pending changes nothing and fetches nothing. A pbp
+    fetch failure is reported (`period_grading.pbp_fetch`) and never fails FG grading.
+  - It runs only in `post_game_enrichment_timer`. The in-pipeline call after training
+    passes `grade_periods=False`, because parsing a full season's pbp peaks at about
+    0.5 GB RSS (measured on the 2025 file: 19.6 MB gz, 98 MB CSV, about 2.3 s).
 - **Feature summary (done, 2026-11-29):** `model_diagnostics.games[].feature_summary` now
   comes from the served board's own joint-model inputs
   (`games[].prediction.components.joint.features`), with `source:

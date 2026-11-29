@@ -1,11 +1,12 @@
 """Grade paper-trading ledger records after game results are available."""
 
 import logging
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 
 from gbsv_nfl.domain.markets import Market, Segment
-from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecordStore
+from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecord, BetRecordStore
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,8 @@ def grade_game_bets(
     q1_away: int | None = None,
     graded_at_utc: datetime | None = None,
     store: BetRecordStore | None = None,
+    segments: Collection[Segment] | None = None,
+    regrade_legacy: bool = True,
 ) -> int:
     """Grade all bets for a completed game; returns count of graded bets.
 
@@ -35,6 +38,9 @@ def grade_game_bets(
         q1_home: First quarter home team score (optional)
         q1_away: First quarter away team score (optional)
         graded_at_utc: Timestamp of grading (defaults to now)
+        segments: Grade only records in these segments (default: every segment)
+        regrade_legacy: Re-grade a record whose result predates the selected-side rule.
+            When False, any record that already carries a result is left untouched.
     """
     from datetime import UTC
 
@@ -48,15 +54,16 @@ def grade_game_bets(
 
     graded_count = 0
     for record in records:
-        if record.result is not None and record.grading_method == GRADING_METHOD:
+        if record.result is not None and (
+            record.grading_method == GRADING_METHOD or not regrade_legacy
+        ):
             continue
 
         segment = Segment(record.segment)
+        if segments is not None and segment not in segments:
+            continue
         market = Market(record.market)
-        valid_sides = (
-            {"home", "away"} if market in {Market.SPREAD, Market.MONEYLINE} else {"over", "under"}
-        )
-        if record.selection_side not in valid_sides:
+        if not selection_side_recorded(record):
             logger.warning(
                 "Grading unavailable for bet %s: selection side was not recorded", record.bet_id
             )
@@ -97,6 +104,15 @@ def grade_game_bets(
 
     logger.info("Graded %d/%d bets for game %s", graded_count, len(records), game_id)
     return graded_count
+
+
+def selection_side_recorded(record: BetRecord) -> bool:
+    """Whether the record names a side its market can be graded on."""
+    market = Market(record.market)
+    valid_sides = (
+        {"home", "away"} if market in {Market.SPREAD, Market.MONEYLINE} else {"over", "under"}
+    )
+    return record.selection_side in valid_sides
 
 
 def _get_segment_scores(

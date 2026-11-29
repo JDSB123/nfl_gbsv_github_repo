@@ -2689,6 +2689,11 @@ def post_game_enrichment_timer(timer: func.TimerRequest) -> None:
     The daily model pipeline skips enrichment when training consumes its budget
     (POST_GAME_ENRICHMENT_SKIPPED), which left completed games without closing lines.
     The ledger's own distributed lock serialises this with any in-pipeline run.
+
+    This timer is also the only place 1H/1Q ledger records are graded (from nflverse
+    play-by-play). The season's pbp file is fetched once per run, and only while some
+    final game still has an ungraded 1H/1Q record; a game whose pbp is not published yet
+    is graded on a later run. A pbp failure is reported and never blocks FG grading.
     """
     del timer
     from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
@@ -2697,7 +2702,10 @@ def post_game_enrichment_timer(timer: func.TimerRequest) -> None:
     settings = Settings()
     try:
         result = enrich_completed_games(
-            settings.gbsv_nfl_data_dir, season=get_current_nfl_season(), lookback_days=10
+            settings.gbsv_nfl_data_dir,
+            season=get_current_nfl_season(),
+            lookback_days=10,
+            grade_periods=True,
         )
         logger.info("POST_GAME_ENRICHMENT_TIMER: %s", result)
     except Exception as error:
