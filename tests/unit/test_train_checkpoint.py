@@ -27,6 +27,13 @@ from gbsv_nfl.storage.train_checkpoint import (
 NOW = datetime(2026, 10, 19, 6, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _stack_b_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise Stack B runs, which production only does when re-enabled
+    (GBSV_NFL_STACK_B_ENABLED=true, the rollback path; ADR_RETIRE_STACK_B)."""
+    monkeypatch.setenv("GBSV_NFL_STACK_B_ENABLED", "true")
+
+
 class FakeContainer:
     def __init__(self) -> None:
         self.blobs: dict[str, bytes] = {}

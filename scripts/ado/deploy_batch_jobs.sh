@@ -58,12 +58,19 @@ else
     "$context"
 fi
 
-echo "Deploying Container Apps environment and jobs on ${image} ..."
+# Stack B rollback switch for the jobs (ADR_RETIRE_STACK_B). Keep it equal to the
+# Function App setting GBSV_NFL_STACK_B_ENABLED; anything but "true" means off.
+stack_b_enabled="false"
+if [[ "${GBSV_NFL_STACK_B_ENABLED:-}" == "true" ]]; then
+  stack_b_enabled="true"
+fi
+echo "Deploying Container Apps environment and jobs on ${image} (stack B enabled: ${stack_b_enabled}) ..."
 az deployment group create \
   --resource-group "$AZURE_RESOURCE_GROUP" \
   --name "nfl-aca-jobs" \
   --template-file "$repo_root/infra/aca/jobs.bicep" \
   --parameters resourceToken="$token" image="$image" sourceRevision="$DEPLOYMENT_COMMIT_SHA" \
+    stackBEnabled="$stack_b_enabled" \
   --only-show-errors --output none
 
 for kind in model train; do

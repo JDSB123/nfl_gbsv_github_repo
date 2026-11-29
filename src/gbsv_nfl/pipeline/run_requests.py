@@ -138,6 +138,20 @@ def _stale_running(status: dict[str, Any], now: datetime) -> bool:
     return now - started > STALE_RUNNING_AFTER
 
 
+def reject_queued_requests(container: Any, *, reason: str) -> list[str]:
+    """Mark every still-queued request ``rejected`` (with ``reason``) so its status
+    route stops reporting ``queued`` for a run that will never happen. Returns the ids."""
+    rejected: list[str] = []
+    for name in _list(container, PENDING):
+        request_id = name.removeprefix(PENDING).removesuffix(".json")
+        status = get_request_status(container, request_id)
+        if status is not None and status.get("state") != "queued":
+            continue
+        write_status(container, request_id, "rejected", reason=reason)
+        rejected.append(request_id)
+    return rejected
+
+
 def claim_next_request(
     container: Any, now: datetime, *, modes: frozenset[str] | None = None
 ) -> dict[str, Any] | None:

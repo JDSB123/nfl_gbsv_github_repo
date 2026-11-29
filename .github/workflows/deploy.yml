@@ -213,6 +213,9 @@ jobs:
       - name: Build image and deploy registry, environment and jobs (Bicep)
         env:
           DEPLOYMENT_COMMIT_SHA: ${{ needs.ci.outputs.revision }}
+          # Stack B rollback switch for the ACA jobs (ADR_RETIRE_STACK_B); repository
+          # variable, default off. Set the Function App setting of the same name too.
+          GBSV_NFL_STACK_B_ENABLED: ${{ vars.GBSV_NFL_STACK_B_ENABLED || 'false' }}
           FUNCTION_PACKAGE: ${{ runner.temp }}/validation/gbsv-nfl-function.zip
         run: bash scripts/ado/deploy_batch_jobs.sh
 

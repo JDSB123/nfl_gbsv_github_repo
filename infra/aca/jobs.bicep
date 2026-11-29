@@ -11,6 +11,9 @@ param resourceToken string = 'w4mvyt43ca5us'
 param image string
 @description('Commit SHA baked into the image (reported in job logs).')
 param sourceRevision string
+@description('Stack B rollback switch (docs/decisions/ADR_RETIRE_STACK_B.md). Must match the Function App setting GBSV_NFL_STACK_B_ENABLED: the jobs run the timer bodies with their own environment.')
+@allowed([ 'false', 'true' ])
+param stackBEnabled string = 'false'
 param tags object = {
   application: 'gbsv-nfl'
   costCenter: 'gbsv'
@@ -89,6 +92,7 @@ var commonEnv = [
   { name: 'SQL_SERVER_NAME', secretRef: 'sql-server-name' }
   { name: 'SQL_DATABASE_NAME', secretRef: 'sql-database-name' }
   { name: 'GBSV_NFL_SOURCE_REVISION', value: sourceRevision }
+  { name: 'GBSV_NFL_STACK_B_ENABLED', value: stackBEnabled }
   // Inside a job the body runs in-process; never re-dispatch to ACA from a job.
   { name: 'NFL_BATCH_RUNNER', value: 'function' }
   // No Functions host here: export every log so AppTraces alerts keep working.
