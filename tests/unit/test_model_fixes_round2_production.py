@@ -8,6 +8,7 @@ follows. Synthetic inputs are test-only.
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,9 +17,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from gbsv_nfl.domain.markets import Market, Segment
+from gbsv_nfl.domain.models import OddsObservation
 from gbsv_nfl.models import joint_refit, stats_joint_coefs, stats_qb_adjust
 from gbsv_nfl.models import model_fixes_round2 as mf
 from gbsv_nfl.pipeline import board_preview_segments as seg
+from gbsv_nfl.pipeline.board_fire import publish_canonical_fire
+from gbsv_nfl.pipeline.board_pricing import market_anchored_prob
 
 RESULTS = Path(__file__).resolve().parents[2] / "docs/evaluation/model_fixes_2026-11-29"
 NOW = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
@@ -105,3 +110,100 @@ def test_fallback_segment_scores_use_the_refit_shares() -> None:
         game, [], pred, [], NOW, NOW + timedelta(days=3), {"1h": (12.0, 9.5)}
     )
     assert direct["1h"]["spread"]["predicted_home_score"] == 12.0
+
+
+# --- rule 3: 1H/1Q moneyline outcome calibration -------------------------------------------
+
+GAME = {"game_id": "g1", "home_team_id": "GB", "away_team_id": "CHI"}
+
+
+def _obs(seg_: Segment, side: str, price: int, i: int) -> OddsObservation:
+    dec = 1 + (price / 100 if price > 0 else 100 / -price)
+    return OddsObservation(
+        observation_id=f"o{i}",
+        game_id="g1",
+        provider="the_odds_api",
+        provider_event_id="e",
+        bookmaker="pinnacle",
+        segment=seg_,
+        market=Market.MONEYLINE,
+        side=side,
+        line=None,
+        american_price=price,
+        decimal_price=dec,
+        implied_probability_raw=1 / dec,
+        provider_timestamp_utc=NOW - timedelta(minutes=5),
+        ingested_at_utc=NOW - timedelta(minutes=4),
+        is_live=False,
+        raw_payload_ref="r",
+        available_at_utc=NOW - timedelta(minutes=4),
+    )
+
+
+def test_segment_ml_outcome_slopes_are_the_rules_output() -> None:
+    doc = _results("segment_ml_calibration")
+    assert doc["adopted"] == {"1h": True, "1q": True}
+    for s in ("1h", "1q"):
+        assert seg.SEGMENT_OUTCOME_CALIBRATION[(s, "moneyline")] == doc["served_after_rule"][s]
+        est = doc["estimates"][s]
+        assert round(est["a_shrunk"], 4) == doc["served_after_rule"][s]
+        assert est["seasons"] == list(mf.ML_FOLDS)
+        assert doc["test"][s]["adopt"]
+        # The market-combination slope is unchanged (no historical 1H/1Q prices).
+        mc_slope = seg.SEGMENT_CALIBRATION[(s, "moneyline")][0]
+        assert mc_slope == mf.PRE_ROUND2["SEGMENT_ML_MC_SLOPE"][s]
+    assert set(seg.SEGMENT_OUTCOME_CALIBRATION) == {("1h", "moneyline"), ("1q", "moneyline")}
+    assert frozenset({"1h", "1q"}) == seg.GATED_SEGMENTS
+
+
+def test_segment_ml_without_a_price_shows_the_outcome_calibrated_probability() -> None:
+    pred = {"ensemble": {"home_points": 27.0, "away_points": 17.0}}
+    out = seg.build_preview_segments(GAME, [], pred, [], NOW, NOW + timedelta(days=3))
+    for s in ("1h", "1q"):
+        ml = out[s]["moneyline"]
+        p_raw = ml["raw_normal_prob_diagnostic"]
+        a = seg.SEGMENT_OUTCOME_CALIBRATION[(s, "moneyline")]
+        want = 1 / (1 + math.exp(-a * math.log(p_raw / (1 - p_raw))))
+        assert ml["stats_outcome_calibrated_prob"] == pytest.approx(want, abs=1e-4)
+        assert ml["home_win_prob"] == ml["stats_outcome_calibrated_prob"]
+        # The spread-reuse signal would have flattened it towards 0.5.
+        assert abs(ml["stats_calibrated_prob"] - 0.5) < abs(ml["home_win_prob"] - 0.5)
+        assert ml["calibration_method"] == seg.SEGMENT_OUTCOME_CALIBRATION_METHOD
+        assert ml["probability_combination"] == "stats_only_outcome_calibrated_no_two_way_price"
+        assert ml["home_ml_edge_prob"] is None and ml["edge_status"] == "NO_VALIDATED_SKILL"
+    # Other cells carry no outcome calibration.
+    assert out["1h"]["spread"]["stats_outcome_calibrated_prob"] is None
+    assert out["fg"]["moneyline"]["stats_outcome_calibrated_prob"] is None
+
+
+def test_segment_ml_with_a_price_keeps_the_market_value_and_no_edge() -> None:
+    obs = [
+        _obs(Segment.FIRST_HALF, "Green Bay Packers", -160, 1),
+        _obs(Segment.FIRST_HALF, "Chicago Bears", 140, 2),
+    ]
+    pred = {"ensemble": {"home_points": 27.0, "away_points": 17.0}}
+    out = seg.build_preview_segments(GAME, [], pred, obs, NOW, NOW + timedelta(days=3))
+    ml = out["1h"]["moneyline"]
+    m = ml["market_home_ml_prob"]
+    assert m is not None
+    signal = seg.calibrated_signal("1h", "moneyline", ml["raw_normal_prob_diagnostic"])
+    assert ml["home_win_prob"] == pytest.approx(market_anchored_prob(signal, m), abs=1e-4)
+    p_raw = ml["raw_normal_prob_diagnostic"]
+    a = seg.SEGMENT_OUTCOME_CALIBRATION[("1h", "moneyline")]
+    assert ml["stats_outcome_calibrated_prob"] == pytest.approx(
+        1 / (1 + math.exp(-a * math.log(p_raw / (1 - p_raw)))), abs=1e-4
+    )
+    assert ml["calibration_method"] == seg.SEGMENT_CALIBRATION_METHOD
+    assert ml["home_ml_edge_prob"] is None and ml["away_ml_edge_prob"] is None
+    assert ml["fire_rating"] == 1 and ml["best_edge_side"] is None
+    preview: dict[str, Any] = {"status": "preview"}
+    seg.attach_dashboard_preview(preview, out)
+    row = preview["segments"]["1H"]
+    assert row["stats_home_win_prob"] == ml["stats_outcome_calibrated_prob"]
+    assert row["stats_away_win_prob"] == pytest.approx(1 - row["stats_home_win_prob"], abs=1e-4)
+    assert row["stats_win_prob_method"] == seg.SEGMENT_OUTCOME_CALIBRATION_METHOD
+    assert row["home_win_prob"] == ml["home_win_prob"]
+    assert row["home_ml_edge_prob"] is None and row["moneyline_fire_rating"] == 1
+    publish_canonical_fire(preview)
+    assert row["fire_ratings"]["moneyline"]["rating"] is None
+    assert row["fire_ratings"]["moneyline"]["reason"] == "NO_VALIDATED_SKILL"

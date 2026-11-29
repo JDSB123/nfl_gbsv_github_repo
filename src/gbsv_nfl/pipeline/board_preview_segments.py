@@ -97,6 +97,25 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
     ("fg", "team_total"): (0.0, -0.0262),
 }
 
+# Stats-only 1H/1Q moneyline probability calibrated to outcomes (2026-11-29,
+# docs/decisions/ADR_MODEL_FIXES_ROUND2.md, rule segment_ml_outcome_calibration). The ML entries
+# of SEGMENT_CALIBRATION reuse the spread slopes and flatten an informative probability (2023-25
+# log loss 0.689 vs 0.661 raw). Slope-only Platt on the analytic logit (no MC beta), fit on
+# walk-forward out-of-fold segment-ridge predictions 2017-22 and positive-part shrunk (1H a_hat
+# 1.002 se 0.107; 1Q 1.044 se 0.203); adopted because 2023-25 log loss beats the spread reuse
+# beyond 1.96 SE (1H -0.028 +/- 0.008, 1Q -0.012 +/- 0.004).
+# Display only: it sets ``stats_outcome_calibrated_prob`` (flat rows: ``stats_home_win_prob``)
+# and the value probability when no two-way price exists. With a price, the value probability
+# still uses the SEGMENT_CALIBRATION market-combination slope (unchanged: no historical 1H/1Q
+# prices to test a market-relative slope), and 1H/1Q edges stay withheld (GATED_SEGMENTS).
+# Evidence: docs/evaluation/model_fixes_2026-11-29/segment_ml_calibration/results.json.
+# Rollback: remove the entries (the stats-only probability is then the spread-reuse signal).
+SEGMENT_OUTCOME_CALIBRATION: dict[tuple[str, str], float] = {
+    ("1h", "moneyline"): 0.9573,
+    ("1q", "moneyline"): 0.8934,
+}
+SEGMENT_OUTCOME_CALIBRATION_METHOD = "segment_ml_outcome_platt_oof_2017_22_shrunk_v1"
+
 SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24_analytic"
 # Entries re-estimated and shrunk by the pre-registered rule carry their own label.
 SHRUNK_CALIBRATION_METHOD = "platt_oof_shrunk_v1_2026_11_29"
@@ -347,6 +366,16 @@ def calibrated_signal(seg: str, name: str, p: float) -> float:
     return 1 / (1 + math.exp(-(slope * math.log(p / (1 - p)))))
 
 
+def outcome_calibrated_prob(seg: str, name: str, p: float) -> float | None:
+    """Stats-only probability calibrated to outcomes, ``sigmoid(a * logit(p_raw))`` on the
+    analytic logit (``SEGMENT_OUTCOME_CALIBRATION``); None for cells without one."""
+    a = SEGMENT_OUTCOME_CALIBRATION.get((seg, name))
+    if a is None:
+        return None
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return 1 / (1 + math.exp(-(a * math.log(p / (1 - p)))))
+
+
 def calibration_slope(seg: str, name: str) -> float:
     """Live slope on the analytic logit (``a * MC_TO_ANALYTIC_BETA``); 0 = no signal."""
     a, _b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
@@ -430,12 +459,21 @@ def _block(
             p_raw, push = cover_probs(edge_pts, sig[key], line)
     m_a = mkt["prob_a"] if mkt else None
     p_stats: float | None = None
+    p_outcome: float | None = None
     if p_raw is not None:
         # Fitted out-of-sample recalibration (SEGMENT_CALIBRATION slope) combined with
         # the displayed book's no-vig on the log-odds scale. The edge then has the sign
         # of the projection and is ~0 where the model has no validated skill.
         p_stats = calibrated_signal(seg, name, p_raw)
-        p_a = market_anchored_prob(p_stats, m_a)
+        p_outcome = outcome_calibrated_prob(seg, name, p_raw)
+        # Without a two-way price the value probability is the stats-only one: the
+        # outcome-calibrated probability where one is fitted (1H/1Q moneyline), not the
+        # market-combination signal (no edge exists without a price).
+        if m_a is None and p_outcome is not None:
+            p_a = p_outcome
+        else:
+            p_a = market_anchored_prob(p_stats, m_a)
+    outcome_only = p_outcome is not None and m_a is None
     e_a = None if p_a is None or m_a is None else p_a - m_a
     e_b = None if p_a is None or m_a is None else (1 - p_a) - (1 - m_a)
     # The shown side is the one the segment projection points to (ML: projected leader).
@@ -474,15 +512,31 @@ def _block(
         "research_fire_rating": research_fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "probs_calibrated": p_a is not None,
-        "calibration_method": calibration_method(seg, name) if p_a is not None else None,
+        "calibration_method": (
+            None
+            if p_a is None
+            else SEGMENT_OUTCOME_CALIBRATION_METHOD
+            if outcome_only
+            else calibration_method(seg, name)
+        ),
         "calibration_slope": slope,
         "value_signal_status": (
             "CALIBRATED" if has_market_signal(slope) else NO_SIGNAL_BEYOND_MARKET
         ),
         "raw_normal_prob_diagnostic": _r(p_raw),
         "stats_calibrated_prob": _r(p_stats),
+        # Stats-only probability calibrated to outcomes (1H/1Q moneyline); display only.
+        "stats_outcome_calibrated_prob": _r(p_outcome),
+        "outcome_calibration_slope": SEGMENT_OUTCOME_CALIBRATION.get((seg, name)),
+        "outcome_calibration_method": (
+            SEGMENT_OUTCOME_CALIBRATION_METHOD if p_outcome is not None else None
+        ),
         "probability_combination": (
-            "market_logit_plus_calibrated_stats_signal" if p_a is not None else None
+            None
+            if p_a is None
+            else "stats_only_outcome_calibrated_no_two_way_price"
+            if outcome_only
+            else "market_logit_plus_calibrated_stats_signal"
         ),
         "staking_policy": STAKING_POLICY,
     }
@@ -742,6 +796,15 @@ def flat_segment_preview(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     row.update({k: sp.get(k) for k in _SPREAD_KEYS})
     row.update({k: tot.get(k) for k in _TOTAL_KEYS})
     row.update({k: ml.get(k) for k in _ML_KEYS})
+    # Stats-only win probability calibrated to outcomes (ADR_MODEL_FIXES_ROUND2); a display
+    # number, never an edge (``home_win_prob`` stays the value probability).
+    stats_home = ml.get("stats_outcome_calibrated_prob")
+    row.update(
+        stats_home_win_prob=stats_home,
+        stats_away_win_prob=None if stats_home is None else _r(1 - stats_home),
+        stats_win_prob_method=ml.get("outcome_calibration_method"),
+        stats_win_prob_calibration_slope=ml.get("outcome_calibration_slope"),
+    )
     shown = {sp.get("best_edge_side"), tot.get("best_edge_side")}
     edges = {
         k: row[f"{k}_edge_prob"]
