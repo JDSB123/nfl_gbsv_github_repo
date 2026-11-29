@@ -29,6 +29,9 @@ ARM_ENDPOINT = "https://management.azure.com"
 ARM_SCOPE = "https://management.azure.com/.default"
 ARM_API_VERSION = "2024-03-01"
 JOB_KINDS = ("model", "train")
+# Batch kinds that run on another kind's job: the weekly shadow refit uses the train job
+# (idle while Stack B is retired; jobs.bicep runs kind ``refit`` there).
+JOB_OF_KIND = {"model": "model", "train": "train", "refit": "train"}
 ACTIVE_STATES = frozenset({"Running", "Processing"})
 TERMINAL_STATES = frozenset({"Succeeded", "Failed", "Stopped", "Degraded"})
 
@@ -92,8 +95,9 @@ def resolve_job_target(kind: str) -> AcaJobTarget:
     valid, then the pinned NFL stack. Job names follow ``azcaj-<kind>-<resourceToken>``
     (token = storage account suffix ``azst<token>``), as in ``infra/aca/jobs.bicep``.
     """
-    if kind not in JOB_KINDS:
+    if kind not in JOB_OF_KIND:
         raise BatchJobConfigError(f"unknown batch job kind: {kind}")
+    kind = JOB_OF_KIND[kind]
     subscription = (
         _env("NFL_ACA_SUBSCRIPTION_ID") or _platform_subscription() or DEFAULT_SUBSCRIPTION_ID
     )

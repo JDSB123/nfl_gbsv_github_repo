@@ -192,6 +192,9 @@ def evaluate_readiness(
             "primary_output": primary_output,
             "game_count": published.get("game_count"),
             "max_prediction_age_hours": ts.max_prediction_age_hours,
+            # Which coefficient set built this board (registry version or in-code baseline).
+            "coefficient_version": published.get("coefficient_version"),
+            "coefficient_source": published.get("coefficient_source"),
         },
         "predictions": prediction_evidence,
     }

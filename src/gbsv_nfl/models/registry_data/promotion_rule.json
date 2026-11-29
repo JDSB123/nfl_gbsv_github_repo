@@ -1,0 +1,170 @@
+{
+  "adr": "docs/decisions/ADR_MODEL_LIFECYCLE.md",
+  "auto_promote": {
+    "default": false,
+    "env": "GBSV_NFL_REFIT_AUTO_PROMOTE"
+  },
+  "calibration_slopes": "candidate slopes are the ADR_CALIBRATION_SHRINK positive-part rule (positive_part_shrink_z1.96_oof_v1) on training out-of-fold rows; FG moneyline uses the same shrink on the market-relative offset model",
+  "committed_before_first_scheduled_refit": true,
+  "decision": "per metric: INSUFFICIENT_ROWS if n < min_rows; FAIL iff mean(loss_candidate - loss_active) > z_crit * se (full precision, never rounded before deciding); else PASS",
+  "holdout": {
+    "definition": "the last holdout_seasons seasons with completed games; the current season only through its last week whose games are all final in games.csv and present in pbp",
+    "first_feature_season": 2015,
+    "first_train_season": 2016,
+    "holdout_seasons": 2,
+    "order": "season-ordered (never random); training = first_train_season .. first holdout season - 1"
+  },
+  "id": "coefficient_promotion_gate_v1_2026_11_29",
+  "metrics": {
+    "fg_cover_log_loss": {
+      "groups": [
+        "fg_calibration",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "log loss of sigmoid(a * (margin - close) / sd) for home cover, pushes excluded",
+      "min_rows": 200
+    },
+    "fg_margin_abs_error": {
+      "groups": [
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "|served margin - final margin| per game",
+      "min_rows": 200
+    },
+    "fg_moneyline_log_loss": {
+      "groups": [
+        "fg_calibration",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "log loss of the market-relative home-win value probability vs the nflverse closing two-way no-vig, ties and unpriced games excluded",
+      "min_rows": 200
+    },
+    "fg_over_log_loss": {
+      "groups": [
+        "fg_calibration",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "log loss of sigmoid(a * (total - close) / sd) for over, pushes excluded",
+      "min_rows": 200
+    },
+    "fg_total_abs_error": {
+      "groups": [
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "|served total - final total| per game",
+      "min_rows": 200
+    },
+    "seg_1h_away_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1H away (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1h_home_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1H home (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1h_margin_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1H margin (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1h_moneyline_log_loss": {
+      "groups": [
+        "segment_outcome_calibration",
+        "segment_scores"
+      ],
+      "loss": "log loss of the 1H stats-only home-lead probability (ties excluded)",
+      "min_rows": 200
+    },
+    "seg_1h_points_abs_error": {
+      "groups": [
+        "segment_scores"
+      ],
+      "loss": "|ridge 1H team points - actual| per team-game row",
+      "min_rows": 400
+    },
+    "seg_1h_total_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1H total (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1q_away_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1Q away (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1q_home_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1Q home (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1q_margin_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1Q margin (share x FG projection)",
+      "min_rows": 200
+    },
+    "seg_1q_moneyline_log_loss": {
+      "groups": [
+        "segment_outcome_calibration",
+        "segment_scores"
+      ],
+      "loss": "log loss of the 1Q stats-only home-lead probability (ties excluded)",
+      "min_rows": 200
+    },
+    "seg_1q_points_abs_error": {
+      "groups": [
+        "segment_scores"
+      ],
+      "loss": "|ridge 1Q team points - actual| per team-game row",
+      "min_rows": 400
+    },
+    "seg_1q_total_nll": {
+      "groups": [
+        "segment_params",
+        "joint",
+        "qb_adjust"
+      ],
+      "loss": "discrete Normal NLL of the 1Q total (share x FG projection)",
+      "min_rows": 200
+    }
+  },
+  "not_refittable": "1H/1Q spread/total/moneyline/team-total SEGMENT_CALIBRATION entries and fire thresholds (no historical 1H/1Q prices in the repo or nflverse) are carried forward",
+  "owner_overrides": "carried forward unchanged (value of the active set); the rule's new output is recorded in evaluation.json only; promotion never changes them",
+  "promotable": "every metric PASS, candidate groups differ from the active set, active projection consistency check PASS, evaluation made against the currently active version",
+  "standard_error": "max(iid paired SE, cluster-robust SE by (season, week) with G/(G-1))",
+  "z_crit": 1.959963984540054
+}

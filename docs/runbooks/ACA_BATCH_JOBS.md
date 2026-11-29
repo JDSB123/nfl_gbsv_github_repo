@@ -9,6 +9,7 @@ Owner-approved 2026-11-25 7:43 PM ET ("Move training and model runs to Container
 | Timers, HTTP API, odds capture, post-game | Function App `azfnw4mvyt43ca5us` | unchanged |
 | Model runs (15-min scoring tick) | `azcaj-model-w4mvyt43ca5us` (1 vCPU / 2 GiB, 1 h timeout) | when `NFL_BATCH_RUNNER=aca` |
 | Training (hourly :20 tick) | `azcaj-train-w4mvyt43ca5us` (2 vCPU / 4 GiB, 3 h timeout, `GBSV_NFL_TRAIN_BUDGET_MINUTES=170`) | when `NFL_BATCH_RUNNER=aca` |
+| Weekly shadow refit (Tue 12:17 UTC, `model_refit_timer`) | `azcaj-train-w4mvyt43ca5us`, container args `refit` while Stack B is retired (`stackBEnabled=false`); `train` again when Stack B is re-enabled | started regardless of `NFL_BATCH_RUNNER` (never in-process); `GBSV_NFL_REFIT_ENABLED=false` on the Function App stops it. See `docs/runbooks/MODEL_LIFECYCLE.md` |
 | Image | `azcrw4mvyt43ca5us.azurecr.io/nfl-batch:<commit sha>` (ACR Basic) | built by pipeline 12 |
 | Environment | `azcaew4mvyt43ca5us` (Consumption, logs to `azlogw4mvyt43ca5us`) | |
 

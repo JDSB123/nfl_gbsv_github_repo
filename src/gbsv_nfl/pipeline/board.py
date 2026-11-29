@@ -31,6 +31,7 @@ from gbsv_nfl.evaluation.policy import MODEL_VERSION
 from gbsv_nfl.evaluation.predictions import PredictionCell, build_prediction_cells
 from gbsv_nfl.ingestion.odds_snapshot import capture_next_odds_snapshots
 from gbsv_nfl.logging_redact import safe_error_text
+from gbsv_nfl.models.coefficient_registry import ensure_active_coefficients
 from gbsv_nfl.models.stats_ensemble import JOINT_PUBLIC_ID as STATS_MODEL_ID
 from gbsv_nfl.models.stats_ensemble import GameRow, attach_market_comparison
 from gbsv_nfl.models.stats_ensemble import predict as stats_predict
@@ -317,6 +318,8 @@ def run_prediction_board(
 ) -> BoardRunResult:
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
+    # Active coefficient set (registry, TTL cached) or the in-code baseline; never raises.
+    coefficients = ensure_active_coefficients().as_payload()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     observation_store = create_observation_store(
         settings.gbsv_nfl_data_dir, settings=settings, read_only=capture_limit <= 0
@@ -440,6 +443,9 @@ def run_prediction_board(
         "season": season,
         "generated_at_utc": now.isoformat(),
         "staking_policy": "PASS",
+        "coefficient_version": coefficients["coefficient_version"],
+        "coefficient_source": coefficients["coefficient_source"],
+        "coefficients": coefficients,
         "staking_override_requested": unlock_staking,
         "staking_override_status": (
             "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE" if unlock_staking else "NOT_REQUESTED"
@@ -1178,6 +1184,9 @@ def public_board_view(
         "primary_output": payload.get("primary_output"),
         "market_role": payload.get("market_role"),
         "model_version": payload.get("model_version"),
+        "coefficient_version": payload.get("coefficient_version"),
+        "coefficient_source": payload.get("coefficient_source"),
+        "coefficients": payload.get("coefficients"),
         "run_id": payload.get("run_id"),
         "season": payload.get("season"),
         "game_count": payload.get("game_count"),
