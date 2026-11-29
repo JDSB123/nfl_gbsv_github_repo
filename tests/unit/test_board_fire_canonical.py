@@ -238,7 +238,7 @@ def test_segments_without_validated_skill_are_unrated_not_rated_one() -> None:
             assert v["reason"] in {"NO_VALIDATED_SKILL", "NO_LINE"}
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_full_preview_canonical_matches_one_formula_and_legacy_fields() -> None:
     """Every FG market: rating == fire(edge of the published side); legacy agrees."""
     pred = _stats_ensemble_pred()
@@ -265,7 +265,7 @@ def test_full_preview_canonical_matches_one_formula_and_legacy_fields() -> None:
     assert "board_pricing.fire" in preview["fire_rating_method"]
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_full_preview_eligible_legacy_official_equals_canonical() -> None:
     preview = _full(
         _stats_ensemble_pred(

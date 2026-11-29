@@ -25,6 +25,7 @@ PREVIEW = {
 }
 
 
+@pytest.mark.usefixtures("pre_round2_fg_moneyline")
 def test_away_win_prob_is_complement_and_edges_use_calibrated_prob() -> None:
     preview = dict(PREVIEW)
     segments = {
@@ -93,6 +94,7 @@ def test_fetch_nfl_get_is_rejected_without_side_effects(monkeypatch: pytest.Monk
     assert "POST-only" in json.loads(resp.get_body())["error"]
 
 
+@pytest.mark.usefixtures("pre_round2_fg_moneyline")
 def test_fg_moneyline_pick_and_fire_follow_calibrated_prob() -> None:
     from gbsv_nfl.pipeline.board_preview_segments import align_fg_win_probs
 

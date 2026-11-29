@@ -78,7 +78,7 @@ def _attach(preview: dict[str, Any], pred: dict[str, Any]) -> None:
     attach_dashboard_preview(preview, segments)
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_stats_derived_large_edge_is_fire_1_not_5() -> None:
     """Live stats ensemble: a large edge is unproven vs the line, so fire stays 1."""
     pred = _stats_ensemble_pred()
@@ -93,7 +93,7 @@ def test_stats_derived_large_edge_is_fire_1_not_5() -> None:
     assert preview["moneyline_fire_rating"] == 1
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_eligible_builder_edge_is_fire_5() -> None:
     """A model the overlay does not stamp unproven still uses the 8% fire bucket.
 
@@ -113,7 +113,7 @@ def test_eligible_builder_edge_is_fire_5() -> None:
     assert preview["moneyline_fire_rating"] == 5
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_explicit_validated_status_on_stats_model_is_fire_5() -> None:
     """A later validated status wins even when the model id still starts with stats_."""
     pred = _stats_ensemble_pred(
@@ -230,7 +230,7 @@ def _best_ml_edge(preview: dict[str, Any]) -> float:
     return edge
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
     """Unproven stats ensemble: official fire stays 1; research fire buckets the raw edge."""
     pred = _stats_ensemble_pred()
@@ -254,7 +254,7 @@ def test_stats_derived_research_fire_is_5_while_official_stays_1() -> None:
     assert preview["staking_policy"] == "PASS_GATE_NOT_MET"
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_validated_status_official_fire_matches_research_fire() -> None:
     """An explicit market-validated status lets official fire use the same bucket."""
     pred = _stats_ensemble_pred(
@@ -339,7 +339,7 @@ def test_no_skill_segment_without_rating_omits_research_fire() -> None:
     assert row["research_moneyline_fire_rating"] is None
 
 
-@pytest.mark.usefixtures("pre_shrink_calibration")
+@pytest.mark.usefixtures("pre_shrink_calibration", "pre_round2_fg_moneyline")
 def test_qb_block_nulls_research_fire_with_official_fire() -> None:
     """QB integrity removes research fire the same way it removes official fire."""
     from gbsv_nfl.pipeline.board import _apply_qb_integrity

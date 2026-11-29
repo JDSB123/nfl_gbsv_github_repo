@@ -213,7 +213,10 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `projected_spread_side` | Cover side the projection points to vs the market line (a direction, not a value call) |
 | `lean_vs_market_side` | Same side, published only when the spread's live calibration slope is > 0; `null` when the slope is 0 (2026-11-29: no lean without a calibrated signal) |
 | `spread_calibration_slope` / `total_calibration_slope` | Live slope `a` of `stats_joint_coefs` CAL_COVER / CAL_OVER (2026-11-29: both 0, `docs/decisions/ADR_CALIBRATION_SHRINK.md`) |
-| `value_signal_status` / `value_signal_unavailable_reason` | `{spread, total}` -> `CALIBRATED` or `NO_SIGNAL_BEYOND_MARKET` (slope 0: value probability == market no-vig, edge 0, fire 1, canonical rating `null`) |
+| `value_signal_status` / `value_signal_unavailable_reason` | `{spread, total, moneyline}` -> `CALIBRATED` or `NO_SIGNAL_BEYOND_MARKET` (slope 0: value probability == market no-vig, edge 0, fire 1, canonical rating `null`). `moneyline` since 2026-11-29 |
+| `home_win_prob` / `away_win_prob` / `home_win_prob_method` | Stats-only FG win probability, Normal(public margin, 11.75) (`normal_public_margin`). Since 2026-11-29 it is not the moneyline value probability; the pick card still reads it as the stats probability |
+| `value_home_win_prob` / `value_away_win_prob` / `moneyline_calibration_slope` / `moneyline_calibration_method` | 2026-11-29 (`docs/decisions/ADR_MODEL_FIXES_ROUND2.md`): FG moneyline value probability `sigmoid(logit(m) + a * (logit(home_win_prob) - logit(m)))`, `m` = two-way no-vig, `a` = `stats_joint_coefs.CAL_MONEYLINE_MARKET` (live 0: exactly the no-vig price; rollback 1: the raw Normal). Method `fg_ml_market_relative_oof_shrunk_v1_2026_11_29`. `null` without a two-way price |
+| `home_ml_edge_prob` / `away_ml_edge_prob` / `moneyline_best_edge_side` | Value probability minus the no-vig price (0 at slope 0; until 2026-11-29 raw Normal minus price). `moneyline_best_edge_side` names only a positive edge, else `board_sides` publishes the side where `home_win_prob` sits against the price (basis `projection_vs_line`). The canonical moneyline rating is `null` with reason `NO_SIGNAL_BEYOND_MARKET` |
 | `{home,away}_team_total_{calibration_method,calibration_slope,value_signal_status}` | Same for FG team totals (`SEGMENT_CALIBRATION` fg/team_total slope 0 since 2026-11-29) |
 | `home_cover_prob` / `over_prob` | **Value probability** (2026-11-28): `sigmoid(logit(market two-way no-vig) + logit(p_calibrated))`, where `p_calibrated` is the walk-forward Platt map of the points edge (`stats_joint_coefs` CAL_COVER / CAL_OVER, b=0). Unconditional: `× (1 - push)`, push mass from Normal(edge, residual SD). Without a two-way price it is `p_calibrated`. See `board_pricing.market_anchored_prob` |
 | `*_edge_prob` / `best_edge_prob` | Value probability minus the same book's no-vig probability, both conditional on no push. Sign always equals projection minus line; exactly 0 when the calibration slope is 0. `best_edge_side` / `best_edge_prob` name only a positive edge (a 0 edge leaves the side to `board_sides`, basis `projection_vs_line`) |
@@ -226,6 +229,7 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `fire_ratings` / `segments.{1H,1Q}.fire_ratings` | **Canonical fire rating per market** (see "Fire rating contract" below) |
 | `fire_rating` (headline), `moneyline_fire_rating`, `{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy gated value: the canonical rating when `official_eligible`, else 1. The headline is the larger of spread and total |
 | `research_fire_rating`, `research_moneyline_fire_rating`, `research_{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy ungated value. The headline `research_fire_rating` is the larger of spread and total, so it is not the total's (or the spread's) own rating. 1H/1Q keep 1 when the edge is withheld |
+| `prediction.components.joint.qb_adjust.{stack_rule, stack_status}` | 2026-11-29 (`docs/decisions/ADR_MODEL_FIXES_ROUND2.md`): `model_fixes_round2_v1_2026_11_29` / `STACK_DROPPED_NO_OUT_OF_FOLD_EVIDENCE`. The `stats_qb_adjust` stacks are the identity, so `qb_adjust.margin` / `total` equal `stacked_margin` / `v3_total`; the QB inputs (`qb_value_diff`, `qb_value_sum`, `backup_sum`) are still published with weight 0 |
 | `qb_resolution_method` | Team -> how its QB was resolved: `nflverse_schedule`, `last_start`, `depth_chart_healthy_qb_after_unavailable_<source>`, `<source>_depth_qb1_unavailable`, `blocked_healthy_qb_conflict`, `unresolved_no_healthy_qb`, `unresolved_no_qb_source` |
 | `qb_sources_discarded` | `[{team, source, qb, reason[]}]`: QB picks discarded because that QB is IR/Out/Doubtful/PUP/suspended/inactive; `reason` lists the evidence (`espn_injuries:*`, `espn_roster:*`, `nflverse_injuries:*`) |
 | `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
@@ -275,6 +279,13 @@ One rating per market, computed one way; gating is a status flag, not a second r
   no-vig too (`p_model_pick == p_market_pick_no_vig`, `edge` 0, side = projection side,
   `value_signal_status: NO_SIGNAL_BEYOND_MARKET`, raw Normal kept as
   `raw_normal_p_model_pick_diagnostic`); they can never be a lean or a stake.
+- **FG moneyline slope 0 (2026-11-29, `docs/decisions/ADR_MODEL_FIXES_ROUND2.md`):** the FG
+  moneyline value probability is the no-vig price (`value_home_win_prob`), so `edge_prob` is 0
+  and the rating is `null` (`NO_SIGNAL_BEYOND_MARKET`). The card's FG moneyline row is priced
+  the same way: `p_model_pick == p_market_pick_no_vig`, `edge` 0, side = where the stats
+  probability sits against the price, `calibration_slope` 0, `stats_p_model_home` (the board's
+  `home_win_prob`), `value_signal_status: NO_SIGNAL_BEYOND_MARKET`,
+  `raw_normal_p_model_pick_diagnostic`.
 
 #### Automatic QB starter resolution
 

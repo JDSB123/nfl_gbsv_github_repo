@@ -32,6 +32,12 @@ probabilities are unconditional and symmetric:
 Edge probability compares like with like (both conditional on no push):
     edge = model P(side | no push) - market no-vig P(side).
 
+FG moneyline (2026-11-29, docs/decisions/ADR_MODEL_FIXES_ROUND2.md): ``home_win_prob`` is the
+stats-only Normal(public margin) win probability; the value probability is
+``market_relative_prob(home_win_prob, no-vig, CAL_MONEYLINE_MARKET a)``, which is the no-vig
+price at the live slope 0, so the moneyline edge is 0 and ``value_signal_status["moneyline"]``
+is ``NO_SIGNAL_BEYOND_MARKET``.
+
 Fire rating (1-5) buckets ``best_edge_prob`` (max over the four spread/total
 sides) with ``board_pricing.fire``. ``research_fire_rating`` is that same bucket
 before the eligibility gate. Official ``fire_rating`` is forced to 1 when the
@@ -47,13 +53,16 @@ from typing import Any
 from gbsv_nfl.models import stats_joint_coefs
 from gbsv_nfl.pipeline.board_pricing import (
     FG_CALIBRATION_METHOD,
+    FG_ML_CALIBRATION_METHOD,
     FG_SIGMA_MARGIN,
     NO_SIGNAL_BEYOND_MARKET,
     NO_SIGNAL_REASON,
     calibrated_cover_probs,
+    fg_moneyline_slope,
     fire,
     has_market_signal,
     market_anchored_prob,
+    market_relative_prob,
     research_fire,
 )
 from gbsv_nfl.pipeline.board_projection import public_projection, publish_public_projection
@@ -223,12 +232,21 @@ def build_game_preview(
     over_slope = float(stats_joint_coefs.CAL_OVER["a"])
     spread_signal = has_market_signal(cover_slope)
     total_signal = has_market_signal(over_slope)
+    # FG moneyline value probability relative to the price (ADR_MODEL_FIXES_ROUND2): slope 0
+    # is the market's no-vig, so the edge is 0. ``home_win_prob`` stays the stats-only Normal.
+    ml_slope = fg_moneyline_slope()
+    ml_signal = has_market_signal(ml_slope)
+    value_home_ml = market_relative_prob(hwp, mkt_home_ml, ml_slope)
     projected_spread = projected[0] if projected and projected[0].endswith("cover") else None
     # A lean vs the market needs a calibrated signal: with a slope of 0 the value probability
     # is the market's, so the projection side is still published (``projected_spread_side``)
     # but never as a lean.
     lean_side = projected_spread if spread_signal else None
-    no_signal = [m for m, ok in (("spread", spread_signal), ("total", total_signal)) if not ok]
+    no_signal = [
+        m
+        for m, ok in (("spread", spread_signal), ("total", total_signal), ("moneyline", ml_signal))
+        if not ok
+    ]
     preview = {
         "status": "preview",
         "game_id": game.get("game_id"),
@@ -286,9 +304,12 @@ def build_game_preview(
         # Live slopes of the calibrated signal; 0 means the value probability is the market's.
         "spread_calibration_slope": cover_slope,
         "total_calibration_slope": over_slope,
+        "moneyline_calibration_slope": ml_slope,
+        "moneyline_calibration_method": FG_ML_CALIBRATION_METHOD,
         "value_signal_status": {
             "spread": "CALIBRATED" if spread_signal else NO_SIGNAL_BEYOND_MARKET,
             "total": "CALIBRATED" if total_signal else NO_SIGNAL_BEYOND_MARKET,
+            "moneyline": "CALIBRATED" if ml_signal else NO_SIGNAL_BEYOND_MARKET,
         },
         "value_signal_unavailable_reason": NO_SIGNAL_REASON if no_signal else None,
         # Calibrated stats-only P(side | no push) before combining with the market.
@@ -310,7 +331,10 @@ def build_game_preview(
         "away_cover_edge_prob": _r(edges["away_cover"]),
         "over_edge_prob": _r(edges["over"]),
         "under_edge_prob": _r(edges["under"]),
-        "home_ml_edge_prob": _r(edge(hwp, mkt_home_ml)),
+        # Value probability (``board_pricing.market_relative_prob``); == market at slope 0.
+        "value_home_win_prob": _r(value_home_ml),
+        "value_away_win_prob": _r(None if value_home_ml is None else 1 - value_home_ml),
+        "home_ml_edge_prob": _r(edge(value_home_ml, mkt_home_ml)),
         "best_edge_side": best_side,
         "best_edge_prob": _r(best),
         "fire_rating": fire_rating_value,

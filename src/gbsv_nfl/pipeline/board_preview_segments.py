@@ -46,11 +46,14 @@ from gbsv_nfl.models.segment_scores import (
     VALIDATION_STATUS,
 )
 from gbsv_nfl.pipeline.board_pricing import (
+    FG_ML_CALIBRATION_METHOD,
     NO_SIGNAL_BEYOND_MARKET,
     cover_probs,
+    fg_moneyline_slope,
     fire,
     has_market_signal,
     market_anchored_prob,
+    market_relative_prob,
     research_fire,
 )
 from gbsv_nfl.pipeline.fire_eligibility import is_fire_eligible
@@ -885,6 +888,13 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
 
     Away win prob is its complement and both moneyline edges derive from it, so the
     board and pick card can never show different FG win numbers.
+
+    Since 2026-11-29 (docs/decisions/ADR_MODEL_FIXES_ROUND2.md) the edges compare the
+    market-relative value probability ``value_home_win_prob`` =
+    ``market_relative_prob(home_win_prob, market, CAL_MONEYLINE_MARKET a)`` with the no-vig
+    price. Its slope is 0 (no signal beyond the close), so the value probability is the
+    market's, both edges are 0, fire is 1 and no best-edge side is named (``board_sides``
+    publishes the projection side). ``home_win_prob`` itself stays the stats-only number.
     """
     hwp = preview.get("home_win_prob")
     if isinstance(hwp, bool) or not isinstance(hwp, (int, float)):
@@ -902,17 +912,29 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
     if m_away is None and m_home is not None:
         m_away = 1 - m_home
         preview["market_away_ml_prob"] = _r(m_away)
-    preview["home_ml_edge_prob"] = _r(None if m_home is None else hwp - m_home)
-    preview["away_ml_edge_prob"] = _r(None if m_away is None else (1 - hwp) - m_away)
-    # FG moneyline pick/fire from the same Normal probability (the 1H/1Q segment
-    # rows already carry these; the dashboard reads them for the FG moneyline cell).
+    slope = fg_moneyline_slope()
+    value = market_relative_prob(hwp, m_home, slope)
+    preview["value_home_win_prob"] = _r(value)
+    preview["value_away_win_prob"] = _r(None if value is None else 1 - value)
+    preview["moneyline_calibration_slope"] = slope
+    preview["moneyline_calibration_method"] = FG_ML_CALIBRATION_METHOD
+    status = preview.get("value_signal_status")
+    if isinstance(status, dict):
+        status["moneyline"] = "CALIBRATED" if has_market_signal(slope) else NO_SIGNAL_BEYOND_MARKET
+    preview["home_ml_edge_prob"] = _r(None if value is None or m_home is None else value - m_home)
+    preview["away_ml_edge_prob"] = _r(
+        None if value is None or m_away is None else (1 - value) - m_away
+    )
+    # FG moneyline pick/fire from the same value probability (the 1H/1Q segment rows already
+    # carry these; the dashboard reads them for the FG moneyline cell). Only a positive edge
+    # names a side.
     ml_edges = {
         side: e
         for side, e in (
             ("home_ml", preview["home_ml_edge_prob"]),
             ("away_ml", preview["away_ml_edge_prob"]),
         )
-        if e is not None
+        if e is not None and e > 0
     }
     ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
     preview["moneyline_best_edge_side"] = ml_best

@@ -297,6 +297,7 @@ def test_live_board_publishes_no_edge_fire_or_lean_with_zero_slopes() -> None:
     assert row["value_signal_status"] == {
         "spread": NO_SIGNAL_BEYOND_MARKET,
         "total": NO_SIGNAL_BEYOND_MARKET,
+        "moneyline": NO_SIGNAL_BEYOND_MARKET,  # since ADR_MODEL_FIXES_ROUND2
     }
     assert row["calibration_method"] == FG_CALIBRATION_METHOD
     assert row["stats_calibrated_home_cover_prob"] == 0.5
@@ -370,8 +371,10 @@ def test_card_projection_carries_the_live_slope() -> None:
     for market in ("spread", "total", "home_team_total", "away_team_total"):
         proj = stats_card_source.stats_projection(preview, "FG", market)
         assert proj is not None and proj["calibration_slope"] == 0.0
-    assert stats_card_source.live_calibration_slope("FG", "moneyline") is None
+    # FG moneyline carries its market-relative slope since ADR_MODEL_FIXES_ROUND2 (0 too).
+    assert stats_card_source.live_calibration_slope("FG", "moneyline") == 0.0
     assert stats_card_source.live_calibration_slope("1H", "spread") is None
+    assert stats_card_source.live_calibration_slope("1H", "moneyline") is None
 
 
 def _card_row(prediction_extra: dict[str, Any], market: str) -> dict[str, Any]:

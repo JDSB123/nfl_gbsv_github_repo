@@ -108,3 +108,17 @@ CAL_SHRINK_RULE = "positive_part_shrink_z1.96_oof_v1"
 CAL_METHOD = "platt_oof_shrunk_v1_2026_11_29"
 # Status published for a market whose live slope is 0 (value probability = market no-vig).
 NO_SIGNAL_STATUS = "NO_SIGNAL_BEYOND_MARKET"
+
+# FG moneyline value probability relative to the market (2026-11-29,
+# docs/decisions/ADR_MODEL_FIXES_ROUND2.md, rule fg_moneyline_market):
+#     value = sigmoid(logit(market no-vig) + a * (logit(p_model) - logit(market no-vig)))
+# with p_model = Normal(public margin, sd) home win probability. Until 2026-11-29 the board's
+# FG moneyline edge was raw p_model minus the no-vig price, i.e. a = 1. Walk-forward OOF
+# 2019-22 against nflverse closing moneylines (1,100 games): a_hat 0.009 (se 0.145, 95% CI
+# -0.28 to 0.29), so the ADR_CALIBRATION_SHRINK positive-part rule gives a* = 0. On 2023-25
+# the a = 1 edge put 687 of 854 games at >= 0.02; they won 44.8% (-6.8% flat at the close),
+# and its log loss was 0.631 against 0.608 for the close.
+# Evidence: docs/evaluation/model_fixes_2026-11-29/fg_moneyline_market/results.json.
+# Rollback: CAL_MONEYLINE_MARKET a = 1.0. ``home_win_prob`` stays the stats-only Normal.
+CAL_MONEYLINE_MARKET = {"a": 0.0, "sd": 11.75}
+CAL_MONEYLINE_METHOD = "fg_ml_market_relative_oof_shrunk_v1_2026_11_29"
