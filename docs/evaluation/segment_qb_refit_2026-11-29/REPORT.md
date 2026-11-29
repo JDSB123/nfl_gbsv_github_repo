@@ -80,7 +80,9 @@ nflverse files are mutable. The sha256 values make drift detectable but do not p
 | Walk-forward MAE | 8 | 100 | 100 |
 
 All of these choices are within 0.003-0.015 points of each other in walk-forward error. The first
-16 games of 2015 have no prior game and are dropped, leaving 6,024 team rows for 2015-25.
+16 games of 2015 have no prior game and are dropped, leaving 6,024 team rows for 2015-25. A variable a team has not
+yet observed falls back to the league mean of rows dated strictly before the game. On this
+data that never happens (0 filled values, 0 games dropped).
 
 **Reproduction.** Committed hyperparameters, fit on 2015-25, compared with the committed
 coefficients:
