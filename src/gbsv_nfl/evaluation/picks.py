@@ -50,6 +50,7 @@ from gbsv_nfl.evaluation.stats_card_source import (
     load_published_board,
     overlay_stats_predictions,
 )
+from gbsv_nfl.models import stats_joint_coefs
 from gbsv_nfl.models.bakeoff import PRODUCTION_VARIANTS
 from gbsv_nfl.models.feature_policy import (
     MODEL_INPUT_POLICY_VERSION,
@@ -62,7 +63,9 @@ from gbsv_nfl.pipeline.board_pricing import (
     NO_SIGNAL_BEYOND_MARKET,
     NO_SIGNAL_REASON,
     has_market_signal,
+    market_anchored_prob,
     market_relative_prob,
+    platt_side_prob,
 )
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
@@ -1558,6 +1561,26 @@ def _build_pick_row(
     return row
 
 
+def _calibrated_stats_signal(
+    market: str, slope: float, mu: float, line: float, p_raw: float
+) -> float:
+    """The board's calibrated stats-only P(primary side | no push) for an FG regression cell.
+
+    Spread/total: slope-only Platt on the points edge (``stats_joint_coefs`` CAL_COVER /
+    CAL_OVER ``sd``), as ``board_preview`` prices it. Team totals: ``sigmoid(a * logit(p_raw))``
+    on the analytic probability, as ``board_preview_segments.calibrated_signal`` does (the slope
+    already includes the MC-to-analytic transfer factor).
+    """
+    if market == "spread":
+        sd = float(stats_joint_coefs.CAL_COVER["sd"])
+        return platt_side_prob(mu + line, {"a": slope, "b": 0.0, "sd": sd})
+    if market == "total":
+        sd = float(stats_joint_coefs.CAL_OVER["sd"])
+        return platt_side_prob(mu - line, {"a": slope, "b": 0.0, "sd": sd})
+    p = min(max(p_raw, 1e-4), 1 - 1e-4)
+    return 1.0 / (1.0 + math.exp(-(slope * math.log(p / (1 - p)))))
+
+
 def _build_regression_pick_row(
     base: dict[str, Any],
     *,
@@ -1637,6 +1660,17 @@ def _build_regression_pick_row(
     slope = prediction.get("calibration_slope")
     no_signal = isinstance(slope, (int, float)) and not has_market_signal(float(slope))
     projection_side: str | None = None
+    # A positive live slope prices the cell exactly like the board: the calibrated stats
+    # signal combined with the displayed book's no-vig on the log-odds scale. The raw Normal
+    # is kept only as a labelled diagnostic, so card and board edges agree in sign and size.
+    calibrated_p: float | None = None
+    if isinstance(slope, (int, float)) and has_market_signal(float(slope)):
+        calibrated_p = market_anchored_prob(
+            _calibrated_stats_signal(
+                config.market, float(slope), mu, quote.line, outcome.p_primary
+            ),
+            quote.p_primary,
+        )
     if no_signal:
         diff = mu + quote.line if config.market == "spread" else mu - quote.line
         if config.selection_mode == "home_away":
@@ -1655,7 +1689,13 @@ def _build_regression_pick_row(
         feature=feature,
         prediction=priced,
         quote=quote,
-        p_home=quote.p_primary if no_signal else outcome.p_primary,
+        p_home=(
+            quote.p_primary
+            if no_signal
+            else calibrated_p
+            if calibrated_p is not None
+            else outcome.p_primary
+        ),
         model_quality=model_quality,
         config=config,
         unlock_staking=unlock_staking,
@@ -1667,6 +1707,14 @@ def _build_regression_pick_row(
             calibration_slope=float(slope) if slope is not None else None,
             value_signal_status=NO_SIGNAL_BEYOND_MARKET,
             value_signal_unavailable_reason=NO_SIGNAL_REASON,
+            raw_normal_p_model_pick_diagnostic=round(raw, 6),
+        )
+    if calibrated_p is not None:
+        raw = outcome.p_primary if row["side"] in {"home", "over"} else 1.0 - outcome.p_primary
+        row.update(
+            calibration_slope=float(slope) if isinstance(slope, (int, float)) else None,
+            value_signal_status="CALIBRATED",
+            probability_combination="market_logit_plus_calibrated_stats_signal",
             raw_normal_p_model_pick_diagnostic=round(raw, 6),
         )
     row["model_mu"] = round(mu, 4)

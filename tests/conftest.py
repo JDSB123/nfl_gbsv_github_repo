@@ -82,6 +82,25 @@ def pre_shrink_calibration(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def shrunk_calibration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply what the pre-registered rules serve (slope 0) instead of the owner override.
+
+    Production serves the pre-shrink slopes again (owner override 2026-11-29, see
+    ADR_CALIBRATION_SHRINK). Tests of the slope-0 behaviour (value = market, edge 0, fire 1,
+    NO_SIGNAL_BEYOND_MARKET) opt in with this fixture, so that path stays covered for re-entry.
+    """
+    from gbsv_nfl.models import stats_joint_coefs
+    from gbsv_nfl.pipeline import board_preview_segments as seg
+
+    monkeypatch.setitem(stats_joint_coefs.CAL_COVER, "a", 0.0)
+    monkeypatch.setitem(stats_joint_coefs.CAL_OVER, "a", 0.0)
+    monkeypatch.setitem(stats_joint_coefs.CAL_MONEYLINE_MARKET, "a", 0.0)
+    monkeypatch.setitem(seg.SEGMENT_CALIBRATION, ("fg", "team_total"), (0.0, -0.0262))
+    monkeypatch.setitem(seg.SEGMENT_FIRE_THRESHOLDS, ("fg", "team_total"), None)
+    monkeypatch.setattr(seg, "SHRUNK_CALIBRATION", frozenset({("fg", "team_total")}))
+
+
+@pytest.fixture
 def pre_round2_fg_moneyline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Restore the FG moneyline value served before ADR_MODEL_FIXES_ROUND2 (2026-11-29).
 

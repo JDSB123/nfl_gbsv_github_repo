@@ -152,3 +152,27 @@ these values for the positive-slope mechanics tests.
 
 **Re-entry.** A slope can become positive again only through this rule: a re-estimate on
 training-season OOF rows that clears `z > 1.96` after shrinkage, with the evaluation committed.
+
+## Owner override (2026-11-29)
+
+The owner restored the pre-shrink slopes so the dashboard shows fire ratings again:
+- `CAL_COVER` a = 0.31386;
+- `CAL_OVER` a = 0.03268;
+- `SEGMENT_CALIBRATION` FG team total = 0.1062, with its fire thresholds;
+- `CAL_MONEYLINE_MARKET` a = 1.0.
+
+The live calibration label is `platt_walk_forward_2018_2022` again.
+
+**The evidence is unchanged.** The pre-registered rules still give slope 0, recorded in the
+results JSON and in the `*_SHRUNK` constants. On 2023-25, the restored ratings lost to the closing
+line:
+- cover, fire ≥ 2: 47.8% covered, −8.7% flat;
+- FG moneyline, edge ≥ 0.02: 44.8% won, −6.8% flat.
+
+The fire gate still marks these ratings research only. They are not validated against the market,
+and staking stays PASS.
+
+**Undoing the override.** Set the constants back to the `*_SHRUNK` values. The slope-0 behaviour
+stays covered by the `shrunk_calibration` test fixture.
+
+The QB-stack, segment-share and 1H/1Q moneyline decisions are not affected.
