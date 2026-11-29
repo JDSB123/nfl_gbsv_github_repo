@@ -24,6 +24,16 @@ from gbsv_nfl.evaluation.readiness_strict import ReadinessReport
 from gbsv_nfl.pipeline.board import BoardRunResult
 from gbsv_nfl.settings import get_settings
 
+# Test-only board identity: a READY response needs readiness and the card to name the
+# same board (BOARD_SNAPSHOT_MISMATCH otherwise).
+_TEST_BOARD_IDENTITY = {
+    "run_id": "test-only-board-run",
+    "generated_at_utc": "2026-09-09T11:00:00+00:00",
+    "board_sha256": None,
+}
+_READY_BOARD_EVIDENCE = {"board": {"identity": dict(_TEST_BOARD_IDENTITY)}}
+_CARD_BOARD_SOURCE = {"source_artifacts": {"board_identity": dict(_TEST_BOARD_IDENTITY)}}
+
 
 def _ready_report() -> ReadinessReport:
     return ReadinessReport(
@@ -35,7 +45,8 @@ def _ready_report() -> ReadinessReport:
             "serving_window": {
                 "start_utc": "2026-09-09T04:00:00+00:00",
                 "end_utc": "2026-09-09T12:00:00+00:00",
-            }
+            },
+            **_READY_BOARD_EVIDENCE,
         },
     )
 
@@ -233,6 +244,7 @@ def test_fetch_nfl_runs_paid_capture_when_configured(
     )
     mock_persist.return_value = 3
     mock_pick_card.return_value.payload = {
+        **_CARD_BOARD_SOURCE,
         "ready": True,
         "staking_policy": "PASS",
         "official_bet_count": 0,
@@ -310,6 +322,7 @@ def test_fetch_nfl_uses_unlock_staking_when_configured(
     )
     mock_persist.return_value = 3
     mock_pick_card.return_value.payload = {
+        **_CARD_BOARD_SOURCE,
         "ready": True,
         "staking_policy": "PASS",
         "staking_override_requested": True,
@@ -654,6 +667,7 @@ def test_nfl_picks_returns_dashboard_safe_payload_when_readiness_fails() -> None
             evidence={},
         )
         mock_card.return_value.payload = {
+            **_CARD_BOARD_SOURCE,
             "schema_version": "nfl-pick-card-v2",
             "generated_at_utc": datetime.now(UTC).isoformat(),
             "staking_policy": "PASS",
@@ -702,9 +716,10 @@ def test_picks_today_returns_research_card(
         generated_at_utc="2026-09-09T12:00:00+00:00",
         quote_date_utc="2026-09-09",
         blockers=(),
-        evidence={},
+        evidence=dict(_READY_BOARD_EVIDENCE),
     )
     mock_card.return_value.payload = {
+        **_CARD_BOARD_SOURCE,
         "staking_policy": "PASS",
         "official_bet_count": 0,
         "pick_count": 0,
@@ -745,9 +760,10 @@ def test_nfl_picks_returns_dashboard_safe_research_card(
         generated_at_utc="2026-09-09T12:00:00+00:00",
         quote_date_utc="2026-09-09",
         blockers=(),
-        evidence={},
+        evidence=dict(_READY_BOARD_EVIDENCE),
     )
     mock_card.return_value.payload = {
+        **_CARD_BOARD_SOURCE,
         "staking_policy": "PASS",
         "official_bet_count": 0,
         "pick_count": 0,
@@ -790,9 +806,10 @@ def test_picks_today_unlock_staking_propagates_to_builder(
         generated_at_utc="2026-09-09T12:00:00+00:00",
         quote_date_utc="2026-09-09",
         blockers=(),
-        evidence={},
+        evidence=dict(_READY_BOARD_EVIDENCE),
     )
     mock_card.return_value.payload = {
+        **_CARD_BOARD_SOURCE,
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "staking_policy": "ACTIVE",
         "official_bet_count": 1,
@@ -855,9 +872,10 @@ def test_nfl_picks_ready_path_keeps_staking_pass_and_dashboard_fields() -> None:
             generated_at_utc="2026-09-09T12:00:00+00:00",
             quote_date_utc="2026-09-09",
             blockers=(),
-            evidence={},
+            evidence=dict(_READY_BOARD_EVIDENCE),
         )
         mock_card.return_value.payload = {
+            **_CARD_BOARD_SOURCE,
             "schema_version": "nfl-pick-card-v2",
             "generated_at_utc": datetime.now(UTC).isoformat(),
             "staking_policy": "PASS",

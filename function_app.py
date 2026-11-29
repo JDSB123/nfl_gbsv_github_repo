@@ -43,6 +43,11 @@ from gbsv_nfl.evaluation.readiness_strict import (
     parse_required_targets_csv,
 )
 from gbsv_nfl.evaluation.snapshot_serving import serve_pick_card
+from gbsv_nfl.evaluation.stats_card_source import (
+    BoardSnapshot,
+    board_snapshot_mismatch,
+    load_board_snapshot,
+)
 
 # Install log redaction unconditionally at module import to prevent secrets
 # from appearing in logs, especially API keys from HTTP requests
@@ -529,10 +534,14 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
             status_code=503,
         )
 
+    # One read of the board this fetch just published: readiness certifies it and the
+    # card is built from it, so a concurrent refresh cannot split the two.
+    board_snapshot = load_board_snapshot(settings.gbsv_nfl_data_dir)
     try:
         readiness = evaluate_readiness(
             settings.gbsv_nfl_data_dir,
             thresholds=_hosted_readiness_thresholds(settings),
+            board=board_snapshot,
         )
     except (RuntimeError, ValueError) as error:
         # Fail closed when SQL store unavailable or observation timestamps invalid
@@ -567,8 +576,21 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
                 season=season,
                 lookahead_hours=lookahead_hours,
                 unlock_staking=settings.gbsv_nfl_unlock_staking,
+                board=board_snapshot,
             ).payload,
         }
+        mismatch = (
+            board_snapshot_mismatch(readiness.evidence, pick_card) if readiness.ready else None
+        )
+        if mismatch is not None:
+            logger.warning("%s", mismatch)
+            pick_card.update(
+                ready=False,
+                serving_status="DEGRADED_RESEARCH_ONLY",
+                blockers=[*(pick_card.get("blockers") or []), mismatch],
+                official_bet_count=0,
+                official_bets=[],
+            )
     except Exception as error:
         logger.exception(
             "Fetch succeeded but pick-card generation failed: %s: %s",
@@ -1013,7 +1035,15 @@ def _picks_response_uncached(
     readiness: ReadinessReport | None = None,
     observation_store: Any | None = None,
     now_utc: datetime | None = None,
+    board: BoardSnapshot | None = None,
 ) -> func.HttpResponse:
+    """Readiness-gated pick card for one request or one snapshot horizon.
+
+    The board is read once (or ``board`` is the snapshot the caller's ``readiness`` was
+    evaluated on) and the same snapshot feeds readiness and the card. A READY response
+    additionally requires the card's board identity to equal the one readiness
+    certified; otherwise the response fails closed (``BOARD_SNAPSHOT_MISMATCH``).
+    """
     settings = Settings()
     staking_policy = _staking_policy(settings)
     try:
@@ -1041,12 +1071,15 @@ def _picks_response_uncached(
             },
             status_code=status_code,
         )
+    if board is None:
+        board = load_board_snapshot(settings.gbsv_nfl_data_dir)
     try:
         if readiness is None:
             readiness_start = time.monotonic()
             readiness = evaluate_readiness(
                 settings.gbsv_nfl_data_dir,
                 thresholds=_hosted_readiness_thresholds(settings),
+                board=board,
             )
             if dashboard_safe:  # Snapshot path only
                 logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
@@ -1087,6 +1120,7 @@ def _picks_response_uncached(
                     ledger_records=ledger_records,
                     observation_store=observation_store,
                     now_utc=now_utc,
+                    board=board,
                 ).payload
                 logger.info("Card build (degraded) elapsed: %.1fs", time.monotonic() - card_start)
             except Exception as error:
@@ -1150,6 +1184,7 @@ def _picks_response_uncached(
             ledger_records=ledger_records,
             observation_store=observation_store,
             now_utc=now_utc,
+            board=board,
         ).payload
         if dashboard_safe:
             logger.info("Card build (ready) elapsed: %.1fs", time.monotonic() - card_start)
@@ -1173,6 +1208,36 @@ def _picks_response_uncached(
                 ],
             },
             status_code=status_code,
+        )
+    # Defensive: never claim READY for a card built from a different board than the one
+    # readiness certified (e.g. a caller-supplied readiness without its board snapshot).
+    mismatch = board_snapshot_mismatch(readiness.evidence, card)
+    if mismatch is not None:
+        logger.warning("%s", mismatch)
+        if dashboard_safe:
+            return _json_response(
+                {
+                    "ready": True,
+                    "ready_semantics": "card_published",
+                    "staking_ready": False,
+                    "serving_status": "DEGRADED_RESEARCH_ONLY",
+                    "staking_blockers": [mismatch],
+                    "warnings": [mismatch],
+                    **card,
+                    "official_bet_count": 0,
+                    "official_bets": [],
+                }
+            )
+        return _json_response(
+            {
+                "ready": False,
+                "staking_policy": staking_policy,
+                "official_bet_count": 0,
+                "pick_count": 0,
+                "picks": [],
+                "blockers": [mismatch],
+            },
+            status_code=503,
         )
     # Readiness passed (unvalidated optional targets excluded). Staking is still PASS:
     # no CLV promotion and no sizing/exposure/kill-switch policy, so staking stays not
@@ -1564,8 +1629,12 @@ def _build_picks_snapshot_with_ledger_records(
     readiness: ReadinessReport | None = None,
     observation_store: Any | None = None,
     now_utc: datetime | None = None,
+    board: BoardSnapshot | None = None,
 ) -> bytes | None:
-    """Build snapshot with shared ledger records, preserving readiness gates (timer only)."""
+    """Build snapshot with shared ledger records, preserving readiness gates (timer only).
+
+    ``board`` is the snapshot ``readiness`` was evaluated on; every horizon gets the same.
+    """
     from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS
     
     lookahead_hours = int(key[1]) if key[1] else DEFAULT_LOOKAHEAD_HOURS
@@ -1584,8 +1653,9 @@ def _build_picks_snapshot_with_ledger_records(
             readiness=readiness,
             observation_store=observation_store,
             now_utc=now_utc,
+            board=board,
         )
-        
+
         if response.status_code != 200:
             logger.warning(
                 "Snapshot build for key=%s failed with status %d",
@@ -1729,6 +1799,10 @@ def _rebuild_picks_snapshots_locked(settings: Settings) -> dict[str, Any]:
         )
         ledger_records_for_horizons = None
 
+    # One board read per run: readiness and all three horizons use this snapshot, so a
+    # board refresh mid-run cannot make readiness certify one board while a card serves
+    # another (each card also re-checks its board identity before claiming READY).
+    board_snapshot = load_board_snapshot(settings.gbsv_nfl_data_dir)
     # Lookahead only changes the pick card, not the serving-window SQL scan.
     # Evaluate readiness once so a cold JSON_VALUE aggregation is not paid 3x.
     shared_readiness: ReadinessReport | None = None
@@ -1737,6 +1811,7 @@ def _rebuild_picks_snapshots_locked(settings: Settings) -> dict[str, Any]:
         shared_readiness = evaluate_readiness(
             settings.gbsv_nfl_data_dir,
             thresholds=_hosted_readiness_thresholds(settings),
+            board=board_snapshot,
         )
         logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
         if getattr(shared_readiness, "ready", True) is False:
@@ -1781,6 +1856,7 @@ def _rebuild_picks_snapshots_locked(settings: Settings) -> dict[str, Any]:
                 readiness=shared_readiness,
                 observation_store=shared_store,
                 now_utc=card_now if shared_store is not None else None,
+                board=board_snapshot,
             )
             horizon_elapsed = time.monotonic() - horizon_started
             results["horizons"][label] = {
