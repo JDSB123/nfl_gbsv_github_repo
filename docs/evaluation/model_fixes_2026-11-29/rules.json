@@ -1,0 +1,124 @@
+{
+  "id": "model_fixes_round2_v1_2026_11_29",
+  "adr": "docs/decisions/ADR_MODEL_FIXES_ROUND2.md",
+  "committed_before_test_scoring": true,
+  "z_crit": 1.959963984540054,
+  "standard_error": "max(iid paired SE, cluster-robust SE by (season, week) with G/(G-1))",
+  "train_seasons": [
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+  ],
+  "test_seasons": [
+    2023,
+    2024,
+    2025
+  ],
+  "inputs": "pregame FG replay bt_pregame_2016..2025, nflverse games.csv, nflverse pbp 2015-2025 (1H/1Q outcomes, segment-ridge features); closing lines and prices define events and benchmarks only, never model inputs",
+  "pre_round2_values": {
+    "MARGIN_STACK": {
+      "intercept": 0.644964,
+      "margin": 0.954268,
+      "qb_diff": 6.230461
+    },
+    "TOTAL_STACK": {
+      "intercept": 26.882434,
+      "total": 0.406899,
+      "qb_sum": 9.836012,
+      "backup_sum": -2.159153
+    },
+    "SEGMENT_PARAMS": {
+      "1h": [
+        0.5244,
+        0.4866,
+        6.901,
+        6.727,
+        -0.149
+      ],
+      "1q": [
+        0.2052,
+        0.1861,
+        4.45,
+        4.221,
+        -0.164
+      ],
+      "fg": [
+        1.0,
+        1.0,
+        9.466,
+        9.285,
+        0.051
+      ]
+    },
+    "SEGMENT_ML_MC_SLOPE": {
+      "1h": 0.0601,
+      "1q": 0.1569
+    },
+    "SEGMENT_ML_MC_TO_ANALYTIC_BETA": {
+      "1h": 0.9909,
+      "1q": 1.0194
+    },
+    "FG_ML_MARKET_SLOPE": 1.0
+  },
+  "rules": {
+    "qb_stack": {
+      "order": 1,
+      "targets": [
+        "stats_qb_adjust.MARGIN_STACK",
+        "stats_qb_adjust.TOTAL_STACK"
+      ],
+      "candidates": {
+        "committed": "PRE_ROUND2 stack",
+        "drop": "serve the base projection (margin: stacked; total: v3_total)",
+        "refit_oof": "OLS with intercept on out-of-fold joint bases (joint_refit.refit)"
+      },
+      "training_rows": {
+        "margin": "nested walk-forward stacked margin cal_stacked, seasons 2019-22",
+        "total": "out-of-fold v3 total oof_total, seasons 2018-22"
+      },
+      "evaluation": "MAE vs the final result/total on the out-of-fold seasons after the first (margin 2020-22, total 2019-22); refit_oof scored walk-forward (season Y fit on out-of-fold rows of earlier seasons only)",
+      "decision": "a candidate K in {committed, refit_oof} qualifies if mean(|err_K| - |err_drop|) + z_crit * se < 0; none qualifies -> drop; otherwise the qualifying candidate with the lower MAE (tie -> committed)",
+      "served": "drop -> identity stack; committed -> PRE_ROUND2; refit_oof -> OLS on all out-of-fold rows (margin 2019-22, total 2018-22)",
+      "test": "2023-25 once: MAE of each candidate on the replayed committed base (production's base); report only"
+    },
+    "segment_shares": {
+      "order": 2,
+      "targets": [
+        "board_preview_segments.SEGMENT_PARAMS 1h/1q shares"
+      ],
+      "projection": "served FG projection after rule 1 on the pregame replay; home = (total + margin) / 2, away = (total - margin) / 2",
+      "candidate": "ratio-of-means shares per side on train seasons 2016-22; residual SDs and rho stay at PRE_ROUND2",
+      "test": "2023-25 once, per segment: paired discrete-Normal NLL (candidate - committed) for home, away, margin, total; margin bias (actual - mean)",
+      "decision": "adopt a segment's candidate shares unless any paired NLL diff > z_crit * se, or |margin bias candidate| > |margin bias committed| + z_crit * se(margin bias candidate)",
+      "served": "adopted -> candidate shares rounded to 4 dp; else PRE_ROUND2 shares"
+    },
+    "segment_ml_outcome_calibration": {
+      "order": 3,
+      "targets": [
+        "board_preview_segments 1h/1q moneyline stats-only probability"
+      ],
+      "p_raw": "production analytic P(home leads | not tied) = cover_probs(pred_home - pred_away, sigma_margin(PRE_ROUND2 SDs), 0.0) from the segment ridge (halflife 6, alpha h1 100 / q1 1000)",
+      "training_rows": "walk-forward out-of-fold ridge predictions 2017-22 (season S fit on 2015..S-1); ties excluded",
+      "estimate": "slope-only sigmoid(a * logit(p_raw)); a* = calibration_shrink positive-part shrink of a_hat with se = max(Fisher, (season, week) cluster)",
+      "test": "2023-25 once with the ridge fit on 2015-22: paired per-game log loss of sigmoid(a* logit p) minus the committed sigmoid(a_mc * beta * logit p)",
+      "decision": "adopt per segment iff mean diff + z_crit * se < 0",
+      "served": "adopted -> analytic slope a* (rounded 4 dp) for the stats-only probability only; the market-combination slope and the 1H/1Q edge gate are unchanged"
+    },
+    "fg_moneyline_market": {
+      "order": 4,
+      "targets": [
+        "FG moneyline value probability and edge"
+      ],
+      "p_model": "Normal(served margin after rule 1, 11.75) home win probability",
+      "p_close": "two-way no-vig of nflverse home_moneyline / away_moneyline",
+      "training_rows": "out-of-fold rows with cal_stacked (2019-22); ties and games without both moneylines excluded",
+      "estimate": "P(home win) = sigmoid(logit(p_close) + a * (logit(p_model) - logit(p_close))) by MLE; se = max(Fisher, (season, week) cluster); a* = max(0, a_hat) * max(0, 1 - (z_crit * se / a_hat)^2)",
+      "served": "a* (rounded 5 dp); a* = 0 -> value probability = market no-vig, edge 0, fire 1, NO_SIGNAL_BEYOND_MARKET",
+      "test": "2023-25 once: log loss/Brier of market, raw model (a = 1, the pre-round-2 value) and a*; games at edge >= 0.02 / 0.03, hit rate and flat ROI at the close"
+    }
+  }
+}
