@@ -158,7 +158,7 @@ def test_incomplete_board_identities_never_match() -> None:
     now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     full = board_identity(_board("X", now))
     no_hash = {**full, "board_sha256": None}
-    incomplete = [
+    incomplete: list[dict[str, Any]] = [
         {},
         {"run_id": None, "generated_at_utc": None, "board_sha256": None},
         {"run_id": None, "generated_at_utc": now.isoformat(), "board_sha256": None},
