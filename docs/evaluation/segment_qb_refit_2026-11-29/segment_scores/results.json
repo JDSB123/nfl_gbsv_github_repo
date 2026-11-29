@@ -262,6 +262,8 @@
       }
     },
     "games_dropped_no_prior_game": 16,
+    "games_dropped_no_pregame_value": 0,
+    "pregame_fallback_values_used": 0,
     "n_team_rows": {
       "holdout_train": 4314,
       "production_train": 6024

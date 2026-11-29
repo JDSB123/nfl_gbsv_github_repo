@@ -124,21 +124,33 @@ def raw_means(rows: Iterable[TeamGameRow]) -> dict[str, float]:
 
 
 def pregame_features(
-    rows: Iterable[TeamGameRow], halflife: float, fallback: Mapping[str, float]
+    rows: Iterable[TeamGameRow],
+    halflife: float,
+    fallback: Mapping[str, float] | None = None,
+    *,
+    stats: dict[str, int] | None = None,
 ) -> dict[tuple[str, str], np.ndarray[Any, Any]]:
     """(game_id, team) -> EWMA features over that team's earlier games (``VARS`` order).
 
     Same weights as production ``segment_scores.team_features(rows, game_date)``: the latest
-    earlier game has weight 1, each older game ``0.5 ** (1 / halflife)`` times the next, missing
-    values are skipped, and a variable the team never observed falls back to ``fallback``. A
-    team's first game has no entry (production returns no features for it either).
+    earlier game has weight 1, each older game ``0.5 ** (1 / halflife)`` times the next, and
+    missing values are skipped. A team's first game has no entry (production returns no
+    features for it either).
+
+    A variable the team never observed before the game falls back to ``fallback`` when given
+    (production parity: the committed ``raw_means``). Without it, the fallback is point in
+    time: the league mean of that variable over all rows dated strictly before the game, or NaN
+    if there is none (``build_design`` then drops the game). ``stats`` counts fallback uses.
     """
     decay = 0.5 ** (1.0 / halflife)
-    fill = np.array([float(fallback[v]) for v in VARS])
+    rows = list(rows)
+    fixed = None if fallback is None else np.array([float(fallback[v]) for v in VARS])
+    league = _league_means_before(rows) if fixed is None else {}
     by_team: dict[str, list[TeamGameRow]] = {}
     for r in rows:
         by_team.setdefault(str(r[2]), []).append(r)
     out: dict[tuple[str, str], np.ndarray[Any, Any]] = {}
+    used = 0
     for team, games in by_team.items():
         games.sort(key=lambda r: (str(r[0]), str(r[1])))
         num = np.zeros(len(VARS))
@@ -148,6 +160,8 @@ def pregame_features(
             if last_date is not None and str(r[0]) == last_date:
                 raise ValueError(f"{team} has two games dated {last_date}")
             if last_date is not None:
+                fill = fixed if fixed is not None else league[str(r[0])]
+                used += int(np.sum(den == 0))
                 out[(str(r[1]), team)] = np.where(den > 0, num / np.where(den > 0, den, 1), fill)
             x = np.array([np.nan if v is None else float(v) for v in r[3:]], dtype=float)
             seen = ~np.isnan(x)
@@ -156,6 +170,26 @@ def pregame_features(
             num[seen] += x[seen]
             den[seen] += 1.0
             last_date = str(r[0])
+    if stats is not None:
+        stats["fallback_values_used"] = stats.get("fallback_values_used", 0) + used
+    return out
+
+
+def _league_means_before(rows: Sequence[TeamGameRow]) -> dict[str, np.ndarray[Any, Any]]:
+    """date -> league mean of each variable over rows dated strictly before it (NaN if none)."""
+    by_date: dict[str, list[TeamGameRow]] = {}
+    for r in rows:
+        by_date.setdefault(str(r[0]), []).append(r)
+    total = np.zeros(len(VARS))
+    count = np.zeros(len(VARS))
+    out: dict[str, np.ndarray[Any, Any]] = {}
+    for date in sorted(by_date):
+        out[date] = np.where(count > 0, total / np.where(count > 0, count, 1), np.nan)
+        for r in by_date[date]:
+            x = np.array([np.nan if v is None else float(v) for v in r[3:]], dtype=float)
+            seen = ~np.isnan(x)
+            total[seen] += x[seen]
+            count[seen] += 1.0
     return out
 
 
@@ -168,6 +202,7 @@ class Design:
     season: np.ndarray[Any, Any]
     game_id: np.ndarray[Any, Any]
     dropped_no_history: int
+    dropped_unsupported: int = 0
 
     def rows(self, seasons: Iterable[int]) -> np.ndarray[Any, Any]:
         out: np.ndarray[Any, Any] = np.isin(self.season, list(seasons))
@@ -182,11 +217,14 @@ def build_design(
     ys: dict[str, list[float]] = {seg: [] for seg in SEGMENTS}
     seasons: list[int] = []
     gids: list[str] = []
-    dropped = 0
+    dropped = unsupported = 0
     for g in outcomes.itertuples(index=False):
         fh, fa = features.get((g.game_id, g.home)), features.get((g.game_id, g.away))
         if fh is None or fa is None:
             dropped += 1
+            continue
+        if np.isnan(fh).any() or np.isnan(fa).any():
+            unsupported += 1
             continue
         for off, de, home, side in ((fh, fa, 1.0, "h"), (fa, fh, 0.0, "a")):
             xs.append(np.append(np.column_stack([off, de]).ravel(), home))
@@ -200,6 +238,7 @@ def build_design(
         np.asarray(seasons, dtype=int),
         np.asarray(gids, dtype=object),
         dropped,
+        unsupported,
     )
 
 
@@ -337,6 +376,7 @@ class SegmentScoreRefit:
     committed_protocol_fits: dict[str, SegmentFit]
     raw_means: dict[str, float]
     holdout_raw_means: dict[str, float]
+    fallback_values_used: int
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -348,12 +388,17 @@ def refit(
     rows = [r for r in rows if int(str(r[1])[:4]) >= config.feature_first_season]
     train_rows = [r for r in rows if int(str(r[1])[:4]) in config.production_train_seasons]
     means = raw_means(train_rows)
-    # Fallback for a variable a team never observed: holdout-train-season means only, so no
-    # later season leaks into earlier features (in practice the fallback is almost never used).
-    fallback = raw_means(r for r in rows if int(str(r[1])[:4]) in config.holdout_train_seasons)
+    # Raw means of the holdout train seasons, for the holdout coefficients file only. Features
+    # never use them: a variable a team has not observed yet falls back to the league mean of
+    # rows dated strictly before the game (point in time).
+    holdout_means = raw_means(r for r in rows if int(str(r[1])[:4]) in config.holdout_train_seasons)
     committed_hl = float(COEFS["halflife_games"])
     halflives = sorted({*config.halflives, committed_hl})
-    designs = {h: build_design(outcomes, pregame_features(rows, h, fallback)) for h in halflives}
+    fallback_stats: dict[float, dict[str, int]] = {h: {} for h in halflives}
+    designs = {
+        h: build_design(outcomes, pregame_features(rows, h, stats=fallback_stats[h]))
+        for h in halflives
+    }
     cv = walk_forward({h: designs[h] for h in config.halflives}, config)
     halflife, alphas = select(cv, config)
     d = designs[halflife]
@@ -378,7 +423,8 @@ def refit(
         production_fits,
         committed_protocol_fits,
         means,
-        fallback,
+        holdout_means,
+        fallback_stats[halflife].get("fallback_values_used", 0),
     )
     result.metrics = _metrics(result, d, d_committed)
     return result
@@ -445,6 +491,8 @@ def _metrics(r: SegmentScoreRefit, d: Design, dc: Design) -> dict[str, Any]:
             "alpha": {s: COEFS["segments"][s]["alpha"] for s in SEGMENTS},
         },
         "games_dropped_no_prior_game": d.dropped_no_history,
+        "games_dropped_no_pregame_value": d.dropped_unsupported,
+        "pregame_fallback_values_used": r.fallback_values_used,
         "n_team_rows": {
             "holdout_train": int(train.sum()),
             "production_train": int(d.rows(cfg.production_train_seasons).sum()),

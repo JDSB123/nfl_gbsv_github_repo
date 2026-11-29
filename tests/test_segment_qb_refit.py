@@ -9,6 +9,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -596,3 +597,105 @@ def test_qb_oof_fit_and_leak_guards() -> None:
         qb_adjust_refit.QbAdjustConfig(train_seasons=(2016, 2023))
     with pytest.raises(ValueError, match="too few rows"):
         qb_adjust_refit.fit_ols(frame.iloc[:2], qb_adjust_refit.MARGIN_INPUTS, "result")
+
+
+# ----------------------------------------------------------------- review fixes
+def test_load_replay_rejects_rows_without_model_id(tmp_path: Path) -> None:
+    for i, blank in enumerate((None, "", "  ")):
+        season = 2030 + i
+        table = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2"],
+                "model_id": ["stats_ensemble_v5_joint", blank],
+                "mode": ["pregame", "pregame"],
+            }
+        )
+        table.to_csv(tmp_path / f"bt_pregame_{season}.csv", index=False)
+        with pytest.raises(ValueError, match="no model_id"):
+            refit_common.load_replay(tmp_path, "pregame", [season])
+
+
+def test_publish_dir_restores_previous_artifacts_if_the_swap_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "pub"
+    out.mkdir()
+    (out / "results.json").write_text('{"old": true}')
+    real = os.replace
+
+    def flaky(src: Any, dst: Any) -> None:
+        if Path(src).name.startswith(".pub.") and ".old." not in Path(src).name:
+            raise OSError("simulated rename failure")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    with pytest.raises(OSError, match="simulated"):
+        refit_common.publish_dir(out, {"results.json": {"new": True}})
+    assert json.loads((out / "results.json").read_text()) == {"old": True}
+    assert [p.name for p in tmp_path.iterdir()] == ["pub"]  # no stage or backup left behind
+
+
+def test_pregame_fallback_is_point_in_time() -> None:
+    rows, games = _synthetic_rows(range(2020, 2021))
+    passr = 3 + segment_scores.VARS.index("passr")
+    # AAA reports no passr up to and including its 3rd game, so its pregame passr for that
+    # game must fall back to the league mean of rows dated strictly before it.
+    aaa = sorted(str(r[0]) for r in rows if r[2] == "AAA")
+    rows = [
+        (*r[:passr], None, *r[passr + 1 :]) if r[2] == "AAA" and str(r[0]) <= aaa[2] else r
+        for r in rows
+    ]
+    target = next(r for r in rows if r[2] == "AAA" and str(r[0]) == aaa[2])
+    stats: dict[str, int] = {}
+    base = segment_score_refit.pregame_features(rows, 6.0, stats=stats)
+    assert stats["fallback_values_used"] >= 2
+    prior = [float(r[passr]) for r in rows if str(r[0]) < aaa[2] and r[passr] is not None]
+    got = base[(str(target[1]), "AAA")][segment_scores.VARS.index("passr")]
+    assert got == pytest.approx(float(np.mean(prior)))
+    # Changing every observation dated on/after the target date changes no feature of a game
+    # on/before that date, including the fallback.
+    later = [
+        (r[0], r[1], r[2], *[None if v is None else 999.0 for v in r[3:]])
+        if str(r[0]) >= aaa[2]
+        else r
+        for r in rows
+    ]
+    after = segment_score_refit.pregame_features(later, 6.0)
+    dates = dict(zip(games["game_id"], games["gameday"], strict=True))
+    checked = 0
+    for key, value in base.items():
+        if dates[key[0]] <= aaa[2]:
+            np.testing.assert_array_equal(after[key], value)
+            checked += 1
+    assert checked > 0
+
+
+def test_games_without_any_pregame_value_are_dropped_and_counted() -> None:
+    rows, games = _synthetic_rows(range(2020, 2021))
+    passr = 3 + segment_scores.VARS.index("passr")
+    first_dates = sorted({str(r[0]) for r in rows})[:2]
+    # Nobody reports passr on the first two dates: there is no earlier league value either.
+    rows = [(*r[:passr], None, *r[passr + 1 :]) if str(r[0]) in first_dates else r for r in rows]
+    feats = segment_score_refit.pregame_features(rows, 6.0)
+    outcomes = refit_common.segment_outcomes(rows, games, [2020])
+    design = segment_score_refit.build_design(outcomes, feats)
+    assert design.dropped_unsupported > 0
+    assert not np.isnan(design.x).any()
+
+
+def test_close_benchmark_uses_available_quotes_only() -> None:
+    frame = _qb_frame()
+    frame.loc[frame.index[-5:], "spread_line"] = np.nan
+    frame["total_line"] = np.nan
+    test = frame[frame["season"] >= 2023]
+    out = qb_adjust_refit.evaluate(
+        test, "stacked", "v3_total", {"committed_stack": qb_adjust_refit.committed()}
+    )
+    assert out["n_games"] == len(test)
+    assert out["close_n_games"] == {"margin": len(test) - 5, "total": 0}
+    assert out["total_mae"]["close"] is None
+    have = test["spread_line"].notna()
+    want = float(np.mean(np.abs(test["spread_line"][have] - test["result"][have])))
+    assert out["margin_mae"]["close"] == pytest.approx(want, abs=1e-4)
+    assert not math.isnan(out["margin_mae"]["base"])
+    json.dumps(out, allow_nan=False)  # publishable

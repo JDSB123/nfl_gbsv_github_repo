@@ -130,6 +130,10 @@
       "refit_stack": 10.2882,
       "close": 10.1199
     },
+    "close_n_games": {
+      "margin": 855,
+      "total": 855
+    },
     "paired_mae_diff_vs_base": {
       "margin": {
         "committed_stack": {
@@ -168,6 +172,10 @@
       "refit_stack_committed_base": 10.2715,
       "refit_stack_oof_base": 10.3229,
       "close": 10.1199
+    },
+    "close_n_games": {
+      "margin": 855,
+      "total": 855
     },
     "paired_mae_diff_vs_base": {
       "margin": {

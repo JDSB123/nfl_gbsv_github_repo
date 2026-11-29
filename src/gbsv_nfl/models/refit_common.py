@@ -69,7 +69,12 @@ def publish_dir(
         if out.exists():
             old = out.with_name(f".{out.name}.old.{os.getpid()}")
             os.replace(out, old)
-        os.replace(stage, out)
+        try:
+            os.replace(stage, out)
+        except BaseException:
+            if old is not None:  # put the previous artifacts back where readers expect them
+                os.replace(old, out)
+            raise
         if old is not None:
             shutil.rmtree(old)
     except BaseException:
@@ -110,7 +115,13 @@ def load_replay(bt: Path, mode: str, seasons: Sequence[int]) -> tuple[pd.DataFra
     if missing:
         raise ValueError(f"missing replay tables: {missing}")
     table = pd.concat([pd.read_csv(p) for p in paths], ignore_index=True)
-    model_ids = sorted(table["model_id"].dropna().unique())
+    ids = table["model_id"]
+    blank = ids.isna() | (ids.astype(str).str.strip() == "")
+    if blank.any():
+        raise ValueError(
+            f"replay rows are not all on the joint path: {int(blank.sum())} rows have no model_id"
+        )
+    model_ids = sorted(str(m) for m in ids.unique())
     if model_ids != ["stats_ensemble_v5_joint"]:
         raise ValueError(f"replay rows are not all on the joint path: {model_ids}")
     if set(table["mode"]) != {mode}:

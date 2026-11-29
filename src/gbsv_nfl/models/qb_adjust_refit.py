@@ -102,6 +102,19 @@ def _mae(pred: Any, actual: Any) -> float:
     return round(float(np.mean(np.abs(np.asarray(pred, float) - np.asarray(actual, float)))), 4)
 
 
+def _close_mae(line: Any, actual: Any) -> tuple[float | None, int]:
+    """Closing-line MAE over the games that have a close (None if none), and that count.
+
+    Only the market benchmark is restricted; model MAEs keep every test game.
+    """
+    q = np.asarray(line, dtype=float)
+    y = np.asarray(actual, dtype=float)
+    have = ~np.isnan(q)
+    if not have.any():
+        return None, 0
+    return _mae(q[have], y[have]), int(have.sum())
+
+
 def committed_matches_replay(frame: pd.DataFrame) -> dict[str, float]:
     """Max |committed stack applied to the replay inputs - the replay's served value| (the replay
     rounds served values to 0.001 / 0.01)."""
@@ -127,14 +140,16 @@ def evaluate(
     for name, (ms, ts) in stacks.items():
         preds_m[name] = apply(ms, test, m_inputs)
         preds_t[name] = apply(ts, test, t_inputs)
-    margin = {k: _mae(v, test["result"]) for k, v in preds_m.items()}
-    total = {k: _mae(v, test["total"]) for k, v in preds_t.items()}
-    margin["close"] = _mae(test["spread_line"], test["result"])
-    total["close"] = _mae(test["total_line"], test["total"])
+    margin: dict[str, float | None] = {k: _mae(v, test["result"]) for k, v in preds_m.items()}
+    total: dict[str, float | None] = {k: _mae(v, test["total"]) for k, v in preds_t.items()}
+    close_m, n_close_m = _close_mae(test["spread_line"], test["result"])
+    close_t, n_close_t = _close_mae(test["total_line"], test["total"])
+    margin["close"], total["close"] = close_m, close_t
     return {
         "n_games": len(test),
         "margin_mae": margin,
         "total_mae": total,
+        "close_n_games": {"margin": n_close_m, "total": n_close_t},
         "paired_mae_diff_vs_base": {
             "margin": _paired(preds_m, test["result"]),
             "total": _paired(preds_t, test["total"]),
