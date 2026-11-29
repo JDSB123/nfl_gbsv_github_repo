@@ -324,6 +324,22 @@ def test_live_board_publishes_no_edge_fire_or_lean_with_zero_slopes() -> None:
         assert rating["label"] == "Not rated: model adds no information beyond the market price"
 
 
+def test_team_total_no_signal_read_from_flattened_status_next_to_fg_dict() -> None:
+    """The FG dict holds spread/total only; team totals use their flattened fields."""
+    from gbsv_nfl.pipeline.board_fire import no_market_signal
+
+    row = {
+        "value_signal_status": {"spread": NO_SIGNAL_BEYOND_MARKET, "total": "CALIBRATED"},
+        "home_team_total_value_signal_status": NO_SIGNAL_BEYOND_MARKET,
+        "away_team_total_value_signal_status": "CALIBRATED",
+    }
+    assert no_market_signal(row, "spread")
+    assert not no_market_signal(row, "total")
+    assert no_market_signal(row, "home_team_total")
+    assert not no_market_signal(row, "away_team_total")
+    assert not no_market_signal({"value_signal_status": {}}, "home_team_total")
+
+
 def test_fg_team_total_block_has_no_edge_with_zero_slope() -> None:
     tt = {
         "line": 24.5,

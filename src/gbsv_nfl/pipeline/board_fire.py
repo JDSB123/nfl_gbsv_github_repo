@@ -118,8 +118,10 @@ def _num(value: Any) -> float | None:
 
 def no_market_signal(row: dict[str, Any], market: str) -> bool:
     """True when the row says this market's live calibration slope is 0 (value P = market P)."""
+    # The FG preview's dict covers spread and total only; team totals publish flattened
+    # ``{side}_team_total_value_signal_status`` fields, so fall back to those.
     status = row.get("value_signal_status")
-    if isinstance(status, dict):
+    if isinstance(status, dict) and market in status:
         return status.get(market) == NO_SIGNAL_BEYOND_MARKET
     return row.get(f"{market}_value_signal_status") == NO_SIGNAL_BEYOND_MARKET
 
