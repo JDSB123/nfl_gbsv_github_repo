@@ -166,6 +166,8 @@ def _write_artifacts(
 ) -> None:
     pipeline_dir = data_dir / "pipeline" / "2026-09-09"
     pipeline_dir.mkdir(parents=True, exist_ok=True)
+    if pipeline_manifest is None:  # artifacts without a manifest are ignored
+        pipeline_manifest = {"season": 2026, "run_completed_utc": NOW.isoformat()}
     features = features or [
         {
             "game_id": "game-1",
@@ -861,6 +863,9 @@ def test_non_object_artifact_row_is_ignored(mock_schedules: object, tmp_path: Pa
     pipeline_dir.mkdir(parents=True)
     (pipeline_dir / "features.json").write_text(json.dumps([{"game_id": "game-1"}]))
     (pipeline_dir / "predictions.json").write_text(json.dumps([{"game_id": "game-1"}, 7]))
+    (pipeline_dir / "pipeline_run.json").write_text(
+        json.dumps({"season": 2026, "run_completed_utc": NOW.isoformat()})
+    )
     mock_schedules.return_value.fetch.return_value.records = (_record(),)  # type: ignore[attr-defined]
 
     card = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
@@ -1344,11 +1349,14 @@ def test_card_projects_from_board_stats_score_not_market_family(
         ],
     )
     board = {
+        "primary_output": "stats_ensemble_v5_joint",
+        "generated_at_utc": NOW.isoformat(),
         "games": [
             {
                 "game": {"game_id": "game-1"},
                 "preview": {
                     "model_id": "stats_ensemble_v5_joint",
+                    "market_inputs_used": False,
                     "predicted_home_score": 26.0,
                     "predicted_away_score": 20.0,
                     "segments": {

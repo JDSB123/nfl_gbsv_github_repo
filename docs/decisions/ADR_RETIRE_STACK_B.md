@@ -43,8 +43,21 @@ for Stack A's own reproducible fit.
 - **1H/1Q segments** count as stats-sourced only when the game projection is a stats model too.
 - **Board rows pass a policy gate on the board's own input rule**
   (`market_inputs_used is False`). The Stack B artifact policy still applies to any other row.
-- **Retained Stack B artifacts are optional.** Missing, stale, future-dated, wrong-season or
-  malformed artifacts are ignored. The reason goes in `source_artifacts.pipeline_artifact_status`
+  - The board preview now publishes the stats model's `market_inputs_used` flag unchanged.
+    The overlay passes it through unchanged too, so a missing or non-boolean flag is never
+    served or counted by readiness.
+  - A board built before this change has no flag, so it serves nothing until the deploy's
+    board rebuild, which runs minutes later.
+- **The card gates on the board's validity** (`board_validity_problem`, shared with
+  readiness). A board that is missing, stale, future-dated or not from a stats model serves no
+  cells, and the reason is published in `source_artifacts.board_status`.
+- **The board is published atomically** (temp file plus rename), so readers never see a
+  truncated board.
+- **Stack B CLV and closing-line values become provenance only**
+  (`artifact_clv` / `artifact_close_line`). CLV for board projections is tracked in the bet
+  ledger.
+- **Retained Stack B artifacts are optional.** Missing, stale, future-dated, wrong-season,
+  manifestless, unreadable or malformed artifacts are ignored. The reason goes in `source_artifacts.pipeline_artifact_status`
   and `model_diagnostics.pipeline.artifact_status`; they never fail the card.
 - **Readiness** requires:
   - fresh odds (unchanged);

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -135,8 +136,12 @@ def _f(value: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
-def load_published_board(data_dir: Path) -> dict[str, Any]:
-    """Published board (local copy, else the blob the board run writes); {} if unavailable."""
+def load_published_board_with_error(data_dir: Path) -> tuple[dict[str, Any], str | None]:
+    """Published board (local copy, else the blob the board run writes) and the load error.
+
+    Returns ``({}, reason)`` when the board is missing, unreadable or not a JSON object, so
+    callers fail closed and can still report why.
+    """
     path = data_dir / "predictions" / "latest.json"
     try:
         if path.is_file():
@@ -146,10 +151,50 @@ def load_published_board(data_dir: Path) -> dict[str, Any]:
 
             container = open_container()
             raw = container.download_blob("predictions/latest.json") if container else None
-            loaded = json.loads(raw) if raw else {}
-    except Exception:  # an unreadable board is the same as no board; callers fail closed
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
+            if not raw:
+                return {}, "no published board (predictions/latest.json)"
+            loaded = json.loads(raw)
+    except Exception as error:  # an unreadable board is no board; callers fail closed
+        return {}, f"published board unreadable: {type(error).__name__}: {error}"
+    if not isinstance(loaded, dict):
+        return {}, "published board is not a JSON object"
+    return loaded, None
+
+
+def load_published_board(data_dir: Path) -> dict[str, Any]:
+    """Published board; {} if unavailable (see ``load_published_board_with_error``)."""
+    return load_published_board_with_error(data_dir)[0]
+
+
+STATS_BOARD_PREFIX = "stats_"
+
+
+def board_validity_problem(
+    board: dict[str, Any], now: datetime, max_age_hours: int
+) -> str | None:
+    """Why this board must not be served (None when it may be): no or invalid
+    ``generated_at_utc``, generated in the future or more than ``max_age_hours`` ago, or a
+    primary output that is not a stats model. Shared by readiness and the pick card."""
+    if not board:
+        return "published prediction board is unavailable"
+    raw = board.get("generated_at_utc")
+    generated: datetime | None = None
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            generated = parsed.astimezone(UTC) if parsed.utcoffset() is not None else None
+        except ValueError:
+            generated = None
+    if generated is None:
+        return "published board has no valid generated_at_utc"
+    if generated > now:
+        return "published board generated_at_utc is in the future"
+    if now - generated > timedelta(hours=max_age_hours):
+        return f"published board is older than {max_age_hours} hours"
+    primary = board.get("primary_output")
+    if not (isinstance(primary, str) and primary.startswith(STATS_BOARD_PREFIX)):
+        return f"published board primary output is not a stats model: {primary!r}"
+    return None
 
 
 # Line convention of the board quote each market is priced against (``board_line``):
@@ -164,9 +209,13 @@ LINE_CONVENTION: dict[str, str | None] = {
 
 
 def board_previews(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """game_id -> preview; malformed ``games`` content is skipped, never raised."""
     out: dict[str, dict[str, Any]] = {}
-    for g in (board or {}).get("games") or []:
-        gid = (g.get("game") or {}).get("game_id")
+    games = board.get("games") if isinstance(board, dict) else None
+    for g in games if isinstance(games, list) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("game"), dict):
+            continue
+        gid = g["game"].get("game_id")
         if isinstance(gid, str) and isinstance(g.get("preview"), dict):
             out[gid] = g["preview"]
     return out
@@ -310,6 +359,8 @@ def board_target_rows(board: dict[str, Any], targets: Any) -> list[dict[str, Any
                 continue
             if stats_projection(preview, segment, market) is None:
                 continue
+            if preview.get("market_inputs_used") is not False:
+                continue  # the card's policy gate blocks it, so it is not servable
             gate = stats_projection_gate(target, qb_blocked=False, weather_blocked=False)
             rows.append(
                 {"game_id": game_id, "target": target, "model_quality": gate["model_quality"]}
@@ -405,7 +456,14 @@ def overlay_stats_predictions(
                 "model_quality": gate["model_quality"],
                 "model_quality_blockers": gate["model_quality_blockers"],
                 "projection_validation_status": gate["projection_validation_status"],
-                "market_inputs_used": bool(preview.get("market_inputs_used", False)),
+                # Passed through unchanged: only an explicit False passes the card's gate.
+                "market_inputs_used": preview.get("market_inputs_used"),
+                # Stack B CLV/closing-line values never describe this projection.
+                "clv": None,
+                "clv_unavailable_reason": "board projection: CLV is tracked in the bet ledger",
+                "close_line": None,
+                "artifact_clv": base.get("clv"),
+                "artifact_close_line": base.get("close_line"),
             }
             if segment != "FG":  # same score + label the board shows for this segment
                 row = segment_row(preview, segment)

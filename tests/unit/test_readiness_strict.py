@@ -160,3 +160,41 @@ def test_strict_readiness_does_not_read_retained_stack_b_artifacts(tmp_path: Pat
     )
     report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
     assert report.ready is True and report.blockers == ()
+
+
+def test_strict_readiness_reports_malformed_or_unreadable_boards(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    path = tmp_path / "predictions" / "latest.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "primary_output": STATS_MODEL,
+                "generated_at_utc": now.isoformat(),
+                "games": [None, "x", {"game": 3}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    malformed = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert malformed.ready is False
+    assert any("required target row counts" in item for item in malformed.blockers)
+
+    path.write_text("{TEST_ONLY truncated", encoding="utf-8")
+    unreadable = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert "published prediction board is unavailable" in unreadable.blockers
+    assert "unreadable" in unreadable.evidence["board"]["load_error"]
+
+
+def test_strict_readiness_skips_uncertified_board_projections(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    _write_board(tmp_path, now)
+    path = tmp_path / "predictions" / "latest.json"
+    board = json.loads(path.read_text(encoding="utf-8"))
+    del board["games"][0]["preview"]["market_inputs_used"]
+    path.write_text(json.dumps(board), encoding="utf-8")
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert report.ready is False
+    assert report.evidence["predictions"]["latest_count"] == 0

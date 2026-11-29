@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -58,6 +59,14 @@ from gbsv_nfl.storage.raw import RawObjectStore
 
 BOARD_OBSERVATION_LOOKBACK_DAYS = 45
 
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write via a unique temp file in the same directory, then rename into place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 def _payload_hash(payload: dict[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -450,7 +459,7 @@ def run_prediction_board(
     )
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest
-    (out_dir / "board.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _write_atomic(out_dir / "board.json", json.dumps(payload, indent=2))
     write_cells_csv(out_dir / "live_cells.csv", state_rows)
     write_cells_html(
         out_dir / "dashboard.html",
@@ -459,7 +468,9 @@ def run_prediction_board(
         generated_at_utc=now.isoformat(),
     )
     latest = settings.gbsv_nfl_data_dir / "predictions" / "latest.json"
-    latest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    # Readers (pick card, readiness) load this file directly: publish it atomically so a
+    # concurrent read never sees a truncated board.
+    _write_atomic(latest, json.dumps(payload, indent=2))
 
     from gbsv_nfl.tracking.publisher import publish_board_to_ledger
 

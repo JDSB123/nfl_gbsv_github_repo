@@ -18,7 +18,8 @@ from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observa
 from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_TARGETS,
     board_target_rows,
-    load_published_board,
+    board_validity_problem,
+    load_published_board_with_error,
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
 
@@ -87,7 +88,6 @@ class ReadinessReport:
     evidence: dict[str, Any]
 
 
-STATS_BOARD_PREFIX = "stats_"
 
 
 def evaluate_readiness(
@@ -110,7 +110,7 @@ def evaluate_readiness(
         close = getattr(store, "close", None)
         if callable(close):
             close()
-    board = load_published_board(data_dir)
+    board, board_load_error = load_published_board_with_error(data_dir)
     blockers: list[str] = []
 
     if freshness.observation_count == 0:
@@ -137,18 +137,9 @@ def evaluate_readiness(
 
     board_generated = _parse_utc(board.get("generated_at_utc"))
     primary_output = board.get("primary_output")
-    if not board:
-        blockers.append("published prediction board is unavailable")
-    elif board_generated is None:
-        blockers.append("published board has no valid generated_at_utc")
-    elif board_generated > now:
-        blockers.append("published board generated_at_utc is in the future")
-    elif now - board_generated > timedelta(hours=ts.max_prediction_age_hours):
-        blockers.append(f"published board is older than {ts.max_prediction_age_hours} hours")
-    if board and not (
-        isinstance(primary_output, str) and primary_output.startswith(STATS_BOARD_PREFIX)
-    ):
-        blockers.append(f"published board primary output is not a stats model: {primary_output!r}")
+    board_problem = board_validity_problem(board, now, ts.max_prediction_age_hours)
+    if board_problem is not None:
+        blockers.append(board_problem)
 
     board_rows = board_target_rows(board, ALLOWED_PREDICTION_TARGETS)
     prediction_evidence, prediction_blockers = _validate_predictions(board_rows, ts)
@@ -165,6 +156,8 @@ def evaluate_readiness(
         },
         "board": {
             "available": bool(board),
+            "load_error": board_load_error,
+            "validity_problem": board_problem,
             "run_id": board.get("run_id"),
             "generated_at_utc": board_generated.isoformat() if board_generated else None,
             "primary_output": primary_output,

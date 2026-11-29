@@ -42,6 +42,7 @@ from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_REASON,
     STATS_DERIVED_STATUS,
     STATS_SOURCE,
+    board_validity_problem,
     load_published_board,
     overlay_stats_predictions,
 )
@@ -174,13 +175,18 @@ def build_today_pick_card(
     prediction_by_game_target = artifacts.prediction_by_game_target
     model_quality = artifacts.model_quality
     board = _load_board(data_dir)
+    # The board is the only projection source, so it carries the freshness gate the
+    # Stack B artifacts used to: a missing, stale, future-dated or non-stats board serves
+    # nothing (every cell becomes "missing prediction row"), and the reason is published.
+    board_problem = board_validity_problem(board, now, max_prediction_age_hours)
+    serving_board = board if board_problem is None else {}
     schedule = NflverseSchedules(RawObjectStore(data_dir)).fetch(season)
     candidate_records, window_note = _candidate_records(schedule.records, now, lookahead_hours)
     # One source everywhere: every card projection is the board's stats-only predicted
     # score. Market lines are used only for pricing, edge and CLV.
     prediction_by_game_target = overlay_stats_predictions(
         prediction_by_game_target,
-        board,
+        serving_board,
         [record.game.game_id for record in candidate_records],
     )
 
@@ -315,6 +321,7 @@ def build_today_pick_card(
             "source_artifacts": {
                 "board_run_id": board.get("run_id"),
                 "board_generated_at_utc": board.get("generated_at_utc"),
+                "board_status": "SERVED" if board_problem is None else f"BLOCKED: {board_problem}",
                 # Retained Stack B artifacts are optional provenance; never a projection.
                 "pipeline_dir": str(artifacts.directory) if artifacts.directory else None,
                 "features": (
@@ -1757,11 +1764,14 @@ def _load_latest_pipeline_artifacts(
     pipeline_root = data_dir / "pipeline"
     if not pipeline_root.is_dir():
         return PipelineArtifacts(status="IGNORED: pipeline artifact root missing")
-    date_dirs = sorted(
-        path
-        for path in pipeline_root.iterdir()
-        if path.is_dir() and (path / "predictions.json").is_file()
-    )
+    try:
+        date_dirs = sorted(
+            path
+            for path in pipeline_root.iterdir()
+            if path.is_dir() and (path / "predictions.json").is_file()
+        )
+    except OSError as error:
+        return PipelineArtifacts(status=f"IGNORED: pipeline artifact root unreadable: {error}")
     if not date_dirs:
         return PipelineArtifacts(status="IGNORED: no pipeline artifact directories found")
     latest = date_dirs[-1]
@@ -1785,10 +1795,12 @@ def _read_pipeline_artifacts(
     max_prediction_age_hours: int,
 ) -> PipelineArtifacts:
     manifest_path = latest / "pipeline_run.json"
-    manifest_validated = manifest_path.is_file()
-    manifest: dict[str, Any] = {}
+    if not manifest_path.is_file():
+        # Without the completion manifest the artifacts' age cannot be validated.
+        raise PickArtifactError("pipeline_run.json missing; artifact age cannot be validated")
+    manifest_validated = True
+    manifest: dict[str, Any] = _load_object_json(manifest_path)
     if manifest_validated:
-        manifest = _load_object_json(manifest_path)
         manifest_season = manifest.get("season")
         if manifest_season != expected_season:
             raise PickArtifactError(

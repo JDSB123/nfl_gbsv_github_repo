@@ -279,6 +279,8 @@ def dashboard_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dashboa
         tmp_path / "predictions/latest.json",
         {
             "test_only": True,
+            "primary_output": STATS_FAMILY,
+            "generated_at_utc": (NOW - timedelta(minutes=5)).isoformat(),
             "games": [{"game": game.model_dump(mode="json"), "preview": board_preview}],
         },
     )
@@ -571,6 +573,51 @@ def test_missing_artifacts_do_not_block_the_card(dashboard_inputs: DashboardInpu
     assert card["source_artifacts"]["pipeline_artifact_status"] == (
         "IGNORED: no pipeline artifact directories found"
     )
+    assert _decisions(card) == baseline
+
+
+@pytest.mark.parametrize("age", ["stale", "future"])
+def test_card_with_an_invalid_board_blocks_every_cell(
+    dashboard_inputs: DashboardInputs, age: str
+) -> None:
+    path = dashboard_inputs.data_dir / "predictions/latest.json"
+    board = json.loads(path.read_text(encoding="utf-8"))
+    board["generated_at_utc"] = (
+        NOW - timedelta(hours=169) if age == "stale" else NOW + timedelta(minutes=1)
+    ).isoformat()
+    _write_json(path, board)
+    card = dashboard_inputs.build()
+    status = card["source_artifacts"]["board_status"]
+    assert status.startswith("BLOCKED: ")
+    assert ("older than 168 hours" if age == "stale" else "in the future") in status
+    for row in _rows(card).values():
+        assert row["decision"] == "DATA_QUALITY_BLOCK"
+
+
+def test_manifestless_artifacts_are_ignored(dashboard_inputs: DashboardInputs) -> None:
+    baseline = _decisions(dashboard_inputs.build())
+    (dashboard_inputs.pipeline_dir / "pipeline_run.json").unlink()
+    card = dashboard_inputs.build()
+    assert "age cannot be validated" in card["source_artifacts"]["pipeline_artifact_status"]
+    assert card["source_artifacts"]["board_status"] == "SERVED"
+    assert _decisions(card) == baseline
+
+
+def test_unreadable_artifact_root_is_ignored(
+    dashboard_inputs: DashboardInputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline = _decisions(dashboard_inputs.build())
+    real_iterdir = Path.iterdir
+    root = dashboard_inputs.data_dir / "pipeline"
+
+    def iterdir(self: Path) -> Any:
+        if self == root:
+            raise PermissionError("TEST_ONLY unreadable")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    card = dashboard_inputs.build()
+    assert "unreadable" in card["source_artifacts"]["pipeline_artifact_status"]
     assert _decisions(card) == baseline
 
 
