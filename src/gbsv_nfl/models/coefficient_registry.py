@@ -375,6 +375,28 @@ class CoefficientGroups(_Model):
     segment_calibration: SegmentCalibrationGroup
     segment_outcome_calibration: SegmentOutcomeCalibrationGroup
 
+    @model_validator(mode="after")
+    def _absence_sign(self) -> CoefficientGroups:
+        """Reject a joint set under which the served injury residual (fixed
+        ``stats_residual.COEFS``) would make a team's own absences raise its margin."""
+        violations = absence_sign_violations(self.joint)
+        if violations:
+            raise ValueError(
+                "joint coefficients break the absence-sign invariant of the served injury "
+                f"residual: {violations}"
+            )
+        return self
+
+
+def absence_sign_violations(joint: JointGroup) -> dict[str, dict[str, float]]:
+    """``stats_residual.absence_sign_violations`` for a joint group's base penalty."""
+    from gbsv_nfl.models import stats_residual
+
+    if stats_residual.COEFS is None:
+        return {}
+    base = stats_residual.base_injury_points_per_unit(joint.stack, joint.v4, joint.enet_coefs)
+    return stats_residual.absence_sign_violations(base)
+
 
 class GroupProvenance(_Model):
     method: str = Field(min_length=1)

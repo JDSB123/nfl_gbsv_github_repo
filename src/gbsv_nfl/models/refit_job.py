@@ -161,6 +161,80 @@ def project(
     return margin, total
 
 
+# Downstream serving stages after ``stats_ensemble.predict`` (board.py
+# ``_stats_ensemble_predictions``) and how the replay reproduces them.
+STAGE_COLUMNS: dict[str, str] = {
+    "qb_injury_residual": "residual_margin_adj",
+    "rz_total_residual": "rz_total_adj",
+    "public_projection": "served_margin",
+}
+# Groups whose served output is the FG projection (or depends on it): a serving stage the
+# replay cannot reproduce makes a change to any of them unpromotable.
+FG_PROJECTION_GROUPS: tuple[str, ...] = (
+    "joint",
+    "qb_adjust",
+    "fg_calibration",
+    "segment_params",
+    "segment_calibration",
+)
+SERVED_TOLERANCE = 0.1 + 1e-9  # one public rounding step (PUBLIC_SCORE_PRECISION = 1)
+
+
+def serving_stages(frame: pd.DataFrame) -> dict[str, str]:
+    """Each downstream stage: REPRODUCED (replayed), NOT_REPRODUCIBLE or DISABLED.
+
+    ``total_recal`` is inside ``predict``: the replay's ``pred_total`` already includes it and
+    the consistency check compares against it. ESPN roster strength reads live roster status
+    with no point-in-time history, so the replay cannot reproduce it while it is enabled."""
+    from gbsv_nfl.models import roster_strength
+
+    out = {
+        "total_recal": "REPRODUCED (inside predict; checked against pred_total)",
+        **{
+            stage: ("REPRODUCED" if column in frame.columns else "NOT_REPRODUCIBLE")
+            for stage, column in STAGE_COLUMNS.items()
+        },
+        "roster_strength": "NOT_REPRODUCIBLE (live ESPN roster status, no history)"
+        if roster_strength.enabled()
+        else "DISABLED",
+    }
+    return out
+
+
+def stage_blocks(stages: Mapping[str, str], changed: Sequence[str]) -> list[str]:
+    """Refusals: a changed FG-projection group whose served output depends on a stage the
+    replay cannot reproduce (never a silent pass)."""
+    missing = [k for k, v in stages.items() if v.startswith("NOT_REPRODUCIBLE")]
+    affected = [g for g in changed if g in FG_PROJECTION_GROUPS]
+    if not missing or not affected:
+        return []
+    return [
+        f"served FG projection depends on serving stages the replay cannot reproduce "
+        f"({', '.join(missing)}); changed groups {affected} are not promotable"
+    ]
+
+
+def served_projection(
+    frame: pd.DataFrame, joint: reg.JointGroup, qb: reg.QbAdjustGroup
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """What the board serves for a coefficient set: ``project`` plus the replayed
+    QB/injury residual and red-zone total adjustments (both independent of the registry
+    coefficients), then the public score projection (rounding to one decimal)."""
+    from gbsv_nfl.pipeline.board_projection import public_projection
+
+    margin, total = project(frame, joint, qb)
+    adj_m = _col(frame, "residual_margin_adj") if "residual_margin_adj" in frame else 0.0
+    adj_t = _col(frame, "rz_total_adj") if "rz_total_adj" in frame else 0.0
+    m = np.round(margin + adj_m, 2)
+    t = np.round(total + adj_t, 2)
+    out_m, out_t = np.empty(len(m)), np.empty(len(m))
+    for i, (mi, ti) in enumerate(zip(m, t, strict=True)):
+        pub = public_projection({"home_margin": float(mi), "total": float(ti)})
+        assert pub is not None
+        out_m[i], out_t[i] = pub["home_margin"], pub["total"]
+    return out_m, out_t
+
+
 def _clusters(seasons: Any, weeks: Any) -> list[tuple[int, int]]:
     return list(
         zip(
@@ -217,7 +291,10 @@ def _segment_fit(block: Mapping[str, Any]) -> ssr.SegmentFit:
 def _ridge_preds(
     rows: Sequence[TeamGameRow], outcomes: pd.DataFrame, group: reg.SegmentScoresGroup
 ) -> tuple[ssr.Design, dict[str, np.ndarray[Any, Any]]]:
-    design = ssr.build_design(outcomes, ssr.pregame_features(rows, float(group.halflife_games)))
+    # Production parity (segment_scores.team_features / predict_team_points): a variable a
+    # team has not observed falls back to this set's raw_means; SegmentFit.predict floors at 0.
+    features = ssr.pregame_features(rows, float(group.halflife_games), fallback=group.raw_means)
+    design = ssr.build_design(outcomes, features)
     preds = {
         seg: _segment_fit(group.segments[seg].model_dump()).predict(design.x)
         for seg in ssr.SEGMENTS
@@ -278,13 +355,26 @@ def build_candidate(
     joint = joint_refit.refit(train_frame, cfg, score_test=False)
     jc = joint_refit.coefficients(joint)
     enet = dict(jc["enet"])
-    cand["joint"].update(
-        v4=jc["v4"],
-        enet_intercept=enet.pop("intercept"),
-        enet_coefs=enet,
-        stack=jc["stack"],
-        total_v3=jc["total_v3"],
-    )
+    refit_joint = {
+        **cand["joint"],
+        "v4": jc["v4"],
+        "enet_intercept": enet.pop("intercept"),
+        "enet_coefs": enet,
+        "stack": jc["stack"],
+        "total_v3": jc["total_v3"],
+    }
+    blocked: list[str] = []
+    violations = reg.absence_sign_violations(reg.JointGroup.model_validate(refit_joint))
+    if violations:
+        # The served injury residual (fixed stats_residual.COEFS) would make a team's own
+        # absences raise its margin under these coefficients: keep the active joint set.
+        notes["joint_refit_rejected"] = {"reason": "absence-sign invariant", "groups": violations}
+        blocked.append(
+            "joint refit breaks the absence-sign invariant of the served injury residual "
+            f"({sorted(violations)}); joint and qb_adjust carried forward"
+        )
+    else:
+        cand["joint"] = refit_joint
 
     # --- QB stacks: active / drop / out-of-fold refit on training OOF rows ---------------
     qb_rule = {
@@ -297,13 +387,19 @@ def build_candidate(
         for kind in ("margin", "total")
     }
     margin_stack, total_stack = qb_rule["margin"]["served_stack"], qb_rule["total"]["served_stack"]
-    cand["qb_adjust"].update(
-        margin_stack=margin_stack,
-        total_stack=total_stack,
-        stack_rule=REFIT_PROTOCOL_ID,
-        stack_status=f"QB_STACK_{qb_rule['margin']['chosen'].upper()}_"
-        f"{qb_rule['total']['chosen'].upper()}",
-    )
+    if blocked:  # the joint refit was rejected: the whole active QB group stays
+        margin_stack, total_stack = (
+            dict(act.qb_adjust.margin_stack),
+            dict(act.qb_adjust.total_stack),
+        )
+    else:
+        cand["qb_adjust"].update(
+            margin_stack=margin_stack,
+            total_stack=total_stack,
+            stack_rule=REFIT_PROTOCOL_ID,
+            stack_status=f"QB_STACK_{qb_rule['margin']['chosen'].upper()}_"
+            f"{qb_rule['total']['chosen'].upper()}",
+        )
     notes["qb_stack_rule"] = {k: {**v, "kind": k} for k, v in qb_rule.items()}
 
     # --- calibration slopes: ADR_CALIBRATION_SHRINK rule on training OOF rows ------------
@@ -325,7 +421,9 @@ def build_candidate(
     est_over = cs.estimate(
         cs._side_sample(joint.oof, oof_total_all, "total_line", "total", over_sd), "fg_over"
     )
-    fg_ml_train, fg_ml_counts = mf.fg_ml_sample(rows, oof_margin)
+    fg_ml_train, fg_ml_counts = mf.fg_ml_sample(
+        rows, oof_margin, sd=act.fg_calibration.cal_moneyline_market.sd
+    )
     est_ml = mf.fg_ml_estimate(fg_ml_train, test_seasons=holdout)
     sig_team = segment_params_refit.sigmas(act.segment_params.params["fg"])["team"]
     est_tt = cs.estimate(
@@ -368,7 +466,7 @@ def build_candidate(
     cand_joint = reg.JointGroup.model_validate(cand["joint"])
     cand_qb = reg.QbAdjustGroup.model_validate(cand["qb_adjust"])
     served_train = train_frame.copy()
-    served_train["pred_margin"], served_train["pred_total"] = project(
+    served_train["pred_margin"], served_train["pred_total"] = served_projection(
         served_train, cand_joint, cand_qb
     )
     share_train = segment_params_refit.build_frame(
@@ -409,7 +507,9 @@ def build_candidate(
     # --- 1H/1Q moneyline outcome slope (OOF ridge predictions, shrunk) -------------------
     cand_scores = reg.SegmentScoresGroup.model_validate(cand["segment_scores"])
     hl = float(cand_scores.halflife_games)
-    design = ssr.build_design(outcomes, ssr.pregame_features(seg_rows, hl))
+    design = ssr.build_design(
+        outcomes, ssr.pregame_features(seg_rows, hl, fallback=cand_scores.raw_means)
+    )
     gids, season_of = design.game_id[0::2], design.season[0::2]
     week_of = np.array([int(weeks[g]) for g in gids])
     ml_folds = tuple(range(protocol.first_feature_season + 2, t_last + 1))
@@ -433,6 +533,7 @@ def build_candidate(
             y[0::2][mask],
             y[1::2][mask],
             seg,
+            tuple(cand["segment_params"]["params"][seg]),
         )
         est = mf.ml_outcome_estimate(sample, seg, test_seasons=holdout)
         cand["segment_outcome_calibration"]["entries"][f"{seg}/moneyline"] = round(est.a_shrunk, 4)
@@ -498,7 +599,11 @@ def build_candidate(
         hold, outcomes, seg_rows, weeks, candidate.groups, act, holdout
     )
     changed = life.changed_groups(candidate, active)
-    gate = life.gate(metrics, changed_groups=changed, consistency_ok=consistency["ok"])
+    stages = serving_stages(hold)
+    blocked.extend(stage_blocks(stages, changed))
+    gate = life.gate(
+        metrics, changed_groups=changed, consistency_ok=consistency["ok"], blocked=blocked
+    )
     in_sample = {}
     for g, prov in active.provenance.items():
         if prov.trained_seasons is not None:
@@ -538,6 +643,7 @@ def build_candidate(
         "active_in_sample_note": "groups listed were fit on some holdout seasons; that biases the "
         "comparison toward the active set (conservative for promotion)",
         "consistency_check": consistency,
+        "serving_stages": stages,
         "metrics": metrics,
         "gate": gate,
         "changed_groups": changed,
@@ -575,17 +681,37 @@ def score_holdout(
     """Every gate metric on holdout rows, candidate vs active, plus the consistency check."""
     metrics: dict[str, Any] = {}
     s, w = hold["season"].to_numpy(dtype=int), hold["week"].to_numpy(dtype=int)
-    cm, ct = project(hold, cand.joint, cand.qb_adjust)
-    am, at = project(hold, act.joint, act.qb_adjust)
-    consistency: dict[str, Any] = {"tolerance_points": CONSISTENCY_TOLERANCE}
-    if {"qbadj_margin", "qbadj_total"} <= set(hold.columns):
-        dm = float(np.max(np.abs(am - hold["qbadj_margin"].to_numpy(dtype=float))))
-        dt = float(np.max(np.abs(at - hold["qbadj_total"].to_numpy(dtype=float))))
-        consistency.update(max_abs_margin_diff=dm, max_abs_total_diff=dt)
-        consistency["ok"] = bool(dm <= CONSISTENCY_TOLERANCE and dt <= CONSISTENCY_TOLERANCE)
+    base_m, base_t = project(hold, act.joint, act.qb_adjust)
+    cm, ct = served_projection(hold, cand.joint, cand.qb_adjust)
+    am, at = served_projection(hold, act.joint, act.qb_adjust)
+    consistency: dict[str, Any] = {
+        "tolerance_points": CONSISTENCY_TOLERANCE,
+        "served_tolerance_points": SERVED_TOLERANCE,
+        "checks": "predict output (pred_margin/pred_total: QB stack and total recalibration) "
+        "and the board's served projection (served_margin/served_total: residuals and public "
+        "rounding) of the active set, recomputed from replay inputs",
+    }
+    needed = {"pred_margin", "pred_total", "served_margin", "served_total"}
+    if needed <= set(hold.columns):
+        dm = float(np.max(np.abs(base_m - hold["pred_margin"].to_numpy(dtype=float))))
+        dt = float(np.max(np.abs(base_t - hold["pred_total"].to_numpy(dtype=float))))
+        sm = float(np.max(np.abs(am - hold["served_margin"].to_numpy(dtype=float))))
+        st = float(np.max(np.abs(at - hold["served_total"].to_numpy(dtype=float))))
+        consistency.update(
+            max_abs_margin_diff=dm,
+            max_abs_total_diff=dt,
+            max_abs_served_margin_diff=sm,
+            max_abs_served_total_diff=st,
+        )
+        consistency["ok"] = bool(
+            dm <= CONSISTENCY_TOLERANCE
+            and dt <= CONSISTENCY_TOLERANCE
+            and sm <= SERVED_TOLERANCE
+            and st <= SERVED_TOLERANCE
+        )
     else:
         consistency["ok"] = False
-        consistency["reason"] = "replay has no recorded served projection"
+        consistency["reason"] = f"replay lacks {sorted(needed - set(hold.columns))}"
     result = hold["result"].to_numpy(dtype=float)
     total = hold["total"].to_numpy(dtype=float)
     metrics["fg_margin_abs_error"] = paired_metric(
@@ -624,8 +750,8 @@ def score_holdout(
             s[keep],
             w[keep],
         )
-    c_ml, _ = mf.fg_ml_sample(hold, cm)
-    a_ml, _ = mf.fg_ml_sample(hold, am)
+    c_ml, _ = mf.fg_ml_sample(hold, cm, sd=cand.fg_calibration.cal_moneyline_market.sd)
+    a_ml, _ = mf.fg_ml_sample(hold, am, sd=act.fg_calibration.cal_moneyline_market.sd)
     c_ml, a_ml = c_ml.set_index("game_id"), a_ml.set_index("game_id")
     ids = [g for g in c_ml.index if g in a_ml.index]
     c_ml, a_ml = c_ml.loc[ids], a_ml.loc[ids]
@@ -692,6 +818,7 @@ def score_holdout(
         def sample(
             values: Mapping[tuple[str, int], float],
             ys: Mapping[Any, float],
+            params: Sequence[float],
             games_both: list[str] = games_both,
             seg: str = seg,
         ) -> Any:
@@ -704,9 +831,12 @@ def score_holdout(
                 [ys[(g, 1)] for g in games_both],
                 [ys[(g, 0)] for g in games_both],
                 seg,
+                params,
             )
 
-        cs_, as_ = sample(cv, cy), sample(av, ay)
+        # Each set's own SEGMENT_PARAMS margin SD prices its analytic probability.
+        cs_ = sample(cv, cy, cand.segment_params.params[seg])
+        as_ = sample(av, ay, act.segment_params.params[seg])
         a_c = cand.segment_outcome_calibration.entries.get(f"{seg}/moneyline")
         a_a = act.segment_outcome_calibration.entries.get(f"{seg}/moneyline")
         name = f"seg_{seg}_moneyline_log_loss"

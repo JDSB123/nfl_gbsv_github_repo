@@ -133,6 +133,16 @@ PROMOTION_RULE: dict[str, Any] = {
     "promotable": "every metric PASS, candidate groups differ from the active set, active "
     "projection consistency check PASS, evaluation made against the currently active version",
     "auto_promote": {"env": AUTO_PROMOTE_ENV, "default": False},
+    "serving_parity": "both sets are scored on what the board serves: predict output, the "
+    "replayed QB/injury and red-zone residuals and the public one-decimal projection; segment "
+    "ridge with each set's raw_means fallback and the zero floor; each set's own margin SDs. "
+    "The consistency check compares the active set with the replay's pred_* and served_*. A "
+    "serving stage the replay cannot reproduce (ESPN roster strength while enabled) makes any "
+    "changed FG-projection group (joint, qb_adjust, fg_calibration, segment_params, "
+    "segment_calibration) unpromotable",
+    "absence_sign": "a set under which the fixed stats_residual absence coefficients exceed "
+    "their bounds (own absences would raise a team's margin) is rejected by the schema; a "
+    "refit that produces one carries joint and qb_adjust forward and is not promotable",
 }
 
 
@@ -168,8 +178,13 @@ def gate(
     *,
     changed_groups: Sequence[str],
     consistency_ok: bool,
+    blocked: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Overall decision from per-metric ``diff`` stats (``mean_se_raw`` output)."""
+    """Overall decision from per-metric ``diff`` stats (``mean_se_raw`` output).
+
+    ``blocked``: refusals found outside the metrics (a serving stage the replay cannot
+    reproduce for a changed group, a rejected refit); each one makes the candidate
+    unpromotable and is listed in ``reasons``."""
     decisions: dict[str, str] = {}
     for name, spec in METRICS.items():
         block = metrics.get(name)
@@ -182,6 +197,7 @@ def gate(
         reasons.append("candidate equals the active set (nothing to promote)")
     if not consistency_ok:
         reasons.append("active projection does not reproduce the replay (consistency check)")
+    reasons.extend(blocked)
     by_group: dict[str, list[str]] = {g: [] for g in reg.GROUP_NAMES}
     for name, spec in METRICS.items():
         for group in spec["groups"]:

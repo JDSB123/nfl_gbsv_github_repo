@@ -62,7 +62,6 @@ _GROUP_OF = {
 }
 
 
-
 def base_injury_points_per_unit(
     stack: Mapping[str, float], v4: Mapping[str, float], enet_coefs: Mapping[str, float]
 ) -> float:
@@ -397,6 +396,25 @@ def features(
     }
     if home_dep is not None or away_dep is not None:  # research-only departure feature
         out["dep"] = float(home_dep or 0.0) - float(away_dep or 0.0)
+    return out
+
+
+def absence_sign_violations(
+    base_points: float, coefs: Mapping[str, Any] | None = None
+) -> dict[str, dict[str, float]]:
+    """Groups whose served residual coefficient breaks the sign policy for a base penalty.
+
+    The residual ``COEFS`` are fixed; their absence coefficients were fit under bounds derived
+    from the base ``inj_d`` penalty. A base with a smaller penalty (another joint coefficient
+    set) lowers the bounds, and a residual coefficient above its bound would make a team's own
+    Out/Doubtful players *raise* its margin. ``{}`` means the combined effect stays <= 0.
+    """
+    raw = raw_coefficients(coefs)
+    bounds = absence_upper_bounds(base_points)
+    out: dict[str, dict[str, float]] = {}
+    for group, bound in bounds.items():
+        if group in raw and raw[group] > bound:
+            out[group] = {"raw_coefficient": raw[group], "upper_bound": bound}
     return out
 
 

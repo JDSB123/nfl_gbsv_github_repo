@@ -20,7 +20,10 @@ NOW = datetime(2026, 12, 1, 12, 17, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def _restore() -> Iterator[None]:
+def _restore(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # The board's ESPN roster-strength stage cannot be replayed; these tests run with it off
+    # (test_roster_strength_stage_blocks_fg_groups covers the default-on refusal).
+    monkeypatch.setenv("GBSV_ROSTER_STRENGTH_ENABLED", "0")
     yield
     reg.restore_baseline()
     reg.RUNTIME.reset()
@@ -239,7 +242,7 @@ def test_load_inputs_plumbing_installs_active_set_for_the_replay(
 
     inputs = syn.build()
     body = reg.baseline_set().groups.model_dump(mode="json")
-    body["joint"]["stack"]["v4"] = 0.5
+    body["joint"]["stack"]["v4"] = 0.75
     active = reg.CoefficientGroups.model_validate(body)
 
     def fake_fetch(url: str, dest: Path) -> None:
@@ -265,7 +268,7 @@ def test_load_inputs_plumbing_installs_active_set_for_the_replay(
     assert out.cutoff == (2022, 23)  # last week final in games.csv and present in pbp
     assert [r[0] for r in replays] == list(range(2016, 2023))
     assert replays[-1][1] == 23 and all(r[1] is None for r in replays[:-1])
-    assert {r[2] for r in replays} == {0.5}
+    assert {r[2] for r in replays} == {0.75}
     assert len(out.replay) == int(
         ((inputs.replay["season"] < 2022) | (inputs.replay["week"] <= 23)).sum()
     )
