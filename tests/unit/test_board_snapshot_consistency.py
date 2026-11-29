@@ -153,6 +153,39 @@ def test_board_snapshot_mismatch_fails_closed() -> None:
     assert board_snapshot_mismatch(None, None)
 
 
+def test_incomplete_board_identities_never_match() -> None:
+    """Empty, all-null or timestamp-only identities cannot name one board, even when equal."""
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+    full = board_identity(_board("X", now))
+    no_hash = {**full, "board_sha256": None}
+    incomplete = [
+        {},
+        {"run_id": None, "generated_at_utc": None, "board_sha256": None},
+        {"run_id": None, "generated_at_utc": now.isoformat(), "board_sha256": None},
+        {"run_id": "X", "generated_at_utc": "", "board_sha256": None},
+        {"run_id": 7, "generated_at_utc": now.isoformat(), "board_sha256": None},
+    ]
+    for ident in incomplete:
+        reason = board_snapshot_mismatch(
+            {"board": {"identity": ident}},
+            {"source_artifacts": {"board_identity": dict(ident)}},
+        )
+        assert reason is not None and "incomplete" in reason, ident
+    # The checksum is optional: run_id + generated_at_utc are enough to match.
+    assert (
+        board_snapshot_mismatch(
+            {"board": {"identity": no_hash}},
+            {"source_artifacts": {"board_identity": dict(no_hash)}},
+        )
+        is None
+    )
+    # One incomplete side fails closed against a complete one.
+    assert board_snapshot_mismatch(
+        {"board": {"identity": full}},
+        {"source_artifacts": {"board_identity": incomplete[2]}},
+    )
+
+
 def test_load_board_snapshot_reads_once_and_never_raises(tmp_path: Path) -> None:
     now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     _write(tmp_path, _board("X", now))

@@ -208,6 +208,7 @@ def load_board_snapshot(data_dir: Path) -> BoardSnapshot:
 
 
 BOARD_SNAPSHOT_MISMATCH = "BOARD_SNAPSHOT_MISMATCH"
+BOARD_IDENTITY_REQUIRED_KEYS = ("run_id", "generated_at_utc")
 
 
 def board_snapshot_mismatch(readiness_evidence: Any, card_payload: Any) -> str | None:
@@ -229,6 +230,20 @@ def board_snapshot_mismatch(readiness_evidence: Any, card_payload: Any) -> str |
     if certified is None or served is None:
         missing = "readiness" if certified is None else "pick card"
         return f"{BOARD_SNAPSHOT_MISMATCH}: {missing} did not publish the board identity it used"
+    # Every published board carries run_id and generated_at_utc (pipeline/board.py), so an
+    # identity without both cannot name one board: two empty or timestamp-only identities
+    # would otherwise compare equal for different projections. board_sha256 stays optional.
+    for side, ident in (("readiness", certified), ("pick card", served)):
+        incomplete = [
+            key
+            for key in BOARD_IDENTITY_REQUIRED_KEYS
+            if not (isinstance(ident.get(key), str) and ident.get(key))
+        ]
+        if incomplete:
+            return (
+                f"{BOARD_SNAPSHOT_MISMATCH}: {side} board identity is incomplete "
+                f"(missing {', '.join(incomplete)})"
+            )
     if certified != served:
         return (
             f"{BOARD_SNAPSHOT_MISMATCH}: readiness certified board "
