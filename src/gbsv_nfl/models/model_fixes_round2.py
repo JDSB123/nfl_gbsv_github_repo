@@ -182,8 +182,12 @@ RULES_SPEC: dict[str, Any] = {
 # --- shared -------------------------------------------------------------------------------
 
 
-def mean_se(diff: Any, clusters: Sequence[Hashable]) -> dict[str, float | int]:
-    """Mean of per-game differences with iid and (season, week) cluster SEs; ``se`` = max."""
+def mean_se_raw(diff: Any, clusters: Sequence[Hashable]) -> dict[str, float | int]:
+    """Mean of per-game differences with iid and (season, week) cluster SEs; ``se`` = max.
+
+    Full precision: every rule decision reads these values. Round only for output
+    (``rounded_stats`` / ``mean_se``).
+    """
     d = np.asarray(diff, dtype=float)
     n = len(d)
     if n < 2 or len(clusters) != n:
@@ -194,13 +198,33 @@ def mean_se(diff: Any, clusters: Sequence[Hashable]) -> dict[str, float | int]:
     g = len(sums)
     se_c = math.sqrt(float(np.sum(sums**2)) * g / (g - 1)) / n if g > 1 else math.inf
     return {
-        "mean": round(mean, 5),
-        "se_iid": round(se_iid, 5),
-        "se_cluster": round(se_c, 5),
-        "se": round(max(se_iid, se_c), 5),
+        "mean": mean,
+        "se_iid": se_iid,
+        "se_cluster": se_c,
+        "se": max(se_iid, se_c),
         "n": n,
         "n_clusters": g,
     }
+
+
+def rounded_stats(stats: Mapping[str, float | int], digits: int = 5) -> dict[str, float | int]:
+    """Serialization copy of ``mean_se_raw`` output (counts unchanged)."""
+    return {k: v if isinstance(v, int) else round(float(v), digits) for k, v in stats.items()}
+
+
+def mean_se(diff: Any, clusters: Sequence[Hashable]) -> dict[str, float | int]:
+    """Rounded ``mean_se_raw`` for reports only; never used for a decision."""
+    return rounded_stats(mean_se_raw(diff, clusters))
+
+
+def worse_beyond_noise(stats: Mapping[str, float | int], z: float = Z_CRIT) -> bool:
+    """``mean > z * se`` on full-precision statistics."""
+    return float(stats["mean"]) > z * float(stats["se"])
+
+
+def better_beyond_noise(stats: Mapping[str, float | int], z: float = Z_CRIT) -> bool:
+    """``mean + z * se < 0`` on full-precision statistics."""
+    return float(stats["mean"]) + z * float(stats["se"]) < 0
 
 
 def _clusters(frame: pd.DataFrame) -> list[tuple[int, int]]:
@@ -293,11 +317,14 @@ def qb_stack_rule(oof: pd.DataFrame, kind: str) -> dict[str, Any]:
     preds["refit_oof"] = refit_pred[ev]
     err = {k: np.abs(np.asarray(v, dtype=float) - actual) for k, v in preds.items()}
     clusters = _clusters(scored)
-    paired = {k: mean_se(err[k] - err["drop"], clusters) for k in ("committed", "refit_oof")}
-    qualifies = {k: bool(float(p["mean"]) + Z_CRIT * float(p["se"]) < 0) for k, p in paired.items()}
-    mae = {k: _r(float(np.mean(e)), 4) for k, e in err.items()}
+    # Decisions use full-precision statistics; only the published copies are rounded.
+    paired = {k: mean_se_raw(err[k] - err["drop"], clusters) for k in ("committed", "refit_oof")}
+    qualifies = {k: better_beyond_noise(p) for k, p in paired.items()}
+    mae_raw = {k: float(np.mean(e)) for k, e in err.items()}
     q = [k for k in ("committed", "refit_oof") if qualifies[k]]
-    chosen = "drop" if not q else min(q, key=lambda k: (mae[k], k != "committed"))
+    chosen = "drop" if not q else min(q, key=lambda k: (mae_raw[k], k != "committed"))
+    mae = {k: _r(v, 4) for k, v in mae_raw.items()}
+    paired_out = {k: rounded_stats(p) for k, p in paired.items()}
     final_refit = qb_adjust_refit.fit_ols(rows, inputs, target)
     served = {**fixed_stacks(kind), "refit_oof": final_refit}[chosen]
     return {
@@ -310,7 +337,7 @@ def qb_stack_rule(oof: pd.DataFrame, kind: str) -> dict[str, Any]:
             "n_evaluation_games": int(ev.sum()),
         },
         "training_mae": mae,
-        "paired_mae_diff_vs_drop": paired,
+        "paired_mae_diff_vs_drop": paired_out,
         "qualifies": qualifies,
         "chosen": chosen,
         "refit_oof_stack_all_rows": qb_adjust_refit.rounded(final_refit),
@@ -521,9 +548,9 @@ def score_shares(
             d = segment_params_refit._game_nll(yc, mc, sc) - segment_params_refit._game_nll(
                 yc, mr, sr
             )
-            p = mean_se(d, clusters)
-            block["nll_paired_candidate_minus_committed"][name] = p
-            if float(p["mean"]) > Z_CRIT * float(p["se"]):
+            p = mean_se_raw(d, clusters)
+            block["nll_paired_candidate_minus_committed"][name] = rounded_stats(p)
+            if worse_beyond_noise(p):
                 worse_nll.append(name)
             block["bias"][name] = {
                 "candidate": _r(float(np.mean(yc - mc))),
@@ -534,13 +561,13 @@ def score_shares(
         y, m_cand, _ = cand["margin"]
         _, m_comm, _ = comm["margin"]
         resid = y - m_cand
-        bias_se = mean_se(resid, clusters)["se"]
+        bias_se = float(mean_se_raw(resid, clusters)["se"])
         b_cand, b_comm = abs(float(np.mean(resid))), abs(float(np.mean(y - m_comm)))
-        bias_worse = b_cand > b_comm + Z_CRIT * float(bias_se)
+        bias_worse = b_cand > b_comm + Z_CRIT * bias_se
         block["margin_bias_check"] = {
             "abs_bias_candidate": _r(b_cand),
             "abs_bias_committed": _r(b_comm),
-            "se_bias_candidate": bias_se,
+            "se_bias_candidate": _r(bias_se, 5),
             "worse_beyond_noise": bias_worse,
         }
         block["nll_worse_beyond_noise"] = worse_nll
@@ -598,11 +625,20 @@ def ml_sample(
     )
 
 
-def ml_outcome_estimate(sample: pd.DataFrame, seg: str) -> dict[str, Any]:
+def ml_outcome_estimate(sample: pd.DataFrame, seg: str) -> cs.SlopeEstimate:
+    """Rule 3's training estimate (full precision; ``.as_dict()`` rounds for output).
+
+    ``calibration_shrink.estimate`` uses an undamped Newton fit; the score at its estimate is
+    checked here and anything that is not a stationary point is refused.
+    """
     if set(sample["season"].astype(int)) & set(TEST_SEASONS):
         raise ValueError("the outcome slope must be estimated on training seasons only")
     est = cs.estimate(sample, f"{seg}_moneyline_outcome")
-    return est.as_dict()
+    x = sample["x"].to_numpy(dtype=float)
+    score = float(np.sum((sample["won"].to_numpy(dtype=float) - _sigmoid(est.a_hat * x)) * x))
+    if not math.isfinite(est.a_hat) or abs(score) > 1e-6 * max(1.0, float(np.sum(x * x))):
+        raise ValueError(f"{seg} outcome slope fit did not converge (score {score:.3g})")
+    return est
 
 
 def score_ml_calibration(test: pd.DataFrame, seg: str, slope: float) -> dict[str, Any]:
@@ -613,7 +649,7 @@ def score_ml_calibration(test: pd.DataFrame, seg: str, slope: float) -> dict[str
     cand = _sigmoid(slope * x)
     comm = committed_ml_prob(p_raw, seg)
     clusters = _clusters(test)
-    paired = mean_se(_ll(cand, y) - _ll(comm, y), clusters)
+    paired = mean_se_raw(_ll(cand, y) - _ll(comm, y), clusters)
     return {
         "n_games": len(test),
         "base_rate_home_leads": _r(float(np.mean(y))),
@@ -628,31 +664,56 @@ def score_ml_calibration(test: pd.DataFrame, seg: str, slope: float) -> dict[str
             "committed_spread_reuse": _r(float(np.mean((comm - y) ** 2)), 5),
             "candidate": _r(float(np.mean((cand - y) ** 2)), 5),
         },
-        "paired_log_loss_candidate_minus_committed": paired,
-        "adopt": bool(float(paired["mean"]) + Z_CRIT * float(paired["se"]) < 0),
+        "paired_log_loss_candidate_minus_committed": rounded_stats(paired),
+        "adopt": better_beyond_noise(paired),
     }
 
 
 # --- rule 4: FG moneyline vs the market -----------------------------------------------------
 
 
-def fit_offset_slope(x: Any, offset: Any, won: Any) -> float:
-    """MLE of ``a`` in ``P(won) = sigmoid(offset + a * x)`` by Newton's method."""
+def _offset_loglik(a: float, xs: Any, off: Any, y: Any) -> float:
+    z = off + a * xs
+    return float(np.sum(y * z - np.logaddexp(0.0, z)))
+
+
+def fit_offset_slope(x: Any, offset: Any, won: Any, *, max_iter: int = 200) -> float:
+    """MLE of ``a`` in ``P(won) = sigmoid(offset + a * x)``.
+
+    Damped Newton: each step is halved until the log likelihood does not decrease (a
+    gradient step stands in when the curvature vanishes). Raises when the score does not
+    reach 0, e.g. when the likelihood has no finite maximum (separable data).
+    """
     xs = np.asarray(x, dtype=float)
     off = np.asarray(offset, dtype=float)
     y = np.asarray(won, dtype=float)
     if len(xs) == 0 or not np.any(xs):
         raise ValueError("need at least one non-zero x")
+    scale = max(1.0, float(np.sum(xs * xs)))
     a = 0.0
-    for _ in range(100):
+    ll = _offset_loglik(a, xs, off, y)
+    for _ in range(max_iter):
         p = _sigmoid(off + a * xs)
         grad = float(np.sum((y - p) * xs))
+        if abs(grad) <= 1e-10 * scale:
+            if float(np.max(np.abs(off + a * xs))) > 30.0:
+                # The score vanished only because fitted probabilities saturated.
+                raise ValueError("offset slope fit diverged: no finite maximum (separable)")
+            return a
         hess = float(np.sum(p * (1 - p) * xs * xs))
-        step = grad / hess
-        a += step
-        if abs(step) < 1e-12:
-            break
-    return a
+        step = grad / hess if hess > 1e-12 * scale else grad / scale
+        for _ in range(60):
+            cand = a + step
+            cand_ll = _offset_loglik(cand, xs, off, y)
+            if cand_ll >= ll:
+                break
+            step /= 2.0
+        else:
+            raise ValueError("offset slope fit: line search failed")
+        a, ll = cand, cand_ll
+        if not math.isfinite(a):
+            raise ValueError("offset slope fit diverged")
+    raise ValueError(f"offset slope fit did not converge in {max_iter} iterations")
 
 
 def offset_slope_ses(
@@ -715,7 +776,8 @@ def fg_ml_sample(rows: pd.DataFrame, margin: Any) -> tuple[pd.DataFrame, dict[st
     }
 
 
-def fg_ml_estimate(sample: pd.DataFrame) -> dict[str, Any]:
+def fg_ml_estimate(sample: pd.DataFrame) -> cs.SlopeEstimate:
+    """Rule 4's training estimate (full precision; ``.as_dict()`` rounds for output)."""
     if set(sample["season"].astype(int)) & set(TEST_SEASONS):
         raise ValueError("the market-relative slope must be estimated on training seasons only")
     x, off, won = sample["x"], sample["offset"], sample["won"]
@@ -733,7 +795,7 @@ def fg_ml_estimate(sample: pd.DataFrame) -> dict[str, Any]:
         z=a_hat / se,
         ci95=(a_hat - Z_CRIT * se, a_hat + Z_CRIT * se),
         a_shrunk=cs.shrink_slope(a_hat, se, Z_CRIT),
-    ).as_dict()
+    )
 
 
 def score_fg_ml(test: pd.DataFrame, slopes: Mapping[str, float]) -> dict[str, Any]:

@@ -239,7 +239,7 @@ def _ml_rows(slope_true: float, seasons: range, seed: int) -> pd.DataFrame:
 def test_ml_rule_estimates_on_training_and_adopts_a_better_slope() -> None:
     train = _ml_rows(1.3, range(2017, 2023), 11)
     assert len(train) == 250 * 6 - 5
-    est = mf.ml_outcome_estimate(train, "1h")
+    est = mf.ml_outcome_estimate(train, "1h").as_dict()
     assert est["a_hat"] == pytest.approx(1.3, abs=0.25)
     assert 0 < est["a_shrunk"] < est["a_hat"]
     test = _ml_rows(1.3, range(2023, 2026), 12)
@@ -290,7 +290,7 @@ def test_offset_slope_fit_and_standard_errors() -> None:
     sample, counts = mf.fg_ml_sample(rows, rows["margin"])
     assert counts["n_sample"] == len(rows) and counts["n_ties_excluded"] == 0
     assert np.allclose(sample["p_close"], 1 / (1 + np.exp(-sample["offset"])), atol=1e-3)
-    est = mf.fg_ml_estimate(sample)
+    est = mf.fg_ml_estimate(sample).as_dict()
     assert est["a_hat"] == pytest.approx(0.6, abs=0.25)
     assert est["se"] == max(est["se_fisher"], est["se_cluster"])
     with pytest.raises(ValueError):
@@ -302,7 +302,7 @@ def test_offset_slope_fit_and_standard_errors() -> None:
 def test_fg_ml_rule_serves_zero_when_the_model_adds_nothing() -> None:
     rows = _fg_rows(0.0, range(2019, 2023), 15)
     sample, _ = mf.fg_ml_sample(rows, rows["margin"])
-    est = mf.fg_ml_estimate(sample)
+    est = mf.fg_ml_estimate(sample).as_dict()
     assert est["a_shrunk"] == 0.0
     test_rows = _fg_rows(0.0, range(2023, 2026), 16)
     test, _ = mf.fg_ml_sample(test_rows, test_rows["margin"])
@@ -326,6 +326,73 @@ def test_fg_ml_sample_drops_ties_and_unpriced_games() -> None:
         "n_sample": 4,
     }
     assert len(sample) == 4
+
+
+# --- decisions use full precision; the fit converges --------------------------------------
+
+# mean 0.000484 / se 0.000246: 0.000484 > 1.96 * 0.000246 = 0.000482 (worse beyond noise),
+# but rounded to 5 dp it is 0.00048 vs 1.96 * 0.00025 = 0.00049 (not worse).
+_EDGE = {"mean": 0.000484, "se_iid": 0.000246, "se_cluster": 0.0002, "se": 0.000246, "n": 100}
+
+
+def test_noise_helpers_use_full_precision() -> None:
+    assert mf.worse_beyond_noise(_EDGE)
+    assert not mf.worse_beyond_noise(mf.rounded_stats(_EDGE))
+    neg = _EDGE | {"mean": -0.000484}
+    assert mf.better_beyond_noise(neg)
+    assert not mf.better_beyond_noise(mf.rounded_stats(neg))
+    # The review's example flips the other way: mean 0.000494 <= 1.96 * 0.000254 = 0.000498
+    # (not worse), but rounded 0.00049 > 1.96 * 0.00025 = 0.00048999 (worse).
+    review = _EDGE | {"mean": 0.000494, "se": 0.000254}
+    assert not mf.worse_beyond_noise(review)
+    assert mf.worse_beyond_noise(mf.rounded_stats(review))
+    raw = mf.mean_se_raw([0.1234567, 0.2, 0.3], [0, 1, 2])
+    assert raw["mean"] == pytest.approx((0.1234567 + 0.5) / 3, abs=1e-12)
+    assert mf.mean_se([0.1234567, 0.2, 0.3], [0, 1, 2]) == mf.rounded_stats(raw)
+
+
+def test_share_decision_is_not_reversed_by_rounding(monkeypatch: pytest.MonkeyPatch) -> None:
+    test = _share_frame(19, range(2023, 2026))
+    params = mf.with_shares(mf.candidate_shares(_share_frame(20, range(2016, 2023))))
+    calls = {"n": 0}
+
+    def fake(diff: Any, clusters: Any) -> dict[str, float | int]:
+        calls["n"] += 1
+        return dict(_EDGE)
+
+    monkeypatch.setattr(mf, "mean_se_raw", fake)
+    out = mf.score_shares(test, params, mf.PRE_ROUND2["SEGMENT_PARAMS"])
+    assert calls["n"] > 0
+    assert out["1h"]["nll_worse_beyond_noise"] == ["home", "away", "margin", "total"]
+    assert not out["1h"]["adopt"]
+    # The published copy is rounded; the decision was not made on it.
+    assert out["1h"]["nll_paired_candidate_minus_committed"]["home"]["mean"] == 0.00048
+
+
+def test_ml_and_qb_decisions_are_not_reversed_by_rounding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    neg = _EDGE | {"mean": -0.000484}
+    monkeypatch.setattr(mf, "mean_se_raw", lambda diff, clusters: dict(neg))
+    out = mf.score_ml_calibration(_ml_rows(1.0, range(2023, 2026), 21), "1h", 0.9)
+    assert out["adopt"]
+    assert out["paired_log_loss_candidate_minus_committed"]["mean"] == -0.00048
+    rule = mf.qb_stack_rule(_oof(0.0, 22), "margin")
+    assert rule["qualifies"] == {"committed": True, "refit_oof": True}
+    assert rule["chosen"] in {"committed", "refit_oof"}
+
+
+def test_offset_slope_damped_newton_converges_where_plain_newton_oscillates() -> None:
+    x, off, won = [-2.5, 2.5], [2.5, -2.5], [0.0, 0.0]
+    assert mf.fit_offset_slope(x, off, won) == pytest.approx(1.0, abs=1e-8)
+    # Plain Newton from 0 overshoots: the first step lands far past the optimum.
+    p = 1 / (1 + np.exp(-np.array(off)))
+    xs = np.array(x)
+    step = float(np.sum((np.array(won) - p) * xs) / np.sum(p * (1 - p) * xs * xs))
+    assert step > 2.0
+    # No finite maximum (separable): refuse instead of returning a runaway slope.
+    with pytest.raises(ValueError, match=r"converge|diverged"):
+        mf.fit_offset_slope([1.0, 2.0], [0.0, 0.0], [1.0, 1.0])
 
 
 def test_qb_change_flags_and_subgroup_sensitivity_report_only() -> None:

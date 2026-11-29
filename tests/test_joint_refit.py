@@ -126,6 +126,36 @@ def test_refit_recovers_signal_and_reports_metrics() -> None:
     assert coefs["cal_cover"]["sd"] == stats_joint_coefs.CAL_COVER["sd"]
 
 
+def test_training_only_refit_never_touches_the_test_seasons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = _frame(per_season=120)
+    full = joint_refit.refit(frame)
+
+    def no_metrics(_r: Any) -> dict[str, Any]:  # pragma: no cover - must not run
+        raise AssertionError("training-only refit must not score the test seasons")
+
+    monkeypatch.setattr(joint_refit, "_metrics", no_metrics)
+    # Garbage in every test-season feature: a training-only fit must not see it.
+    poisoned = frame.copy()
+    test_rows = poisoned["season"].isin(joint_refit.RefitConfig().test_seasons)
+    f_cols = [c for c in poisoned.columns if c.startswith("f_") or c.endswith("_c")]
+    poisoned.loc[test_rows, f_cols] = 1e6
+    train_only = joint_refit.refit(poisoned, score_test=False)
+    assert train_only.metrics == {}
+    assert train_only.test.empty
+    assert "refit_stacked" not in train_only.test.columns
+    assert train_only.v4.as_dict() == full.v4.as_dict()
+    assert train_only.stack.as_dict() == full.stack.as_dict()
+    assert train_only.cal_cover_a == pytest.approx(full.cal_cover_a)
+    pd.testing.assert_frame_equal(
+        train_only.oof.reset_index(drop=True), full.oof.reset_index(drop=True)
+    )
+    # The default path is unchanged and still scores the test seasons.
+    monkeypatch.undo()
+    assert joint_refit.refit(frame).metrics["n_test_games"] == 360
+
+
 def test_calibration_sample_excludes_pushes() -> None:
     frame = pd.DataFrame({"result": [3, 7, -1], "spread_line": [3.0, 3.0, 3.0]})
     edge, won = joint_refit._cover_sample(frame, np.array([5.0, 5.0, 5.0]))

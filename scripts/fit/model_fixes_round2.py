@@ -88,7 +88,7 @@ def main() -> None:
         "rules_id": mf.RULES_ID,
         "test_scored": bool(args.score_test),
     }
-    joint = joint_refit.refit(frame, joint_refit.RefitConfig())
+    joint = joint_refit.refit(frame, joint_refit.RefitConfig(), score_test=args.score_test)
     test = frame[frame["season"].isin(mf.TEST_SEASONS)].copy()
 
     # --- rule 1 ---------------------------------------------------------------------------
@@ -110,7 +110,7 @@ def main() -> None:
     }
     if args.bt_sched is not None:
         sched, sched_inputs = _replay(args.bt_sched, "sched", games)
-        sched_joint = joint_refit.refit(sched, joint_refit.RefitConfig())
+        sched_joint = joint_refit.refit(sched, joint_refit.RefitConfig(), score_test=False)
         sq = _qb_rules(sched_joint)
         qb_body["sensitivity_sched_training_only"] = {
             "inputs": sched_inputs,
@@ -163,7 +163,8 @@ def main() -> None:
 
     # --- rule 4 (training) -----------------------------------------------------------------
     fg_train, fg_counts = _fg_ml_train(joint, margin_stack)
-    fg_est = mf.fg_ml_estimate(fg_train)
+    fg_fit = mf.fg_ml_estimate(fg_train)
+    fg_est = fg_fit.as_dict()
     fg_body: dict[str, Any] = {
         "rule": mf.RULES_SPEC["rules"]["fg_moneyline_market"] | {"id": mf.RULES_ID},
         "inputs": common_inputs | replay_inputs,
@@ -171,7 +172,7 @@ def main() -> None:
         "training_counts": fg_counts,
         "training_seasons": sorted(int(s) for s in fg_train["season"].unique()),
         "estimate": fg_est,
-        "served_after_rule": {"FG_ML_MARKET_SLOPE": round(float(fg_est["a_shrunk"]), 5)},
+        "served_after_rule": {"FG_ML_MARKET_SLOPE": round(fg_fit.a_shrunk, 5)},
         "pre_round2": {"FG_ML_MARKET_SLOPE": mf.PRE_ROUND2["FG_ML_MARKET_SLOPE"]},
     }
     if args.bt_sched is not None:
@@ -179,7 +180,7 @@ def main() -> None:
         s_train, s_counts = _fg_ml_train(sched_joint, s_margin)
         fg_body["sensitivity_sched_training_only"] = {
             "counts": s_counts,
-            "estimate": mf.fg_ml_estimate(s_train),
+            "estimate": mf.fg_ml_estimate(s_train).as_dict(),
         }
     if args.score_test:
         t_margin, _ = mf.served_projection(test, margin_stack, total_stack)
@@ -282,6 +283,7 @@ def main() -> None:
         },
     }
     test_ml: dict[str, Any] = {}
+    a_full: dict[str, float] = {}  # full-precision a* (decisions); rounded only when served
     for seg in mf.SHARE_SEGMENTS:
         key = mf.SEGMENT_RIDGE_KEY[seg]
         alpha = float(mf.SEGMENT_RIDGE["alpha"][key])
@@ -307,22 +309,22 @@ def main() -> None:
             )
 
         train_sample = sample(oof_games, pred)
-        est = mf.ml_outcome_estimate(train_sample, seg)
+        est_fit = mf.ml_outcome_estimate(train_sample, seg)
+        est = est_fit.as_dict()
+        a_full[seg] = est_fit.a_shrunk
         ml_body["estimates"][seg] = est | {"seasons": list(mf.ML_FOLDS)}
         if args.score_test:
             hold = np.isin(design.season, mf.ML_HOLDOUT_TRAIN)
             hfit = segment_score_refit.fit_segment(design.x[hold], y[hold], alpha)
             test_games = np.isin(season_of, mf.TEST_SEASONS)
             hp = hfit.predict(design.x)
-            test_ml[seg] = mf.score_ml_calibration(
-                sample(test_games, hp), seg, float(est["a_shrunk"])
-            )
+            test_ml[seg] = mf.score_ml_calibration(sample(test_games, hp), seg, a_full[seg])
             sens: dict[str, Any] = {}
             if extra:
                 cp = segment_score_refit.committed_fit(key).predict(design.x)
                 extra_games = np.isin(season_of, sorted(extra))
                 sens["extra_seasons_production_ridge_coefs"] = mf.score_ml_calibration(
-                    sample(extra_games, cp), seg, float(est["a_shrunk"])
+                    sample(extra_games, cp), seg, a_full[seg]
                 ) | {"seasons": sorted(extra)}
             # FG-share fallback path (pregame replay projection after rule 1, shares after
             # rule 2): training estimate and test score, report only.
@@ -345,25 +347,20 @@ def main() -> None:
                 )
 
             fs_train = share_sample(fs[fs["season"].isin(mf.TRAIN_SEASONS)])
-            fs_est = mf.ml_outcome_estimate(fs_train, seg)
+            fs_est = mf.ml_outcome_estimate(fs_train, seg).as_dict()
             sens["fg_share_fallback_path"] = {
                 "training_estimate_2016_22": fs_est,
                 "test_with_ridge_slope": mf.score_ml_calibration(
                     share_sample(fs[fs["season"].isin(mf.TEST_SEASONS)]),
                     seg,
-                    float(est["a_shrunk"]),
+                    a_full[seg],
                 ),
             }
             test_ml[seg]["sensitivity"] = sens
     if args.score_test:
         ml_body["test"] = test_ml
         ml_body["served_after_rule"] = {
-            s: (
-                round(float(ml_body["estimates"][s]["a_shrunk"]), 4)
-                if test_ml[s]["adopt"]
-                else None
-            )
-            for s in mf.SHARE_SEGMENTS
+            s: (round(a_full[s], 4) if test_ml[s]["adopt"] else None) for s in mf.SHARE_SEGMENTS
         }
         ml_body["adopted"] = {s: bool(test_ml[s]["adopt"]) for s in mf.SHARE_SEGMENTS}
 
