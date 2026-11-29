@@ -17,10 +17,11 @@ from typing import Any
 from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observations
 from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_TARGETS,
+    BoardSnapshot,
     board_servable_game_count,
     board_target_rows,
     board_validity_problem,
-    load_published_board_with_error,
+    load_board_snapshot,
 )
 from gbsv_nfl.storage.observation_store import create_observation_store
 
@@ -96,7 +97,14 @@ def evaluate_readiness(
     *,
     now_utc: datetime | None = None,
     thresholds: ReadinessThresholds | None = None,
+    board: BoardSnapshot | None = None,
 ) -> ReadinessReport:
+    """Evaluate the serving gates.
+
+    ``board`` is the board snapshot the caller will also build the card from; pass it so
+    readiness certifies exactly the board that is served. Without it the published board
+    is loaded here (one read). ``evidence.board.identity`` names the board evaluated.
+    """
     ts = thresholds or ReadinessThresholds()
     _validate_thresholds(ts)
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -111,7 +119,8 @@ def evaluate_readiness(
         close = getattr(store, "close", None)
         if callable(close):
             close()
-    board, board_load_error = load_published_board_with_error(data_dir)
+    snapshot = board if board is not None else load_board_snapshot(data_dir)
+    published, board_load_error = snapshot.board, snapshot.load_error
     blockers: list[str] = []
 
     if freshness.observation_count == 0:
@@ -136,17 +145,17 @@ def evaluate_readiness(
     elif now - last_observation > timedelta(hours=ts.max_observation_age_hours):
         blockers.append("observations are stale for serving window")
 
-    board_generated = _parse_utc(board.get("generated_at_utc"))
-    primary_output = board.get("primary_output")
-    board_problem = board_validity_problem(board, now, ts.max_prediction_age_hours)
+    board_generated = _parse_utc(published.get("generated_at_utc"))
+    primary_output = published.get("primary_output")
+    board_problem = board_validity_problem(published, now, ts.max_prediction_age_hours)
     if board_problem is not None:
         blockers.append(board_problem)
 
-    board_rows = board_target_rows(board, ALLOWED_PREDICTION_TARGETS)
+    board_rows = board_target_rows(published, ALLOWED_PREDICTION_TARGETS)
     # The coverage thresholds were sized for Stack B artifacts, which held predictions for
     # hundreds of games; the board holds only upcoming games. Require each target to cover
     # every servable board game, up to the configured threshold.
-    servable_games = board_servable_game_count(board)
+    servable_games = board_servable_game_count(published)
     coverage_ts = replace(
         ts,
         min_rows_per_required_target=max(1, min(ts.min_rows_per_required_target, servable_games)),
@@ -174,13 +183,14 @@ def evaluate_readiness(
             "observation_count": freshness.observation_count,
         },
         "board": {
-            "available": bool(board),
+            "available": bool(published),
             "load_error": board_load_error,
             "validity_problem": board_problem,
-            "run_id": board.get("run_id"),
+            "run_id": published.get("run_id"),
+            "identity": snapshot.identity,
             "generated_at_utc": board_generated.isoformat() if board_generated else None,
             "primary_output": primary_output,
-            "game_count": board.get("game_count"),
+            "game_count": published.get("game_count"),
             "max_prediction_age_hours": ts.max_prediction_age_hours,
         },
         "predictions": prediction_evidence,
