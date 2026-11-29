@@ -44,9 +44,9 @@ def test_pre_round2_values_are_the_rollback_values() -> None:
     assert pre["SEGMENT_ML_MC_SLOPE"] == {"1h": 0.0601, "1q": 0.1569}
     assert pre["FG_ML_MARKET_SLOPE"] == 1.0
     # At the rule commit the frozen copy was exactly what production served; production now
-    # follows the results (tests/unit/test_model_fixes_round2_production.py).
+    # follows the results (tests/unit/test_model_fixes_round2_production.py). The 1H/1Q
+    # moneyline market-combination slope is not changed by round 2.
     for s in ("1h", "1q"):
-        assert pre["SEGMENT_PARAMS"][s][:2] == seg.SEGMENT_PARAMS[s][:2]
         assert pre["SEGMENT_ML_MC_SLOPE"][s] == seg.SEGMENT_CALIBRATION[(s, "moneyline")][0]
     # SDs/rho are not touched by round 2: the frozen copy equals production.
     for s in ("1h", "1q", "fg"):

@@ -61,10 +61,17 @@ STAKING_POLICY = "PASS_GATE_NOT_MET"
 SEGMENT_MODEL_ID = "stats_segment_mc_v1"
 N_SIMS = 10_000
 # segment: (home share of FG pred, away share, home resid sd, away resid sd, rho)
+# 1H/1Q shares refit 2026-11-29 (docs/decisions/ADR_MODEL_FIXES_ROUND2.md, rule segment_shares):
+# ratio of means on 2016-22 against the served FG projection (pregame replay, QB stacks
+# dropped); adopted because on 2023-25 no NLL (home/away/margin/total) and not |margin bias|
+# got worse beyond 1.96 SE. SDs and rho unchanged. The shares scale the FG projection only when
+# the direct 1H/1Q ridge scores are unavailable (fallback path).
+# Evidence: docs/evaluation/model_fixes_2026-11-29/segment_shares/results.json.
+# Rollback shares: 1h (0.5244, 0.4866), 1q (0.2052, 0.1861).
 SEGMENT_PARAMS: dict[str, tuple[float, float, float, float, float]] = {
     "fg": (1.0, 1.0, 9.466, 9.285, 0.051),  # team totals must sum to the game score
-    "1h": (0.5244, 0.4866, 6.901, 6.727, -0.149),
-    "1q": (0.2052, 0.1861, 4.450, 4.221, -0.164),
+    "1h": (0.5175, 0.4814, 6.901, 6.727, -0.149),
+    "1q": (0.2036, 0.1822, 4.450, 4.221, -0.164),
 }
 
 # Platt recalibration of the raw MC P(side | no push): p = sigmoid(a * logit(p_raw) + b),
