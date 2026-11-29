@@ -9,7 +9,7 @@ projection comes from that board; retained Stack B pipeline artifacts are not re
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from typing import Any
 from gbsv_nfl.evaluation.readiness_observations import collect_readiness_observations
 from gbsv_nfl.evaluation.stats_card_source import (
     STATS_DERIVED_TARGETS,
+    board_servable_game_count,
     board_target_rows,
     board_validity_problem,
     load_published_board_with_error,
@@ -142,7 +143,25 @@ def evaluate_readiness(
         blockers.append(board_problem)
 
     board_rows = board_target_rows(board, ALLOWED_PREDICTION_TARGETS)
-    prediction_evidence, prediction_blockers = _validate_predictions(board_rows, ts)
+    # The coverage thresholds were sized for Stack B artifacts, which held predictions for
+    # hundreds of games; the board holds only upcoming games. Require each target to cover
+    # every servable board game, up to the configured threshold.
+    servable_games = board_servable_game_count(board)
+    coverage_ts = replace(
+        ts,
+        min_rows_per_required_target=max(1, min(ts.min_rows_per_required_target, servable_games)),
+        min_distinct_games_per_required_target=max(
+            1, min(ts.min_distinct_games_per_required_target, servable_games)
+        ),
+    )
+    prediction_evidence, prediction_blockers = _validate_predictions(board_rows, coverage_ts)
+    prediction_evidence["servable_board_games"] = servable_games
+    prediction_evidence["configured_min_rows_per_required_target"] = (
+        ts.min_rows_per_required_target
+    )
+    prediction_evidence["configured_min_distinct_games_per_required_target"] = (
+        ts.min_distinct_games_per_required_target
+    )
     blockers.extend(prediction_blockers)
 
     evidence = {
@@ -256,10 +275,26 @@ def _validate_predictions(
             "model quality is still stub for required targets: "
             + ", ".join(required_stubs)
         )
+    def optional(target: str) -> bool:
+        return TARGET_SEGMENT.get(target) in thresholds.optional_target_segments
+
+    # Optional segments (1Q) never hold up FG/1H: short coverage there is reported, not
+    # blocking (the card blocks those cells individually).
+    short_optional = sorted(
+        target
+        for target in required
+        if optional(target)
+        and (
+            counts.get(target, 0) < thresholds.min_rows_per_required_target
+            or len(games_by_target.get(target, ()))
+            < thresholds.min_distinct_games_per_required_target
+        )
+    )
     low_rows = [
         target
         for target in required
         if counts.get(target, 0) < thresholds.min_rows_per_required_target
+        and not optional(target)
     ]
     if low_rows:
         blockers.append(
@@ -271,6 +306,7 @@ def _validate_predictions(
         target
         for target in required
         if distinct_counts.get(target, 0) < thresholds.min_distinct_games_per_required_target
+        and not optional(target)
     ]
     if low_games:
         blockers.append(
@@ -305,6 +341,7 @@ def _validate_predictions(
             "stub_required_targets": required_stubs,
             "optional_target_segments": sorted(thresholds.optional_target_segments),
             "excluded_unvalidated_optional_targets": excluded_optional,
+            "short_coverage_optional_targets": short_optional,
             "has_non_null_clv": any(value is not None for value in clv_values),
             "min_rows_per_required_target": thresholds.min_rows_per_required_target,
             "min_distinct_games_per_required_target": (
