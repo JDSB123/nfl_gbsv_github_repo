@@ -343,6 +343,16 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
 
 
 
+def board_servable_game_count(board: dict[str, Any]) -> int:
+    """Games whose full-game projection the card can serve (stats model, certified
+    market-input free). Readiness coverage is measured against this, not a fixed count."""
+    return sum(
+        1
+        for preview in board_previews(board).values()
+        if has_stats_source(preview, "FG") and preview.get("market_inputs_used") is False
+    )
+
+
 def board_target_rows(board: dict[str, Any], targets: Any) -> list[dict[str, Any]]:
     """One row per (game, target) the card would serve from this board.
 
@@ -352,6 +362,13 @@ def board_target_rows(board: dict[str, Any], targets: Any) -> list[dict[str, Any
     """
     rows: list[dict[str, Any]] = []
     for game_id, preview in board_previews(board).items():
+        # Only servable games (stats FG projection, certified market-input free) count,
+        # the same set ``board_servable_game_count`` measures coverage against; so a
+        # target's distinct-game count equals full coverage of the servable games.
+        if not (
+            has_stats_source(preview, "FG") and preview.get("market_inputs_used") is False
+        ):
+            continue
         for target, (segment, market) in _TARGETS.items():
             if target not in targets:
                 continue

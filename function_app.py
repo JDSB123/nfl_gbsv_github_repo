@@ -1739,6 +1739,12 @@ def _rebuild_picks_snapshots_locked(settings: Settings) -> dict[str, Any]:
             thresholds=_hosted_readiness_thresholds(settings),
         )
         logger.info("Readiness check elapsed: %.1fs", time.monotonic() - readiness_start)
+        if getattr(shared_readiness, "ready", True) is False:
+            # Diagnosable from App Insights without reading the snapshot payload.
+            logger.warning(
+                "READINESS_NOT_READY: blockers=%s",
+                "; ".join(getattr(shared_readiness, "blockers", ()))[:2000],
+            )
     except (RuntimeError, ValueError) as error:
         logger.warning(
             "Shared snapshot readiness failed, horizons will evaluate individually: %s: %s",
