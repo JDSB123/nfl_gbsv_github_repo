@@ -391,7 +391,14 @@ def test_pick_card_exposes_safe_model_diagnostics_for_all_cells(
     }
     assert moneyline["quote_context"]["available"] is False
     assert moneyline["quote_context"]["model_probability_at_live_line"] is None
-    feature_summary = game["feature_summary"]
+    # No board here: the retained Stack B row is the labelled fallback source.
+    summary = game["feature_summary"]
+    assert summary["available"] is True
+    assert summary["source"] == "stack_b_retained_feature_row"
+    assert summary["board_joint"]["available"] is False
+    assert summary["reason"] == summary["board_joint"]["reason"]
+    feature_summary = summary["stack_b_fallback"]
+    assert "provenance only" in feature_summary["provenance"]
     assert feature_summary["artifact_feature_as_of_utc"] is None
     assert feature_summary["feature_as_of_status"] == "NOT_RECORDED"
     assert feature_summary["context"]["rest_difference_days"] == 3
