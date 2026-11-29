@@ -818,10 +818,13 @@ def run_model_pipeline(
     elif train_models:
         from gbsv_nfl.pipeline.post_game import enrich_completed_games
         try:
+            # 1H/1Q grading needs the season's pbp file (~100 MB parsed, ~0.5 GB peak
+            # RSS); it runs in post_game_enrichment_timer, not after training here.
             post_game_enrichment = enrich_completed_games(
                 settings.gbsv_nfl_data_dir,
                 season=season,
                 lookback_days=7,
+                grade_periods=False,
             )
             logger.info("Post-game enrichment: %s", post_game_enrichment)
         except Exception as error:

@@ -7,7 +7,8 @@ Sources (the same providers production uses, reused unchanged):
   final only when the schedule row carries both scores (``GameStatus.FINAL``).
 - **1H / 1Q scores**: nflverse play-by-play end-of-quarter rows (``NflversePlayByPlay`` ->
   ``PeriodBoxScore``). This is the period-label source the retired Stack B dataset used
-  (``models.baseline``); production ledger grading currently passes no period scores.
+  (``models.baseline``), and the one production ledger grading
+  (``pipeline.post_game``) settles 1H/1Q ledger records from.
 
 Join rules:
 
@@ -73,6 +74,9 @@ class RealizedOutcomes:
     segment_missing_reasons: dict[str, dict[str, int]]
     source_errors: tuple[dict[str, object], ...] = ()
     raw_payload_refs: tuple[str, ...] = field(default_factory=tuple)
+    # Per-game missingness: {game_id: {segment: reason}} for every segment a game in the
+    # schedule could not be scored on. Kept out of ``summary()`` (which has no per-game rows).
+    missing_reasons_by_game: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def summary(self) -> dict[str, object]:
         """Machine-readable provenance and coverage (no per-game scores)."""
@@ -168,6 +172,7 @@ def build_realized_outcomes(
     kickoffs: dict[str, datetime] = {}
     status: dict[str, str] = {}
     missing: dict[str, Counter[str]] = {"FG": Counter(), "1H": Counter(), "1Q": Counter()}
+    reasons_by_game: dict[str, dict[str, str]] = {}
     # One canonical game can appear on several schedule rows. Identical rows are one game;
     # rows that disagree on status, scores, kickoff or event id leave the game ungraded
     # with an explicit reason rather than letting the last row win.
@@ -183,6 +188,7 @@ def build_realized_outcomes(
             status[game_id] = "conflicting_schedule_rows"
             for segment in missing:
                 missing[segment][REASON_CONFLICTING_SCHEDULE] += 1
+                reasons_by_game.setdefault(game_id, {})[segment] = REASON_CONFLICTING_SCHEDULE
             continue
         record = rows[0]
         game = record.game
@@ -232,8 +238,10 @@ def build_realized_outcomes(
                     q1, reason_q1 = (None, None), REASON_INCONSISTENT
         if reason_h1 is not None:
             missing["1H"][reason_h1] += 1
+            reasons_by_game.setdefault(game.game_id, {})["1H"] = reason_h1
         if reason_q1 is not None:
             missing["1Q"][reason_q1] += 1
+            reasons_by_game.setdefault(game.game_id, {})["1Q"] = reason_q1
         outcomes[game.game_id] = GameOutcome(
             game_id=game.game_id,
             fg_home=fg[0],
@@ -263,6 +271,7 @@ def build_realized_outcomes(
         },
         source_errors=tuple(dict(error) for error in source_errors),
         raw_payload_refs=tuple(sorted(refs)),
+        missing_reasons_by_game=reasons_by_game,
     )
 
 
