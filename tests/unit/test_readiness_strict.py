@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -43,29 +44,38 @@ def _write_board(
     primary_output: str = STATS_MODEL,
     drop_segment: str | None = None,
     game_model: str = STATS_MODEL,
+    games: int = 1,
+    drop_segment_games: int | None = None,
 ) -> None:
-    """A minimal TEST_ONLY published board: one game, FG + 1H + 1Q stats scores."""
-    segments = {
-        seg: {
-            "model_id": "stats_segment_test_only",
-            "predicted_home_score": None if seg == drop_segment else home,
-            "predicted_away_score": None if seg == drop_segment else away,
+    """A TEST_ONLY published board: ``games`` games with FG + 1H + 1Q stats scores.
+
+    ``drop_segment`` removes that segment's scores from the first ``drop_segment_games``
+    games (all games when None)."""
+    entries = []
+    for index in range(games):
+        dropped = drop_segment if drop_segment_games is None or index < drop_segment_games else None
+        segments = {
+            seg: {
+                "model_id": "stats_segment_test_only",
+                "predicted_home_score": None if seg == dropped else home,
+                "predicted_away_score": None if seg == dropped else away,
+            }
+            for seg, home, away in (("1H", 13.0, 10.0), ("1Q", 6.0, 4.0))
         }
-        for seg, home, away in (("1H", 13.0, 10.0), ("1Q", 6.0, 4.0))
-    }
-    preview = {
-        "model_id": game_model,
-        "predicted_home_score": 27.0,
-        "predicted_away_score": 21.0,
-        "market_inputs_used": False,
-        "segments": segments,
-    }
+        preview = {
+            "model_id": game_model,
+            "predicted_home_score": 27.0,
+            "predicted_away_score": 21.0,
+            "market_inputs_used": False,
+            "segments": segments,
+        }
+        entries.append({"game": {"game_id": f"g{index + 1}"}, "preview": preview})
     board = {
         "primary_output": primary_output,
         "run_id": "test-only-board",
         "generated_at_utc": generated.isoformat(),
-        "game_count": 1,
-        "games": [{"game": {"game_id": "g1"}, "preview": preview}],
+        "game_count": games,
+        "games": entries,
     }
     path = data_dir / "predictions" / "latest.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,16 +114,47 @@ def test_strict_readiness_requires_every_target_on_a_fresh_stats_board(tmp_path:
     assert evidence["stub_required_targets"] == []
 
 
-def test_strict_readiness_blocks_targets_the_board_did_not_project(tmp_path: Path) -> None:
+def test_strict_readiness_blocks_core_targets_the_board_did_not_project(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    _write_board(tmp_path, now, drop_segment="1H")
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
+    assert report.ready is False
+    assert any(
+        "required target row counts" in item and "home_cover_1h" in item for item in report.blockers
+    )
+
+
+def test_optional_1q_coverage_never_holds_up_fg_and_1h(tmp_path: Path) -> None:
     now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
     ObservationStore(tmp_path).persist((_observation(now),))
     _write_board(tmp_path, now, drop_segment="1Q")
     report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
-    assert report.ready is False
-    assert any(
-        "required target row counts" in item and "away_team_total_1q" in item
-        for item in report.blockers
+    assert report.ready is True, report.blockers
+    short = report.evidence["predictions"]["short_coverage_optional_targets"]
+    assert "away_team_total_1q" in short and "home_cover_1q" in short
+
+
+def test_hosted_coverage_thresholds_are_capped_at_the_board_games(tmp_path: Path) -> None:
+    # Production thresholds (100 rows / 100 games) were sized for Stack B artifacts; a
+    # board holds only upcoming games, so coverage means every servable board game.
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    hosted = replace(
+        _thresholds(), min_rows_per_required_target=100, min_distinct_games_per_required_target=100
     )
+    _write_board(tmp_path, now, games=3)
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=hosted)
+    assert report.ready is True, report.blockers
+    evidence = report.evidence["predictions"]
+    assert evidence["servable_board_games"] == 3
+    assert evidence["min_distinct_games_per_required_target"] == 3
+    assert evidence["configured_min_distinct_games_per_required_target"] == 100
+    # One game without 1H scores: the 1H targets no longer cover every board game.
+    _write_board(tmp_path, now, games=3, drop_segment="1H", drop_segment_games=1)
+    partial = evaluate_readiness(tmp_path, now_utc=now, thresholds=hosted)
+    assert partial.ready is False
+    assert any("game coverage" in item and "home_cover_1h" in item for item in partial.blockers)
 
 
 def test_strict_readiness_blocks_stale_future_missing_or_non_stats_board(tmp_path: Path) -> None:
@@ -198,3 +239,26 @@ def test_strict_readiness_skips_uncertified_board_projections(tmp_path: Path) ->
     report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
     assert report.ready is False
     assert report.evidence["predictions"]["latest_count"] == 0
+
+
+def test_coverage_counts_only_servable_games(tmp_path: Path) -> None:
+    # A game with 1H scores but no FG projection is not servable: its 1H rows must not
+    # stand in for a servable game that lacks 1H.
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    hosted = replace(
+        _thresholds(), min_rows_per_required_target=100, min_distinct_games_per_required_target=100
+    )
+    _write_board(tmp_path, now, games=3, drop_segment="1H", drop_segment_games=1)
+    path = tmp_path / "predictions" / "latest.json"
+    board = json.loads(path.read_text(encoding="utf-8"))
+    extra = json.loads(json.dumps(board["games"][1]))
+    extra["game"]["game_id"] = "g-no-fg"
+    extra["preview"]["predicted_home_score"] = None
+    extra["preview"]["predicted_away_score"] = None
+    board["games"].append(extra)
+    path.write_text(json.dumps(board), encoding="utf-8")
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=hosted)
+    assert report.evidence["predictions"]["servable_board_games"] == 3
+    assert report.ready is False
+    assert any("game coverage" in item and "home_cover_1h" in item for item in report.blockers)
