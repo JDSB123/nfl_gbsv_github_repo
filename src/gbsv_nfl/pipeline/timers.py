@@ -615,6 +615,18 @@ def _latest_board_age_seconds(container: Any, now: datetime) -> float | None:
     return age
 
 
+def _latest_board_missing(container: Any) -> bool:
+    """True only when storage confirms predictions/latest.json does not exist (a read
+    failure is unknown, not missing, and returns False)."""
+    if container is None:
+        return False
+    try:
+        return not bool(container.get_blob_client(LATEST_BOARD_BLOB).exists())
+    except Exception as error:
+        logger.warning("Could not check whether the latest board exists: %s", error)
+        return False
+
+
 def _refresh_prediction_board_lean(
     settings: Settings,
     season: int,
@@ -1055,16 +1067,23 @@ def check_and_run_model_pipeline_windows(
     # grading (which runs inside the board build) never ran. Rebuild lean when stale.
     if not pregame_windows:
         board_age = _latest_board_age_seconds(container, now)
-        if board_age is not None and board_age > STALE_BOARD_MAX_AGE_SECONDS:
+        board_missing = board_age is None and _latest_board_missing(container)
+        if board_missing or (board_age is not None and board_age > STALE_BOARD_MAX_AGE_SECONDS):
             logger.info(
-                "PIPELINE_WINDOW_DETECTED: type=stale_board, age_seconds=%d, season=%d",
-                int(board_age),
+                "PIPELINE_WINDOW_DETECTED: type=stale_board, age_seconds=%s, season=%d",
+                "missing" if board_age is None else int(board_age),
                 season,
             )
             window_key = f"stale-board:{season}:{now.strftime('%Y-%m-%d-%H')}"
             try:
                 board_result = _refresh_prediction_board_lean(
-                    settings, season, reason=f"stale_board_{int(board_age // 60)}m"
+                    settings,
+                    season,
+                    reason=(
+                        "missing_board"
+                        if board_age is None
+                        else f"stale_board_{int(board_age // 60)}m"
+                    ),
                 )
                 executed_windows.append(
                     {"window_type": "stale_board", "window_key": window_key, "result": board_result}
@@ -1081,9 +1100,29 @@ def check_and_run_model_pipeline_windows(
 
     if not stack_b_enabled():
         # Stack B retired: the board work above (6 h pregame refresh, which covers every
-        # 90 min kickoff window, and the stale-board refresh) is the whole scoring tick.
-        # No daily/kickoff/refresh pipeline run, train queueing or queued train/predict
-        # request runs. GBSV_NFL_STACK_B_ENABLED=true restores them.
+        # 90 min kickoff window, and the stale/missing-board refresh) is the whole scoring
+        # tick. No daily/kickoff/refresh pipeline run, train queueing or queued
+        # train/predict request runs. GBSV_NFL_STACK_B_ENABLED=true restores them.
+        if container is not None:
+            from gbsv_nfl.pipeline.run_requests import reject_queued_requests
+
+            try:
+                rejected = reject_queued_requests(
+                    container,
+                    reason="Stack B retired (GBSV_NFL_STACK_B_ENABLED is not true)",
+                )
+                if rejected:
+                    logger.warning("PIPELINE_REQUESTS_REJECTED: stack_b_disabled ids=%s", rejected)
+            except Exception as error:
+                logger.warning("Could not reject queued pipeline requests: %s", error)
+        failed = [w for w in executed_windows if w.get("error")]
+        if failed:
+            # The board is now the only output: a failed refresh must fail the tick so the
+            # timer-failure alert fires instead of the board silently going stale.
+            raise RuntimeError(
+                "board refresh failed: "
+                + "; ".join(f"{w['window_type']}: {w['error']}" for w in failed)
+            )
         return {
             "checked_at_utc": now.isoformat(),
             "season": season,

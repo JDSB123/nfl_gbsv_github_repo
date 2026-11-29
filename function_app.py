@@ -2058,6 +2058,20 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
 
     board_only = req.params.get("board_only", "false").lower() == "true"
 
+    from gbsv_nfl.pipeline.training_schedule import STACK_B_ENV, stack_b_enabled
+
+    # Refused before any prerequisite check: the answer does not depend on storage.
+    if not board_only and not stack_b_enabled():
+        return _json_response(
+            {
+                "error": "Stack B train/predict runs are retired; nothing serves their output",
+                "mode": mode,
+                "hint": "use board_only=true to rebuild the board, or set "
+                f"{STACK_B_ENV}=true to re-enable Stack B",
+            },
+            status_code=409,
+        )
+
     # Check prerequisites
     container = open_container()
     if container is None:
@@ -2071,18 +2085,6 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     if board_only:
         return _run_board_only_refresh(settings, season, container)
 
-    from gbsv_nfl.pipeline.training_schedule import STACK_B_ENV, stack_b_enabled
-
-    if not stack_b_enabled():
-        return _json_response(
-            {
-                "error": "Stack B train/predict runs are retired; nothing serves their output",
-                "mode": mode,
-                "hint": "use board_only=true to rebuild the board, or set "
-                f"{STACK_B_ENV}=true to re-enable Stack B",
-            },
-            status_code=409,
-        )
 
     # Default: queue the run for model_pipeline_timer. A full run (~70 min) cannot
     # finish inside this HTTP call: the front end drops it after ~230 s and Flex
@@ -2365,10 +2367,16 @@ def _acquire_model_lock(settings: Settings, lock_scope: str, label: str) -> Any:
     schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=False
 )
 def model_pipeline_timer(timer: func.TimerRequest) -> None:
-    """Scoring timer: kickoff/pregame/refresh windows every 15 minutes.
+    """Scoring timer, every 15 minutes: odds capture and board refreshes.
 
-    With decoupled training (default, ``GBSV_NFL_DECOUPLED_TRAINING``) this timer
-    never trains: the daily window and queued train requests run on
+    Default (Stack B retired, ADR_RETIRE_STACK_B): board work only. That is the 6 h
+    pregame board refresh (covers every kickoff window) and the stale/missing-board
+    refresh. A failed refresh fails the tick. No model pipeline or training runs, and
+    queued train/predict requests are marked ``rejected``.
+
+    With ``GBSV_NFL_STACK_B_ENABLED=true`` (rollback) the kickoff/daily/refresh pipeline
+    windows run as before. With decoupled training (``GBSV_NFL_DECOUPLED_TRAINING``)
+    this timer still never trains: the daily window and queued train requests run on
     ``model_train_timer``; a stale cached model is served and a train is queued.
 
     ``NFL_BATCH_RUNNER=aca`` starts the model Container Apps Job instead of running

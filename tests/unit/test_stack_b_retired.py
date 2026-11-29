@@ -73,11 +73,14 @@ def test_stack_b_is_off_unless_explicitly_enabled(
 
 
 def _disabled_tick(
-    *, pregame: bool, stale_board: bool = False
+    *,
+    pregame: bool,
+    stale_board: bool = False,
+    board_missing: bool = False,
+    refresh_error: bool = False,
+    container: FakeContainer | None = None,
 ) -> tuple[dict[str, Any], dict[str, MagicMock]]:
-    c = FakeContainer()
-    rr.enqueue_request(c, mode="predict", season=2026, force=False, now=NOW)
-    rr.enqueue_request(c, mode="train", season=2026, force=False, now=NOW)
+    c = container or FakeContainer()
     windows = [
         SimpleNamespace(
             game_ids=["g"], kickoff_utc=NOW + timedelta(minutes=80), window_key="kickoff:g"
@@ -89,10 +92,13 @@ def _disabled_tick(
             return []
         return windows if lead_time_minutes in {PREGAME_BOARD_LEAD_TIME_MINUTES, 90} else []
 
+    refresh = MagicMock(
+        side_effect=RuntimeError("TEST_ONLY board build failed") if refresh_error else None,
+        return_value={"status": "ok"},
+    )
     mocks = {
         name: MagicMock(return_value=value)
         for name, value in {
-            "_refresh_prediction_board_lean": {"status": "ok"},
             "run_model_pipeline_with_idempotency": {"status": "executed"},
             "_queue_train_if_artifact_stale": None,
             "_run_refresh_slot": None,
@@ -100,6 +106,8 @@ def _disabled_tick(
             "_run_queued_manual_request": None,
         }.items()
     }
+    mocks["_refresh_prediction_board_lean"] = refresh
+    age = None if board_missing else (10 * 3600.0 if stale_board else 60.0)
     with (
         patch.object(timers, "RawObjectStore"),
         patch.object(timers, "_hydrate_live_odds_if_needed", return_value=False),
@@ -109,9 +117,8 @@ def _disabled_tick(
             "get_daily_pipeline_window",
             return_value=SimpleNamespace(window_key="daily:2026"),
         ),
-        patch.object(
-            timers, "_latest_board_age_seconds", return_value=10 * 3600.0 if stale_board else 60.0
-        ),
+        patch.object(timers, "_latest_board_age_seconds", return_value=age),
+        patch.object(timers, "_latest_board_missing", return_value=board_missing),
         patch.multiple(timers, **mocks),
     ):
         settings = SimpleNamespace(gbsv_nfl_data_dir="/tmp/x", store_backend="sql")
@@ -193,3 +200,58 @@ def test_aca_jobs_get_the_flag_from_the_deploy_and_default_off() -> None:
     assert 'stackBEnabled="$stack_b_enabled"' in script
     workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
     assert "GBSV_NFL_STACK_B_ENABLED: ${{ vars.GBSV_NFL_STACK_B_ENABLED || 'false' }}" in workflow
+
+
+def test_disabled_tick_rejects_queued_requests_instead_of_leaving_them_queued() -> None:
+    c = FakeContainer()
+    ids = [
+        rr.enqueue_request(c, mode=mode, season=2026, force=False, now=NOW)["request_id"]
+        for mode in ("predict", "train")
+    ]
+    _disabled_tick(pregame=False, container=c)
+    for request_id in ids:
+        status = rr.get_request_status(c, request_id)
+        assert status is not None and status["state"] == "rejected"
+        assert "Stack B retired" in status["reason"]
+
+
+def test_disabled_tick_rebuilds_a_missing_board() -> None:
+    out, mocks = _disabled_tick(pregame=False, board_missing=True)
+    assert [w["window_type"] for w in out["windows"]] == ["stale_board"]
+    assert mocks["_refresh_prediction_board_lean"].call_args.kwargs["reason"] == "missing_board"
+
+
+def test_a_failed_board_refresh_fails_the_disabled_tick() -> None:
+    with pytest.raises(RuntimeError, match="board refresh failed: pregame_board"):
+        _disabled_tick(pregame=True, refresh_error=True)
+
+
+def test_trigger_refuses_train_before_checking_storage() -> None:
+    with patch.object(function_app, "open_container", return_value=None):
+        resp = function_app.manual_pipeline_trigger(
+            _http("POST", "api/pipeline/trigger", {"mode": "train", "season": "2026"})
+        )
+    assert resp.status_code == 409
+
+
+def test_latest_board_missing_only_when_storage_confirms() -> None:
+    class Blob:
+        def __init__(self, exists: bool | None) -> None:
+            self._exists = exists
+
+        def exists(self) -> bool:
+            if self._exists is None:
+                raise ConnectionError("TEST_ONLY transient")
+            return self._exists
+
+    class Container:
+        def __init__(self, exists: bool | None) -> None:
+            self.blob = Blob(exists)
+
+        def get_blob_client(self, _name: str) -> Blob:
+            return self.blob
+
+    assert timers._latest_board_missing(Container(False)) is True
+    assert timers._latest_board_missing(Container(True)) is False
+    assert timers._latest_board_missing(Container(None)) is False
+    assert timers._latest_board_missing(None) is False
