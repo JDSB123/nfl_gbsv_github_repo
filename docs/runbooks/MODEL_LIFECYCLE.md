@@ -1,0 +1,121 @@
+# Runbook: model lifecycle (coefficients, refit, promotion, health)
+
+Design: `docs/decisions/ADR_MODEL_LIFECYCLE.md`.
+
+**Blob container:** `GBSV_NFL_BLOB_CONTAINER` (`gbsv-nfl-data`).
+
+**CLI requirements:**
+- `AzureWebJobsStorage__accountName` and `GBSV_NFL_BLOB_CONTAINER` must be set;
+- an `az login` with blob access (the commands use `open_publish_container`).
+
+## Which coefficients are live
+
+- **Board and card:**
+  - `coefficient_version`;
+  - `coefficient_source`: `registry`, `registry_last_good` or `in_code_baseline`;
+  - `coefficients.coefficient_fallback_reason`.
+- **Readiness:** `readiness.evidence.board.coefficient_version`.
+- **Logs:** `COEFFICIENTS_ACTIVE version=... source=...`, logged at WARNING when falling back.
+- **Registry:** `uv run gbsv-nfl models registry-status`.
+
+## Run the refit manually
+
+There are three ways to run it:
+- **As the job.** Start a train job execution (`azcaj-train-w4mvyt43ca5us`, args `refit` while
+  Stack B is retired), or wait for the timer at Tuesday 12:17 UTC.
+- **Local dry run, nothing written to blob:**
+  `uv run gbsv-nfl models refit --work-dir .cache/refit --out .cache/refit/out --workers 2`.
+  It downloads about 400 MB of nflverse and writes `out/coefficients.json` and
+  `out/evaluation.json`.
+- **Local run that writes the candidate to the registry like the job:** the same command without
+  `--out`.
+
+**Logs:** success is `MODEL_REFIT_RESULT {...}`. Failure is `MODEL_REFIT_FAILED` or
+`BATCH_JOB_FAILED kind=refit`, which raise the alert `nfl-gbsv-model-refit-failed`.
+
+## Read the evaluation
+
+`models/registry/<version>/evaluation.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `data_window` | Cutoff, `train_seasons`, `holdout_seasons` |
+| `leakage_checks` | `holdout_seasons_in_any_fit` must be `[]` |
+| `consistency_check.ok` | The active projection recomputed from replay inputs matches the replay (tolerance 0.05 points). `false` blocks promotion. |
+| `metrics.<name>` | `candidate_mean_loss`, `active_mean_loss`, `diff` (mean, se_iid, se_cluster, se, n, n_clusters), `decision` |
+| `gate` | `metric_decisions`, `group_decisions`, `promotable`, `reasons` |
+| `owner_overrides[]` | The served value carried forward, plus this refit's `rule_output` |
+| `active_trained_on_holdout_seasons` | Groups whose active fit saw holdout seasons |
+| `market_evidence.active` / `.candidate` | FG spread, total and moneyline value-vs-close verdicts |
+| `refit_notes` | Rule outputs: shrink estimates, QB stack choice, ridge selection, shares |
+
+## Promote (explicit, gated)
+
+`uv run gbsv-nfl models promote <version> --actor <name> --reason "<why>"`
+
+- **Refusal conditions.** The command is refused unless the evaluation:
+  - exists;
+  - matches the coefficients' sha;
+  - passed the gate;
+  - was made against the version that is active now.
+- **Atomic.** The swap is atomic. On "changed concurrently", re-read and retry.
+- **Pickup.** The Function App picks up the new version within 5 minutes (the TTL). Check the next
+  board's `coefficient_version`.
+- **Timing.** Promote outside kickoff windows, because the swap isn't atomic across a single
+  request.
+- **Auto-promotion** happens only if `GBSV_NFL_REFIT_AUTO_PROMOTE=true` is set on the job. The
+  default is false.
+
+## Roll back
+
+`uv run gbsv-nfl models rollback --actor <name> --reason "<why>"` returns to the previous version.
+Options:
+- `--to 0`: back to the code constants;
+- `--to <version>`: back to a version that was active before.
+
+In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on the Function App.
+
+## Read model health
+
+**`models/health/latest.json`.** It is written daily at 12:05 UTC, with dated copies in
+`models/health/history/`. Its fields:
+- `status`, `breaches[]`, `fg_projection_mae_vs_close`, `freshness`;
+- per cell, under `cells["<SEG>/<market>"]`:
+  - `fires.clv_probability`, `fires.clv_cluster_ci95`;
+  - `hit_rate`, `flat_roi_at_no_vig_close`, `by_rating`;
+  - `calibration`, `fire_status`.
+
+**Other outputs:**
+- `models/health/fire_status.json` holds what the next board applies.
+- The log line is `MODEL_HEALTH: status=... breaches=... fire_status={...}`.
+
+**Breach codes:**
+- `NO_BOARD`;
+- `STALE_BOARD`: older than 8 h;
+- `STALE_ODDS`: older than 26 h with a game inside 7 days;
+- `FG_GRADING_LAG`: over 48 h;
+- `PERIOD_GRADING_LAG`: over 72 h;
+- `LEDGER_UNAVAILABLE`;
+- `FIRE_SUSPENDED:<cell>`;
+- `CALIBRATION_WORSE_THAN_MARKET:<cell>`.
+
+To reset fire statuses to research, delete `models/health/fire_status.json`.
+
+## Alerts
+
+`infra/log_alerts.bicep` defines four alerts:
+- `nfl-gbsv-model-health-breach`;
+- `nfl-gbsv-model-refit-failed`;
+- `nfl-gbsv-stale-board-odds`;
+- `nfl-gbsv-ledger-grading-failed`.
+
+No pipeline step applies them. They take effect only with an owner-approved
+`az deployment group create -g nfl_gbsv_v1.26_az_rg -f infra/log_alerts.bicep`.
+
+## Kill switches
+
+| Where | Setting |
+| --- | --- |
+| Function App | `GBSV_NFL_REFIT_ENABLED=false` |
+| Function App | `GBSV_NFL_COEFFICIENT_REGISTRY=off` |
+| Job | `GBSV_NFL_REFIT_AUTO_PROMOTE=false` (the default) |
