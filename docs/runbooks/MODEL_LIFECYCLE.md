@@ -75,6 +75,14 @@ Options:
 
 In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on the Function App.
 
+**Also in the evaluation:**
+- `serving_stages`: which board stages the replay reproduces. A stage marked NOT_REPRODUCIBLE
+  (ESPN roster strength) blocks changed FG-projection groups.
+- `consistency_check.max_abs_served_*`: the largest gaps between the replayed and served
+  projections.
+- `refit_notes.joint_refit_rejected`: a joint refit that broke the absence-sign invariant, so the
+  active groups were carried forward.
+
 ## Read model health
 
 **`models/health/latest.json`.** It is written daily at 12:05 UTC, with dated copies in
@@ -99,6 +107,12 @@ In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on 
 - `FIRE_SUSPENDED:<cell>`;
 - `CALIBRATION_WORSE_THAN_MARKET:<cell>`.
 
+**More fields:**
+- `fires.legacy_grades_excluded`: grades made before the current grading method, not counted.
+- `fires.roi_excluded_line_moved`: fires whose closing line differs from the entry line, left out
+  of ROI at the close.
+- `fire_status_published: false`: the ledger read failed, so the last `fire_status.json` was kept.
+
 To reset fire statuses to research, delete `models/health/fire_status.json`.
 
 ## Alerts
@@ -109,8 +123,13 @@ To reset fire statuses to research, delete `models/health/fire_status.json`.
 - `nfl-gbsv-stale-board-odds`;
 - `nfl-gbsv-ledger-grading-failed`.
 
-No pipeline step applies them. They take effect only with an owner-approved
-`az deployment group create -g nfl_gbsv_v1.26_az_rg -f infra/log_alerts.bicep`.
+The file also holds the action group and the four older rules, all applied on every deploy:
+- **Where:** the `batch` job of `.github/workflows/deploy.yml`, step "Apply Log Analytics alert
+  rules (Bicep)", after `deploy_batch_jobs.sh`, into the fixed resource group
+  `nfl_gbsv_v1.26_az_rg`.
+- **Failure:** a failed apply fails the deploy run.
+- **Kill switch:** set the repository variable `NFL_ALERTS_DEPLOY_ENABLED=false`.
+- **Manual equivalent:** `az deployment group create -g nfl_gbsv_v1.26_az_rg -f infra/log_alerts.bicep`.
 
 ## Kill switches
 

@@ -84,6 +84,8 @@ def build(
                 p_home = 1 / (1 + np.exp(-true_margin / 6.0))
                 rec["home_moneyline"] = _american(p_home + 0.02)
                 rec["away_moneyline"] = _american(1 - p_home + 0.02)
+                rec["home_spread_odds"], rec["away_spread_odds"] = -110.0, -110.0
+                rec["over_odds"], rec["under_odds"] = -108.0, -112.0
                 parts = {}
                 for side, mu in (("h", 11.5 + true_margin / 2), ("a", 11.5 - true_margin / 2)):
                     q1 = int(hrng.poisson(max(mu * 0.19, 0.5)))

@@ -57,6 +57,10 @@ from gbsv_nfl.release_metadata import load_release_metadata
 from gbsv_nfl.settings import Settings
 from gbsv_nfl.storage.observation_store import create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
+from gbsv_nfl.tracking.fire_status import apply_to_preview as apply_fire_status
+from gbsv_nfl.tracking.fire_status import board_block as fire_status_block
+from gbsv_nfl.tracking.fire_status import default_statuses as default_fire_statuses
+from gbsv_nfl.tracking.fire_status import load_statuses as load_fire_statuses
 
 BOARD_OBSERVATION_LOOKBACK_DAYS = 45
 
@@ -320,6 +324,9 @@ def run_prediction_board(
     run_id = now.strftime("%Y%m%dT%H%M%SZ")
     # Active coefficient set (registry, TTL cached) or the in-code baseline; never raises.
     coefficients = ensure_active_coefficients().as_payload()
+    # Evidence-driven fire status per segment x market (models/health/fire_status.json);
+    # FIRE_RESEARCH everywhere when no health report exists. Never changes staking.
+    fire_statuses = _load_fire_statuses()
     raw_store = RawObjectStore(settings.gbsv_nfl_data_dir)
     observation_store = create_observation_store(
         settings.gbsv_nfl_data_dir, settings=settings, read_only=capture_limit <= 0
@@ -433,6 +440,7 @@ def run_prediction_board(
         _apply_qb_integrity(entry)
         _apply_weather_integrity(entry, roof_by_game.get(game.game_id), now)
         publish_canonical_fire(entry["preview"])
+        apply_fire_status(entry["preview"], fire_statuses)
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),
@@ -446,6 +454,7 @@ def run_prediction_board(
         "coefficient_version": coefficients["coefficient_version"],
         "coefficient_source": coefficients["coefficient_source"],
         "coefficients": coefficients,
+        "fire_status": fire_status_block(fire_statuses),
         "staking_override_requested": unlock_staking,
         "staking_override_status": (
             "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE" if unlock_staking else "NOT_REQUESTED"
@@ -511,6 +520,16 @@ def run_prediction_board(
         output_dir=str(out_dir),
         board_sha256=digest,
     )
+
+
+def _load_fire_statuses() -> dict[str, Any]:
+    from gbsv_nfl.storage.blob_sync import open_container
+
+    try:
+        store = open_container()
+    except Exception as error:  # the board must never fail on the health report
+        return default_fire_statuses(f"blob unavailable: {type(error).__name__}")
+    return load_fire_statuses(store)
 
 
 def _forecast_picks(data_dir: Path, selected: Any, now: datetime) -> dict[str, ForecastPick]:
@@ -1187,6 +1206,7 @@ def public_board_view(
         "coefficient_version": payload.get("coefficient_version"),
         "coefficient_source": payload.get("coefficient_source"),
         "coefficients": payload.get("coefficients"),
+        "fire_status": payload.get("fire_status"),
         "run_id": payload.get("run_id"),
         "season": payload.get("season"),
         "game_count": payload.get("game_count"),

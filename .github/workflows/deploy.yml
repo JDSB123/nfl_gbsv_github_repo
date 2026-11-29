@@ -219,6 +219,20 @@ jobs:
           FUNCTION_PACKAGE: ${{ runner.temp }}/validation/gbsv-nfl-function.zip
         run: bash scripts/ado/deploy_batch_jobs.sh
 
+      # Log Analytics alert rules + action group (infra/log_alerts.bicep), kept in sync on every
+      # deploy (docs/decisions/ADR_MODEL_LIFECYCLE.md). Idempotent for the existing rules.
+      # Kill switch: repository variable NFL_ALERTS_DEPLOY_ENABLED=false skips this step.
+      # A failure fails the job (no fallback).
+      - name: Apply Log Analytics alert rules (Bicep)
+        if: ${{ vars.NFL_ALERTS_DEPLOY_ENABLED != 'false' }}
+        run: |
+          set -euo pipefail
+          az deployment group create \
+            -g nfl_gbsv_v1.26_az_rg \
+            -f infra/log_alerts.bicep \
+            -n "nfl-log-alerts-${GITHUB_SHA::8}" \
+            --only-show-errors --output none
+
   rollback-notice:
     name: Rollback guidance
     needs: [ci, deploy, verify]

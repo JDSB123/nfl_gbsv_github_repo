@@ -1,7 +1,10 @@
 // Log alerts on the NFL Log Analytics workspace -> one email action group.
 // Created 2026-10-19 (owner-approved) with az CLI; this file is the source of truth and
 // is idempotent against those exact names. Not wired into resources.bicep because CI
-// deploys with AZD_SKIP_PROVISION=true. Apply with:
+// deploys with AZD_SKIP_PROVISION=true. Applied on every deploy by the `batch` job of
+// .github/workflows/deploy.yml (step "Apply Log Analytics alert rules (Bicep)", right after
+// deploy_batch_jobs.sh; kill switch: repository variable NFL_ALERTS_DEPLOY_ENABLED=false).
+// CI compiles it. Manual equivalent:
 //   az deployment group create -g nfl_gbsv_v1.26_az_rg -f infra/log_alerts.bicep
 
 param location string = resourceGroup().location
@@ -58,6 +61,34 @@ var rules = [
     severity: 2
     description: 'Model timer run exceeded its duration budget (scoring > 10 min or train > 55 min)'
     query: 'union (AppTraces | where Message has \'MODEL_RUN_SLOW\'), (AppRequests | where (Name == \'model_pipeline_timer\' and DurationMs > 600000) or (Name == \'model_train_timer\' and DurationMs > 3300000))'
+  }
+  // Model lifecycle (docs/decisions/ADR_MODEL_LIFECYCLE.md). The daily model_health_timer logs
+  // one MODEL_HEALTH: line, at WARNING when it has a breach (never sampled out).
+  {
+    name: 'nfl-gbsv-model-health-breach'
+    severity: 2
+    description: 'Daily model health breach (fire status suspended, calibration worse than the market, freshness or grading) or the health run failed'
+    query: 'AppTraces | where (Message has \'MODEL_HEALTH:\' and Message has \'status=BREACH\') or Message has \'MODEL_HEALTH_FAILED\''
+  }
+  {
+    // The refit runs in the train Container Apps Job; its logs reach AppTraces because the
+    // jobs export every log (GBSV_NFL_OTEL_EXPORT_ALL_LOGS=true).
+    name: 'nfl-gbsv-model-refit-failed'
+    severity: 2
+    description: 'Weekly shadow coefficient refit failed (MODEL_REFIT_FAILED or BATCH_JOB_FAILED kind=refit)'
+    query: 'AppTraces | where Message has \'MODEL_REFIT_FAILED\' or (Message has \'BATCH_JOB_FAILED\' and Message has \'kind=refit\')'
+  }
+  {
+    name: 'nfl-gbsv-stale-board-odds'
+    severity: 1
+    description: 'Model health found no board, a board older than 8 h, or quotes older than 26 h with a game inside 7 days'
+    query: 'AppTraces | where Message has \'MODEL_HEALTH:\' and (Message has \'STALE_BOARD\' or Message has \'STALE_ODDS\' or Message has \'NO_BOARD\')'
+  }
+  {
+    name: 'nfl-gbsv-ledger-grading-failed'
+    severity: 2
+    description: 'Ledger grading failed (post-game enrichment or 1H/1Q period grading) or model health found ungraded finals / an unreadable ledger'
+    query: 'AppTraces | where Message has \'POST_GAME_ENRICHMENT_TIMER failed\' or Message has \'Period grading failed\' or Message has \'Period grading scan failed\' or (Message has \'MODEL_HEALTH:\' and (Message has \'FG_GRADING_LAG\' or Message has \'PERIOD_GRADING_LAG\' or Message has \'LEDGER_UNAVAILABLE\'))'
   }
 ]
 

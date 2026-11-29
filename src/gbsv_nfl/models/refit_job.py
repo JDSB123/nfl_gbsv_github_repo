@@ -57,6 +57,20 @@ REPLAY_MODE = "pregame"
 CONSISTENCY_TOLERANCE = 0.05  # points; the replay records rounded intermediates
 GAME_TYPES = refit_common.GAME_TYPES
 WORKERS_ENV = "GBSV_NFL_REFIT_WORKERS"
+# nflverse closing two-way prices (games.csv); events and benchmarks only, never inputs.
+PRICE_COLUMNS: tuple[str, ...] = ("home_spread_odds", "away_spread_odds", "over_odds", "under_odds")
+# Rolling-holdout market evidence for the fire-status rule (tracking.fire_status): for FG spread,
+# total and moneyline, the paired per-game log loss of the served value probability minus the
+# close's two-way no-vig on holdout games. Pre-registered verdicts (full precision):
+MARKET_EVIDENCE_RULE: dict[str, Any] = {
+    "id": "fg_market_evidence_v1_2026_11_29",
+    "min_games": 200,
+    "z_crit": 1.959963984540054,
+    "supports": "n >= min_games and mean(ll_value - ll_close) + z_crit * se < 0",
+    "contradicts": "n >= min_games and mean(ll_value - ll_close) > z_crit * se",
+    "neutral": "otherwise (INSUFFICIENT below min_games or without closing prices)",
+    "cells": ["FG/spread", "FG/total", "FG/moneyline"],
+}
 
 
 @dataclass(frozen=True)
@@ -321,7 +335,8 @@ def _frame(inputs: RefitInputs) -> tuple[pd.DataFrame, pd.DataFrame]:
     seasons = sorted(int(s) for s in replay["season"].unique())
     joint_refit.validate_coverage(replay, games, seasons)
     frame = joint_refit.attach_outcomes(replay, games)
-    ml = games.loc[:, ["game_id", "home_moneyline", "away_moneyline"]]
+    prices = [c for c in PRICE_COLUMNS if c in games.columns]
+    ml = games.loc[:, ["game_id", "home_moneyline", "away_moneyline", *prices]]
     frame = frame.merge(ml, on="game_id", how="left", validate="one_to_one")
     return frame, games
 
@@ -642,6 +657,7 @@ def build_candidate(
         "active_trained_on_holdout_seasons": in_sample,
         "active_in_sample_note": "groups listed were fit on some holdout seasons; that biases the "
         "comparison toward the active set (conservative for promotion)",
+        "market_evidence": consistency.pop("market_evidence"),
         "consistency_check": consistency,
         "serving_stages": stages,
         "metrics": metrics,
@@ -667,6 +683,113 @@ def _jsonable(value: Any) -> Any:
         return str(o)
 
     return json.loads(json.dumps(value, default=default, allow_nan=True))
+
+
+def _verdict(stats: Mapping[str, Any] | None, n: int) -> str:
+    rule = MARKET_EVIDENCE_RULE
+    if stats is None or n < int(rule["min_games"]):
+        return "INSUFFICIENT"
+    mean, se, z = float(stats["mean"]), float(stats["se"]), float(rule["z_crit"])
+    if mean + z * se < 0:
+        return "SUPPORTS"
+    if mean > z * se:
+        return "CONTRADICTS"
+    return "NEUTRAL"
+
+
+def _side_market_evidence(
+    hold: pd.DataFrame,
+    proj: np.ndarray[Any, Any],
+    *,
+    line: str,
+    actual: str,
+    price_a: str,
+    price_b: str,
+    cal: reg.PlattCalibration,
+) -> dict[str, Any]:
+    from gbsv_nfl.pipeline.board_pricing import fire, market_anchored_prob
+
+    if price_a not in hold.columns or price_b not in hold.columns:
+        return {"verdict": "INSUFFICIENT", "n": 0, "reason": "no closing prices in games.csv"}
+    edge = np.asarray(proj, dtype=float) - hold[line].to_numpy(dtype=float)
+    diff = (hold[actual] - hold[line]).to_numpy(dtype=float)
+    nv = np.array(
+        [
+            np.nan if (m := cs.no_vig(a, b)) is None else m
+            for a, b in zip(hold[price_a], hold[price_b], strict=True)
+        ]
+    )
+    keep = (diff != 0) & ~np.isnan(diff) & ~np.isnan(nv)
+    if keep.sum() < 2:
+        return {"verdict": "INSUFFICIENT", "n": int(keep.sum())}
+    edge, won, nv = edge[keep], (diff[keep] > 0).astype(float), nv[keep]
+    stats_p = 1.0 / (1.0 + np.exp(-cal.a * edge / cal.sd))
+    value = np.array(
+        [market_anchored_prob(float(p), float(m)) for p, m in zip(stats_p, nv, strict=True)]
+    )
+    s, w = hold["season"].to_numpy(dtype=int)[keep], hold["week"].to_numpy(dtype=int)[keep]
+    paired = mf.mean_se_raw(_ll(value, won) - _ll(nv, won), _clusters(s, w))
+    side_a = value >= nv
+    side_edge = np.abs(value - nv)
+    rated = np.array([fire(float(e)) for e in side_edge]) >= 2
+    side_won = np.where(side_a, won, 1.0 - won)
+    price = np.where(side_a, hold[price_a].to_numpy()[keep], hold[price_b].to_numpy()[keep])
+    profit = [
+        cs.american_profit(float(p)) if wn > 0 else -1.0
+        for p, wn in zip(price[rated], side_won[rated], strict=True)
+    ]
+    return {
+        "verdict": _verdict(paired, int(keep.sum())),
+        "n": int(keep.sum()),
+        "paired_log_loss_value_minus_close": paired,
+        "fire_ge_2": {
+            "n": int(rated.sum()),
+            "hit_rate": float(np.mean(side_won[rated])) if rated.any() else None,
+            "flat_roi_at_closing_price": float(np.mean(profit)) if profit else None,
+        },
+    }
+
+
+def market_evidence(
+    hold: pd.DataFrame, margin: Any, total: Any, cal: reg.FgCalibrationGroup
+) -> dict[str, Any]:
+    """FG spread/total/moneyline value-vs-close evidence of one coefficient set on the holdout."""
+    out = {
+        "FG/spread": _side_market_evidence(
+            hold,
+            margin,
+            line="spread_line",
+            actual="result",
+            price_a="home_spread_odds",
+            price_b="away_spread_odds",
+            cal=cal.cal_cover,
+        ),
+        "FG/total": _side_market_evidence(
+            hold,
+            total,
+            line="total_line",
+            actual="total",
+            price_a="over_odds",
+            price_b="under_odds",
+            cal=cal.cal_over,
+        ),
+    }
+    sample, _ = mf.fg_ml_sample(hold, margin, sd=cal.cal_moneyline_market.sd)
+    if len(sample) < 2:
+        out["FG/moneyline"] = {"verdict": "INSUFFICIENT", "n": len(sample)}
+        return out
+    a = cal.cal_moneyline_market.a
+    value = mf._sigmoid(sample["offset"] + a * sample["x"])
+    won = sample["won"].to_numpy(dtype=float)
+    paired = mf.mean_se_raw(
+        _ll(value, won) - _ll(sample["p_close"], won), _clusters(sample["season"], sample["week"])
+    )
+    out["FG/moneyline"] = {
+        "verdict": _verdict(paired, len(sample)),
+        "n": len(sample),
+        "paired_log_loss_value_minus_close": paired,
+    }
+    return out
 
 
 def score_holdout(
@@ -851,6 +974,11 @@ def score_holdout(
             cs_["season"],
             cs_["week"],
         )
+    consistency["market_evidence"] = {
+        "rule": MARKET_EVIDENCE_RULE,
+        "active": market_evidence(hold, am, at, act.fg_calibration),
+        "candidate": market_evidence(hold, cm, ct, cand.fg_calibration),
+    }
     return metrics, consistency
 
 
