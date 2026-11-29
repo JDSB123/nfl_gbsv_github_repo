@@ -131,4 +131,7 @@ NO_SIGNAL_STATUS = "NO_SIGNAL_BEYOND_MARKET"
 # The rule's a* = 0 stays recorded in results.json.
 CAL_MONEYLINE_MARKET = {"a": 1.0, "sd": 11.75}
 CAL_MONEYLINE_MARKET_SHRUNK = {"a": 0.0, "sd": 11.75}
-CAL_MONEYLINE_METHOD = "fg_ml_market_relative_oof_shrunk_v1_2026_11_29"
+# Label of the live FG moneyline value. Owner override (2026-11-29): slope 1, the raw Normal
+# edge; the rule's slope-0 label is CAL_MONEYLINE_METHOD_SHRUNK.
+CAL_MONEYLINE_METHOD = "fg_ml_raw_normal_owner_override_2026_11_29"
+CAL_MONEYLINE_METHOD_SHRUNK = "fg_ml_market_relative_oof_shrunk_v1_2026_11_29"
