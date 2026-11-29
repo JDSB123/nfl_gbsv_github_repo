@@ -25,7 +25,7 @@ from typing import Any
 
 from gbsv_nfl.models import stats_joint_coefs
 from gbsv_nfl.pipeline.board_preview_segments import _sigmas, calibration_slope
-from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
+from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL, fg_moneyline_slope
 
 STATS_FAMILY = "stats_ensemble_v5_joint"
 STATS_SOURCE = "board_stats_ensemble"
@@ -466,6 +466,8 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
             if segment == "FG" and preview.get("market_inputs_used") is not True
             else None
         )
+        ml_slope = live_calibration_slope(segment, market)
+        extra = {} if ml_slope is None else {"calibration_slope": ml_slope}
         if board_p is not None:
             # FG: exactly the board's calibrated win probability (one number per game).
             return {
@@ -474,6 +476,7 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
                 "mu": None,
                 "sigma": None,
                 "probability_method": ML_FROM_BOARD,
+                **extra,
             }
         # Derived from the predicted score only (never a market-blended probability).
         p = 0.5 * (1.0 + math.erf((h - a) / (margin_sd * math.sqrt(2.0))))
@@ -484,6 +487,7 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
             "mu": None,
             "sigma": None,
             "probability_method": ML_FROM_SCORE,
+            **extra,
         }
     mu, sd = {
         "spread": (h - a, margin_sd),
@@ -504,10 +508,11 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
 
 
 def live_calibration_slope(segment: str, market: str) -> float | None:
-    """The board's live calibration slope for an FG regression cell (None elsewhere).
+    """The board's live calibration slope for an FG cell (None elsewhere).
 
-    0 means the board's value probability is the market's (ADR_CALIBRATION_SHRINK); the
-    card then prices the cell at the market too, so board and card show no edge.
+    0 means the board's value probability is the market's (ADR_CALIBRATION_SHRINK; FG
+    moneyline: ADR_MODEL_FIXES_ROUND2); the card then prices the cell at the market too, so
+    board and card show no edge.
     """
     if segment != "FG":
         return None
@@ -517,6 +522,9 @@ def live_calibration_slope(segment: str, market: str) -> float | None:
         return float(stats_joint_coefs.CAL_OVER["a"])
     if market in {"home_team_total", "away_team_total"}:
         return calibration_slope("fg", market)
+    if market == "moneyline":
+        # Market-relative slope of the FG moneyline value (ADR_MODEL_FIXES_ROUND2; 0 = market).
+        return fg_moneyline_slope()
     return None
 
 

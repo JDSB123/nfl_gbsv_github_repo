@@ -1,0 +1,292 @@
+{
+  "rule": {
+    "order": 3,
+    "targets": [
+      "board_preview_segments 1h/1q moneyline stats-only probability"
+    ],
+    "p_raw": "production analytic P(home leads | not tied) = cover_probs(pred_home - pred_away, sigma_margin(PRE_ROUND2 SDs), 0.0) from the segment ridge (halflife 6, alpha h1 100 / q1 1000)",
+    "training_rows": "walk-forward out-of-fold ridge predictions 2017-22 (season S fit on 2015..S-1); ties excluded",
+    "estimate": "slope-only sigmoid(a * logit(p_raw)); a* = calibration_shrink positive-part shrink of a_hat with se = max(Fisher, (season, week) cluster)",
+    "test": "2023-25 once with the ridge fit on 2015-22: paired per-game log loss of sigmoid(a* logit p) minus the committed sigmoid(a_mc * beta * logit p)",
+    "decision": "adopt per segment iff mean diff + z_crit * se < 0",
+    "served": "adopted -> analytic slope a* (rounded 4 dp) for the stats-only probability only; the market-combination slope and the 1H/1Q edge gate are unchanged",
+    "id": "model_fixes_round2_v1_2026_11_29"
+  },
+  "inputs": {
+    "games_csv_sha256": "4b8bcf1147c4c2bacba4b3116ca897a2ea0ff5144cb42c6702f9513b29673ebd",
+    "rules_id": "model_fixes_round2_v1_2026_11_29",
+    "test_scored": true,
+    "pbp_sha256": {
+      "pbp_2015.csv.gz": "110fd640ed1c37c01e8c9172b4dc5dd06f3054af5bd82a32523f7c7cce900f01",
+      "pbp_2016.csv.gz": "07b7891c8423b5be02f51210c18b0ed30f41d5ee295552750fde811922428b85",
+      "pbp_2017.csv.gz": "7e8fd25fff875bfe2712da4d0f8e0d2d23e29ade8ee6fadde65d01faeaa95128",
+      "pbp_2018.csv.gz": "11617aecb99b99acfc053ee8eeb96f02d46c33e00e682d9395f0aabe3382d64f",
+      "pbp_2019.csv.gz": "166a85ff5cb4fb6c76fa4d20c5614d1d73f83ed32b2f70516d89b0d6e4c7b5e0",
+      "pbp_2020.csv.gz": "71550eb9d23b0d9e835c329a81018cda3d884145c80ac5969e091be84b806023",
+      "pbp_2021.csv.gz": "82e8e33c8572d7551a7cb01478c0b728ceb6ee86c5d0ae1a6658611702bf3f67",
+      "pbp_2022.csv.gz": "22a11c660d79125406a31ebf1af83d2df58fe32ca9b1ddc13a8582bf3daa1488",
+      "pbp_2023.csv.gz": "05c0db35e6e7276f11b4e8495dac0c4a08a1dbc1890b4ce3b840761e3ce7f553",
+      "pbp_2024.csv.gz": "323fe04d88243977fafb83749d797cf5aa742cd4056e24b1de9d3215db286b13",
+      "pbp_2025.csv.gz": "c5d8ea60b5b9163a6db133a0a7a868fb4a325cda03a22e9e1cf620a6868ac280",
+      "pbp_2026.csv.gz": "99f21c7dc67a429744abc5aeb80eab88154e996e029270e777811727fded6d6f"
+    },
+    "extra_pbp_games_not_yet_in_schedule": 0
+  },
+  "ridge": {
+    "halflife_games": 6.0,
+    "alpha": {
+      "h1": 100.0,
+      "q1": 1000.0
+    }
+  },
+  "estimates": {
+    "1h": {
+      "market": "1h_moneyline_outcome",
+      "n": 1505,
+      "n_clusters": 127,
+      "a_hat": 1.00156,
+      "se_fisher": 0.10741,
+      "se_cluster": 0.10131,
+      "se": 0.10741,
+      "z": 9.32503,
+      "ci95": [
+        0.79105,
+        1.21207
+      ],
+      "a_shrunk": 0.95731,
+      "seasons": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ]
+    },
+    "1q": {
+      "market": "1q_moneyline_outcome",
+      "n": 1286,
+      "n_clusters": 126,
+      "a_hat": 1.04428,
+      "se_fisher": 0.20016,
+      "se_cluster": 0.2025,
+      "se": 0.2025,
+      "z": 5.15706,
+      "ci95": [
+        0.6474,
+        1.44117
+      ],
+      "a_shrunk": 0.89344,
+      "seasons": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ]
+    }
+  },
+  "pre_round2_stats_prob_slope_analytic": {
+    "1h": 0.059553,
+    "1q": 0.159944
+  },
+  "test": {
+    "1h": {
+      "n_games": 801,
+      "base_rate_home_leads": 0.5481,
+      "log_loss": {
+        "coin": 0.69315,
+        "raw_analytic": 0.66124,
+        "committed_spread_reuse": 0.68944,
+        "candidate": 0.66136
+      },
+      "brier": {
+        "raw_analytic": 0.23445,
+        "committed_spread_reuse": 0.24815,
+        "candidate": 0.2345
+      },
+      "paired_log_loss_candidate_minus_committed": {
+        "mean": -0.02808,
+        "se_iid": 0.0076,
+        "se_cluster": 0.00712,
+        "se": 0.0076,
+        "n": 801,
+        "n_clusters": 66
+      },
+      "adopt": true,
+      "sensitivity": {
+        "extra_seasons_production_ridge_coefs": {
+          "n_games": 156,
+          "base_rate_home_leads": 0.5577,
+          "log_loss": {
+            "coin": 0.69315,
+            "raw_analytic": 0.61929,
+            "committed_spread_reuse": 0.68667,
+            "candidate": 0.62101
+          },
+          "brier": {
+            "raw_analytic": 0.21518,
+            "committed_spread_reuse": 0.24676,
+            "candidate": 0.21585
+          },
+          "paired_log_loss_candidate_minus_committed": {
+            "mean": -0.06566,
+            "se_iid": 0.01626,
+            "se_cluster": 0.01656,
+            "se": 0.01656,
+            "n": 156,
+            "n_clusters": 12
+          },
+          "adopt": true,
+          "seasons": [
+            2026
+          ]
+        },
+        "fg_share_fallback_path": {
+          "training_estimate_2016_22": {
+            "market": "1h_moneyline_outcome",
+            "n": 1755,
+            "n_clusters": 148,
+            "a_hat": 1.1252,
+            "se_fisher": 0.10266,
+            "se_cluster": 0.09712,
+            "se": 0.10266,
+            "z": 10.96085,
+            "ci95": [
+              0.92399,
+              1.3264
+            ],
+            "a_shrunk": 1.08922
+          },
+          "test_with_ridge_slope": {
+            "n_games": 801,
+            "base_rate_home_leads": 0.5481,
+            "log_loss": {
+              "coin": 0.69315,
+              "raw_analytic": 0.65253,
+              "committed_spread_reuse": 0.68865,
+              "candidate": 0.65284
+            },
+            "brier": {
+              "raw_analytic": 0.23034,
+              "committed_spread_reuse": 0.24775,
+              "candidate": 0.23048
+            },
+            "paired_log_loss_candidate_minus_committed": {
+              "mean": -0.03581,
+              "se_iid": 0.00801,
+              "se_cluster": 0.00751,
+              "se": 0.00801,
+              "n": 801,
+              "n_clusters": 66
+            },
+            "adopt": true
+          }
+        }
+      }
+    },
+    "1q": {
+      "n_games": 673,
+      "base_rate_home_leads": 0.529,
+      "log_loss": {
+        "coin": 0.69315,
+        "raw_analytic": 0.67587,
+        "committed_spread_reuse": 0.68917,
+        "candidate": 0.67686
+      },
+      "brier": {
+        "raw_analytic": 0.24146,
+        "committed_spread_reuse": 0.24801,
+        "candidate": 0.24194
+      },
+      "paired_log_loss_candidate_minus_committed": {
+        "mean": -0.01231,
+        "se_iid": 0.00367,
+        "se_cluster": 0.00335,
+        "se": 0.00367,
+        "n": 673,
+        "n_clusters": 65
+      },
+      "adopt": true,
+      "sensitivity": {
+        "extra_seasons_production_ridge_coefs": {
+          "n_games": 131,
+          "base_rate_home_leads": 0.5878,
+          "log_loss": {
+            "coin": 0.69315,
+            "raw_analytic": 0.66461,
+            "committed_spread_reuse": 0.68708,
+            "candidate": 0.6666
+          },
+          "brier": {
+            "raw_analytic": 0.23595,
+            "committed_spread_reuse": 0.24697,
+            "candidate": 0.2369
+          },
+          "paired_log_loss_candidate_minus_committed": {
+            "mean": -0.02048,
+            "se_iid": 0.00905,
+            "se_cluster": 0.00965,
+            "se": 0.00965,
+            "n": 131,
+            "n_clusters": 12
+          },
+          "adopt": true,
+          "seasons": [
+            2026
+          ]
+        },
+        "fg_share_fallback_path": {
+          "training_estimate_2016_22": {
+            "market": "1q_moneyline_outcome",
+            "n": 1504,
+            "n_clusters": 146,
+            "a_hat": 1.12639,
+            "se_fisher": 0.15713,
+            "se_cluster": 0.15448,
+            "se": 0.15713,
+            "z": 7.16827,
+            "ci95": [
+              0.81841,
+              1.43436
+            ],
+            "a_shrunk": 1.04218
+          },
+          "test_with_ridge_slope": {
+            "n_games": 673,
+            "base_rate_home_leads": 0.529,
+            "log_loss": {
+              "coin": 0.69315,
+              "raw_analytic": 0.67251,
+              "committed_spread_reuse": 0.68772,
+              "candidate": 0.67324
+            },
+            "brier": {
+              "raw_analytic": 0.2399,
+              "committed_spread_reuse": 0.24729,
+              "candidate": 0.24023
+            },
+            "paired_log_loss_candidate_minus_committed": {
+              "mean": -0.01448,
+              "se_iid": 0.00481,
+              "se_cluster": 0.00458,
+              "se": 0.00481,
+              "n": 673,
+              "n_clusters": 65
+            },
+            "adopt": true
+          }
+        }
+      }
+    }
+  },
+  "served_after_rule": {
+    "1h": 0.9573,
+    "1q": 0.8934
+  },
+  "adopted": {
+    "1h": true,
+    "1q": true
+  }
+}

@@ -117,6 +117,35 @@ def market_anchored_prob(p_stats: float, market_prob: float | None) -> float:
     return 1.0 / (1.0 + math.exp(-z))
 
 
+FG_ML_CALIBRATION_METHOD = stats_joint_coefs.CAL_MONEYLINE_METHOD
+
+
+def fg_moneyline_slope() -> float:
+    """Live FG moneyline market-relative slope (``stats_joint_coefs.CAL_MONEYLINE_MARKET``)."""
+    return float(stats_joint_coefs.CAL_MONEYLINE_MARKET["a"])
+
+
+def market_relative_prob(
+    p_model: float | None, market_prob: float | None, slope: float
+) -> float | None:
+    """Value probability for a market whose model probability is already on the outcome scale
+    (FG moneyline): ``sigmoid(logit(m) + slope * (logit(p_model) - logit(m)))``.
+
+    ``slope`` 0 returns the market probability exactly (no information beyond the price); 1
+    returns ``p_model`` (the pre-2026-11-29 FG moneyline value). None without a market price
+    or a model probability: no value probability, no edge.
+    """
+    if p_model is None or market_prob is None:
+        return None
+    if slope == 0:
+        return market_prob
+    m = min(max(market_prob, 1e-6), 1 - 1e-6)
+    q = min(max(p_model, 1e-6), 1 - 1e-6)
+    lm = math.log(m / (1 - m))
+    z = lm + slope * (math.log(q / (1 - q)) - lm)
+    return 1.0 / (1.0 + math.exp(-z))
+
+
 def fire(edge_prob: float | None, consistent: bool = True) -> int:
     """Monotone in the edge; 1 when there is no edge or the signs disagree."""
     if edge_prob is None or not consistent or edge_prob <= 0:

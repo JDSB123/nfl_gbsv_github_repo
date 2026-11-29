@@ -79,3 +79,17 @@ def pre_shrink_calibration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(
         seg.SEGMENT_FIRE_THRESHOLDS, ("fg", "team_total"), (0.035, 0.0231, 0.0124, 0.0082)
     )
+
+
+@pytest.fixture
+def pre_round2_fg_moneyline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore the FG moneyline value served before ADR_MODEL_FIXES_ROUND2 (2026-11-29).
+
+    Production now serves the market-relative slope 0 (value probability = no-vig price).
+    Tests of the FG moneyline edge mechanics (side, fire buckets, eligibility gates) opt in to
+    the rollback slope 1 (value = raw Normal win probability). Not a claim of information.
+    """
+    from gbsv_nfl.models import model_fixes_round2, stats_joint_coefs
+
+    rollback = model_fixes_round2.PRE_ROUND2["FG_ML_MARKET_SLOPE"]
+    monkeypatch.setitem(stats_joint_coefs.CAL_MONEYLINE_MARKET, "a", rollback)

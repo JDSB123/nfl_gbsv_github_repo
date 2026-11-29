@@ -62,6 +62,7 @@ from gbsv_nfl.pipeline.board_pricing import (
     NO_SIGNAL_BEYOND_MARKET,
     NO_SIGNAL_REASON,
     has_market_signal,
+    market_relative_prob,
 )
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
@@ -1515,17 +1516,46 @@ def _build_pick_row(
             "candidate_book_count": quote.candidate_book_count,
         }
 
-    return _score_row(
+    # FG moneyline: the board's market-relative slope (ADR_MODEL_FIXES_ROUND2). Slope 0 prices
+    # the cell at the quote's no-vig (edge 0, side = where the stats probability sits against
+    # the price, as ``board_sides``); the stats probability stays a labelled diagnostic.
+    raw_slope = prediction.get("calibration_slope")
+    slope: float | None = (
+        float(raw_slope)
+        if isinstance(raw_slope, (int, float)) and not isinstance(raw_slope, bool)
+        else None
+    )
+    no_signal = slope is not None and not has_market_signal(slope)
+    p_value = p_home
+    projection_side: str | None = None
+    if no_signal:
+        p_value = quote.p_primary
+        projection_side = "home" if p_home >= quote.p_primary else "away"
+    elif slope is not None:
+        p_value = market_relative_prob(p_home, quote.p_primary, slope) or p_home
+    row = _score_row(
         base,
         game=game,
         feature=feature,
         prediction=prediction,
         quote=quote,
-        p_home=p_home,
+        p_home=p_value,
         model_quality=model_quality,
         config=config,
         unlock_staking=unlock_staking,
+        projection_side=projection_side,
     )
+    if slope is not None:
+        row["calibration_slope"] = slope
+        row["stats_p_model_home"] = round(p_home, 6)
+    if no_signal:
+        raw = p_home if row["side"] == "home" else 1.0 - p_home
+        row.update(
+            value_signal_status=NO_SIGNAL_BEYOND_MARKET,
+            value_signal_unavailable_reason=NO_SIGNAL_REASON,
+            raw_normal_p_model_pick_diagnostic=round(raw, 6),
+        )
+    return row
 
 
 def _build_regression_pick_row(

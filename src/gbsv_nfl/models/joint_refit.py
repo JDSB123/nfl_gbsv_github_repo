@@ -297,16 +297,25 @@ def _require(frame: pd.DataFrame) -> None:
         raise ValueError(f"feature table is missing columns: {missing}")
 
 
-def refit(frame: pd.DataFrame, config: RefitConfig | None = None) -> RefitResult:
-    """Refit v4, elastic net, stack, v3 total and the Platt slopes; score the test seasons once."""
+def refit(
+    frame: pd.DataFrame, config: RefitConfig | None = None, *, score_test: bool = True
+) -> RefitResult:
+    """Refit v4, elastic net, stack, v3 total and the Platt slopes; score the test seasons once.
+
+    ``score_test=False`` is the training-only path: the test seasons are dropped before any
+    fit, nothing is predicted or scored on them, ``result.test`` is empty and
+    ``result.metrics`` is ``{}``. The default (True) is unchanged.
+    """
     config = config or RefitConfig()
     _require(frame)
     if frame["result"].isna().any():
         raise ValueError("feature table has games without a final result")
     data = frame.copy()
+    if not score_test:
+        data = data[~data["season"].isin(config.test_seasons)]
     train = data[data["season"].isin(config.train_seasons)]
     test = data[data["season"].isin(config.test_seasons)].copy()
-    if train.empty or test.empty:
+    if train.empty or (score_test and test.empty):
         raise ValueError("train or test seasons have no completed games")
     features = enet_feature_columns(data)
     total_cols = {name: f"f_{name}" for name in TOTAL_INPUTS}
@@ -350,15 +359,17 @@ def refit(frame: pd.DataFrame, config: RefitConfig | None = None) -> RefitResult
     v4 = fit_ridge(train, V4_INPUTS, "result", config.v4_alpha)
     total = fit_ridge(train, total_cols, "total", config.total_alpha)
 
-    test["refit_enet"] = enet.predict(test, {k: f"f_{k}" for k in enet.coefs})
-    test["refit_v4"] = v4.predict(test, V4_INPUTS)
-    test["refit_stacked"] = stack.predict(test, {"enet": "refit_enet", "v4": "refit_v4"})
-    test["refit_total"] = total.predict(test, total_cols)
+    if score_test:
+        test["refit_enet"] = enet.predict(test, {k: f"f_{k}" for k in enet.coefs})
+        test["refit_v4"] = v4.predict(test, V4_INPUTS)
+        test["refit_stacked"] = stack.predict(test, {"enet": "refit_enet", "v4": "refit_v4"})
+        test["refit_total"] = total.predict(test, total_cols)
 
     result = RefitResult(
         config, features, v4, enet, stack, total, cal_cover_a, cal_over_a, oof, test, len(train)
     )
-    result.metrics = _metrics(result)
+    if score_test:
+        result.metrics = _metrics(result)
     return result
 
 

@@ -139,7 +139,8 @@ def test_weather_fill_skips_blank_retractable_but_not_outdoor(tmp_path: Path) ->
 
 
 def test_closed_roof_total_effect_matches_research() -> None:
-    """TEN@DAL 2026-11-22: dome 0 -> 1 and wind_excess 6.8 -> 0 add 1.775 to the total."""
+    """TEN@DAL 2026-11-22: dome 0 -> 1 and wind_excess 6.8 -> 0 added 1.775 to the served total
+    under the pre-round-2 stack; 4.363 since the stack is the identity."""
     base = {
         k: 0.0
         for k in (
@@ -158,4 +159,9 @@ def test_closed_roof_total_effect_matches_research() -> None:
     outdoor = stats_joint.v3_total({**base, "dome": 0.0, "wind": 6.8})
     closed = stats_joint.v3_total({**base, "dome": 1.0, "wind": 0.0})
     assert closed - outdoor == pytest.approx(4.3630, abs=1e-3)
-    assert TOTAL_STACK["total"] * (closed - outdoor) == pytest.approx(1.775, abs=1e-3)
+    # The research figure (1.775) used the pre-round-2 total stack slope 0.406899. Since
+    # 2026-11-29 (ADR_MODEL_FIXES_ROUND2) the stack is the identity, so the served effect is
+    # the v3 effect itself.
+    assert 0.406899 * (closed - outdoor) == pytest.approx(1.775, abs=1e-3)
+    assert TOTAL_STACK["total"] == 1.0
+    assert TOTAL_STACK["total"] * (closed - outdoor) == pytest.approx(4.3630, abs=1e-3)

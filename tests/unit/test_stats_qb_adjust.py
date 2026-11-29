@@ -52,7 +52,27 @@ def test_backup_flag() -> None:
     assert flag("ZZZ", "Anyone") == 0.0
 
 
-def test_adjust_direction() -> None:
+def test_adjust_is_the_identity_since_round2_but_still_reports_qb_inputs() -> None:
+    # ADR_MODEL_FIXES_ROUND2: both stacks dropped; served values are the base projection.
+    m1, t1, f = qa.adjust(3.0, 45.0, qb_margin=(0.2, 0.0), qb_total=(0.1, 0.1), backup=(1, 0))
+    assert (m1, t1) == (3.0, 45.0)
+    assert f == {
+        "qb_value_diff": pytest.approx(0.2),
+        "qb_value_sum": pytest.approx(0.2),
+        "backup_sum": 1.0,
+    }
+    assert qa.STACK_STATUS == "STACK_DROPPED_NO_OUT_OF_FOLD_EVIDENCE"
+
+
+def test_adjust_direction_with_rollback_stacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        qa, "MARGIN_STACK", {"intercept": 0.644964, "margin": 0.954268, "qb_diff": 6.230461}
+    )
+    monkeypatch.setattr(
+        qa,
+        "TOTAL_STACK",
+        {"intercept": 26.882434, "total": 0.406899, "qb_sum": 9.836012, "backup_sum": -2.159153},
+    )
     m0, t0, _ = qa.adjust(3.0, 45.0, qb_margin=(0.0, 0.0), qb_total=(0.0, 0.0), backup=(0, 0))
     m1, _t1, f = qa.adjust(3.0, 45.0, qb_margin=(0.2, 0.0), qb_total=(0.1, 0.1), backup=(1, 0))
     assert m1 > m0 and f["qb_value_diff"] == pytest.approx(0.2)

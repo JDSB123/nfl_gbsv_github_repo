@@ -717,6 +717,10 @@ def predict(
                     "pre_qb_adjust_margin": round(base_spread, 3),
                     "qb_adjust": {
                         "model_id": stats_qb_adjust.QB_ADJUST_ID,
+                        # Identity stacks since 2026-11-29 (ADR_MODEL_FIXES_ROUND2): the
+                        # served margin/total equal the base; QB inputs below have weight 0.
+                        "stack_rule": stats_qb_adjust.STACK_RULE,
+                        "stack_status": stats_qb_adjust.STACK_STATUS,
                         "margin": round(spread, 3),
                         "total": round(pre_recal_total, 2),
                         **{k: round(v, 4) for k, v in qb_adj.items()},
