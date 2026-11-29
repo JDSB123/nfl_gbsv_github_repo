@@ -68,10 +68,21 @@ for Stack A's own reproducible fit.
 
   It no longer reads Stack B artifacts.
 
-**C. Stop running Stack B.**
-- Remove its windows from `model_pipeline_timer`, keeping the board refresh and odds work.
-- Stop `model_train_timer` and the dispatch of the ACA model and train jobs.
-- Remove its alerts.
+**C. Stop running Stack B.** It is off unless `GBSV_NFL_STACK_B_ENABLED=true`
+(`training_schedule.stack_b_enabled`); that setting is the rollback path and needs no code
+revert.
+- **The 15-minute scoring tick is board work only.**
+  - Kept: odds capture before the pregame refresh, the 6 h pregame board refresh (which covers
+    every 90 min kickoff window), and the stale-board refresh.
+  - Not run: the daily, kickoff and refresh-slot pipeline runs, train queueing, the post-game
+    train, and queued train/predict requests.
+- **The `azcaj-model-*` job stays.** With `NFL_BATCH_RUNNER=aca` it runs that tick.
+- **No training.** `model_train_timer` returns before dispatching, so the `azcaj-train-*` job
+  is never started, and `run_model_training_once` is a no-op.
+- **The manual trigger refuses train/predict.** `api/pipeline/trigger` returns 409 for
+  `mode=train` and `mode=predict`; `board_only=true` still works.
+- **No Azure resources are deleted or modified.** The train job definition, the ACR image and
+  the alerts stay. The alerts fire on failures and slow runs only, never on a missing run.
 
 ## Consequences
 
@@ -102,6 +113,8 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
 ## Rollback
 
 - **B:** revert the PR. Stack B keeps writing artifacts until C, so the old gates work again.
-- **C:** revert it, or run the deploy workflow with a known-good SHA. The scoring timer retrains
+- **C:** set the Function App setting `GBSV_NFL_STACK_B_ENABLED=true`. That needs no deploy,
+  but card and readiness remain board-only from B. Alternatively revert C, or run the deploy
+  workflow with a known-good SHA. The scoring timer retrains
   inline when no model cache exists (`model_pipeline.py`), so the first run after a rollback may
   take longer.

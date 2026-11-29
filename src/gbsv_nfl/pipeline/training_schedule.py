@@ -32,6 +32,19 @@ SCORING_REQUEST_MODES = frozenset({"predict"})
 TRAINING_REQUEST_MODES = frozenset({"train"})
 
 
+# Stack B (this module's training plus run_model_pipeline scoring) is retired from
+# production (docs/decisions/ADR_RETIRE_STACK_B.md): the card and readiness read only the
+# board. Off unless explicitly re-enabled; GBSV_NFL_STACK_B_ENABLED=true restores the
+# daily/kickoff/refresh pipeline runs, the train timer and train/predict requests without
+# a code change (rollback).
+STACK_B_ENV = "GBSV_NFL_STACK_B_ENABLED"
+
+
+def stack_b_enabled() -> bool:
+    raw = os.environ.get(STACK_B_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def decoupled_training_enabled() -> bool:
     raw = os.environ.get(DECOUPLED_TRAINING_ENV, "").strip().lower()
     return raw not in {"0", "false", "no", "off"}

@@ -38,6 +38,7 @@ from gbsv_nfl.pipeline.training_schedule import (
     SCORING_REQUEST_MODES,
     TRAINING_REQUEST_MODES,
     decoupled_training_enabled,
+    stack_b_enabled,
     training_input_signature,
 )
 from gbsv_nfl.providers.nflverse import NflverseSchedules
@@ -1077,6 +1078,21 @@ def check_and_run_model_pipeline_windows(
                         "error": safe_error_text(error, limit=500),
                     }
                 )
+
+    if not stack_b_enabled():
+        # Stack B retired: the board work above (6 h pregame refresh, which covers every
+        # 90 min kickoff window, and the stale-board refresh) is the whole scoring tick.
+        # No daily/kickoff/refresh pipeline run, train queueing or queued train/predict
+        # request runs. GBSV_NFL_STACK_B_ENABLED=true restores them.
+        return {
+            "checked_at_utc": now.isoformat(),
+            "season": season,
+            "windows_detected": len(executed_windows),
+            "kickoff_lead_minutes": KICKOFF_LEAD_TIME_MINUTES,
+            "pregame_board_lead_minutes": PREGAME_BOARD_LEAD_TIME_MINUTES,
+            "stack_b": "disabled",
+            "windows": executed_windows,
+        }
 
     decoupled = decoupled_training_enabled()
     if decoupled and container is not None:

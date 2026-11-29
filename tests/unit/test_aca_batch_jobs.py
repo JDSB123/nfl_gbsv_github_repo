@@ -23,6 +23,13 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = AcaJobTarget("sub-1", "rg-1", "azcaj-model-tok12")
 
 
+@pytest.fixture(autouse=True)
+def _stack_b_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise Stack B runs, which production only does when re-enabled
+    (GBSV_NFL_STACK_B_ENABLED=true, the rollback path; ADR_RETIRE_STACK_B)."""
+    monkeypatch.setenv("GBSV_NFL_STACK_B_ENABLED", "true")
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

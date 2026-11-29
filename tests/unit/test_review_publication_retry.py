@@ -25,6 +25,13 @@ NOW = datetime(2026, 10, 19, 21, 50, tzinfo=UTC)
 MARKER = "TEST_ONLY_PUBLICATION_ERROR"
 
 
+@pytest.fixture(autouse=True)
+def _stack_b_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise Stack B runs, which production only does when re-enabled
+    (GBSV_NFL_STACK_B_ENABLED=true, the rollback path; ADR_RETIRE_STACK_B)."""
+    monkeypatch.setenv("GBSV_NFL_STACK_B_ENABLED", "true")
+
+
 class MemoryContainer:
     def __init__(self, failures: int = 0) -> None:
         self.blobs: dict[str, bytes] = {}

@@ -2071,6 +2071,19 @@ def manual_pipeline_trigger(req: func.HttpRequest) -> func.HttpResponse:
     if board_only:
         return _run_board_only_refresh(settings, season, container)
 
+    from gbsv_nfl.pipeline.training_schedule import STACK_B_ENV, stack_b_enabled
+
+    if not stack_b_enabled():
+        return _json_response(
+            {
+                "error": "Stack B train/predict runs are retired; nothing serves their output",
+                "mode": mode,
+                "hint": "use board_only=true to rebuild the board, or set "
+                f"{STACK_B_ENV}=true to re-enable Stack B",
+            },
+            status_code=409,
+        )
+
     # Default: queue the run for model_pipeline_timer. A full run (~70 min) cannot
     # finish inside this HTTP call: the front end drops it after ~230 s and Flex
     # drains the instance, killing it 60 min later. sync=true keeps the old path.
@@ -2443,8 +2456,12 @@ def model_train_timer(timer: func.TimerRequest) -> None:
     instead; it runs :func:`run_model_training_once` under the same lease.
     """
     from gbsv_nfl.batch.aca_runner import batch_runner
-    from gbsv_nfl.pipeline.training_schedule import decoupled_training_enabled
+    from gbsv_nfl.pipeline.training_schedule import decoupled_training_enabled, stack_b_enabled
 
+    if not stack_b_enabled():
+        # Checked before dispatch so the train Container Apps Job is never started.
+        logger.info("Model train timer skipped: Stack B retired (GBSV_NFL_STACK_B_ENABLED)")
+        return
     if not decoupled_training_enabled():
         logger.info("Model train timer skipped: decoupled training disabled")
         return
@@ -2463,8 +2480,12 @@ def run_model_training_once(*, runner: str = "function") -> str:
     from gbsv_nfl.pipeline.training_schedule import (
         MODEL_TRAIN_LOCK_SCOPE,
         decoupled_training_enabled,
+        stack_b_enabled,
     )
 
+    if not stack_b_enabled():
+        logger.info("Model training skipped: Stack B retired (GBSV_NFL_STACK_B_ENABLED)")
+        return "skipped"
     if not decoupled_training_enabled():
         logger.info("Model train timer skipped: decoupled training disabled")
         return "skipped"
