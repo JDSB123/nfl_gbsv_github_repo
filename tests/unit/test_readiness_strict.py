@@ -239,3 +239,26 @@ def test_strict_readiness_skips_uncertified_board_projections(tmp_path: Path) ->
     report = evaluate_readiness(tmp_path, now_utc=now, thresholds=_thresholds())
     assert report.ready is False
     assert report.evidence["predictions"]["latest_count"] == 0
+
+
+def test_coverage_counts_only_servable_games(tmp_path: Path) -> None:
+    # A game with 1H scores but no FG projection is not servable: its 1H rows must not
+    # stand in for a servable game that lacks 1H.
+    now = datetime(2026, 9, 21, 18, 0, tzinfo=UTC)
+    ObservationStore(tmp_path).persist((_observation(now),))
+    hosted = replace(
+        _thresholds(), min_rows_per_required_target=100, min_distinct_games_per_required_target=100
+    )
+    _write_board(tmp_path, now, games=3, drop_segment="1H", drop_segment_games=1)
+    path = tmp_path / "predictions" / "latest.json"
+    board = json.loads(path.read_text(encoding="utf-8"))
+    extra = json.loads(json.dumps(board["games"][1]))
+    extra["game"]["game_id"] = "g-no-fg"
+    extra["preview"]["predicted_home_score"] = None
+    extra["preview"]["predicted_away_score"] = None
+    board["games"].append(extra)
+    path.write_text(json.dumps(board), encoding="utf-8")
+    report = evaluate_readiness(tmp_path, now_utc=now, thresholds=hosted)
+    assert report.evidence["predictions"]["servable_board_games"] == 3
+    assert report.ready is False
+    assert any("game coverage" in item and "home_cover_1h" in item for item in report.blockers)

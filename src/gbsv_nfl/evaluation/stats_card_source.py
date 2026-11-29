@@ -362,6 +362,13 @@ def board_target_rows(board: dict[str, Any], targets: Any) -> list[dict[str, Any
     """
     rows: list[dict[str, Any]] = []
     for game_id, preview in board_previews(board).items():
+        # Only servable games (stats FG projection, certified market-input free) count,
+        # the same set ``board_servable_game_count`` measures coverage against; so a
+        # target's distinct-game count equals full coverage of the servable games.
+        if not (
+            has_stats_source(preview, "FG") and preview.get("market_inputs_used") is False
+        ):
+            continue
         for target, (segment, market) in _TARGETS.items():
             if target not in targets:
                 continue
