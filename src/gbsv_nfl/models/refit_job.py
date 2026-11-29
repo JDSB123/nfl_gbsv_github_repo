@@ -774,7 +774,7 @@ def market_evidence(
             cal=cal.cal_over,
         ),
     }
-    sample, _ = mf.fg_ml_sample(hold, margin)
+    sample, _ = mf.fg_ml_sample(hold, margin, sd=cal.cal_moneyline_market.sd)
     if len(sample) < 2:
         out["FG/moneyline"] = {"verdict": "INSUFFICIENT", "n": len(sample)}
         return out
