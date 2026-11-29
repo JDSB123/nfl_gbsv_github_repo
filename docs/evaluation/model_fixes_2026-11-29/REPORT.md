@@ -134,6 +134,10 @@ Test 2023-25 (854 games, 1 tie excluded):
 
 ## Caveats
 
+- **Method.** Decisions use full-precision statistics; published values are rounded. The FG
+  moneyline slope is fit by a damped Newton that fails loudly on non-convergence or separable
+  data. Without `--score-test` the script never fits on, predicts or scores 2023-25, including in
+  the sched sensitivity.
 - **Test numbers already published.** Some 2023-25 numbers appeared in #13: the QB margin +0.036
   and the 1H/1Q direct-calibration diagnostic. Rules 1 and 4 decide on training rows only. Rules 2
   and 3 are holdout gates fixed in advance.
