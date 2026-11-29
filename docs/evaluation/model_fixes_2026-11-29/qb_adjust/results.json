@@ -570,5 +570,179 @@
         }
       }
     }
+  },
+  "sensitivity_qb_change_subgroup": {
+    "report_only": "requested after the rule's result; not part of the rule and not used for served_after_rule",
+    "definition": "Per game: did either team's pregame QB differ from what the replay recorded before? Criteria (any one marks the game): the production QB-change flags ``f_qb_h`` / ``f_qb_a`` are non-zero; the backup flag ``qbadj_backup_sum`` > 0; the starter name differs from that team's previous game in the replay (teams from ``game_id`` = season_week_away_home, with relocation aliases); a QB override was recorded. A team's first replay game has no previous starter (not a change by the name criterion).",
+    "criterion_counts_test_games": {
+      "name_change": 247,
+      "production_qb_flag": 8,
+      "backup": 181,
+      "override": 49,
+      "qb_change": 333
+    },
+    "test_2023_25": {
+      "margin": {
+        "base": "stacked",
+        "qb_change": {
+          "n_games": 333,
+          "mae_drop": 10.3153,
+          "mae_committed": 10.355,
+          "paired_mae_committed_minus_drop": {
+            "mean": 0.03974,
+            "se_iid": 0.05285,
+            "se_cluster": 0.05379,
+            "se": 0.05379,
+            "n": 333,
+            "n_clusters": 63
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.9466,
+            "drop": 2.7193
+          }
+        },
+        "no_qb_change": {
+          "n_games": 522,
+          "mae_drop": 10.0475,
+          "mae_committed": 10.0804,
+          "paired_mae_committed_minus_drop": {
+            "mean": 0.03295,
+            "se_iid": 0.03464,
+            "se_cluster": 0.03616,
+            "se": 0.03616,
+            "n": 522,
+            "n_clusters": 65
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.1155,
+            "drop": 1.9753
+          }
+        }
+      },
+      "total": {
+        "base": "v3_total",
+        "qb_change": {
+          "n_games": 333,
+          "mae_drop": 10.192,
+          "mae_committed": 10.0285,
+          "paired_mae_committed_minus_drop": {
+            "mean": -0.16342,
+            "se_iid": 0.11027,
+            "se_cluster": 0.10255,
+            "se": 0.11027,
+            "n": 333,
+            "n_clusters": 63
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.6637,
+            "drop": 2.88
+          }
+        },
+        "no_qb_change": {
+          "n_games": 522,
+          "mae_drop": 10.4734,
+          "mae_committed": 10.542,
+          "paired_mae_committed_minus_drop": {
+            "mean": 0.06861,
+            "se_iid": 0.05486,
+            "se_cluster": 0.04719,
+            "se": 0.05486,
+            "n": 522,
+            "n_clusters": 65
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.2003,
+            "drop": 1.9025
+          }
+        }
+      }
+    },
+    "training_oof": {
+      "margin": {
+        "base": "cal_stacked",
+        "qb_change": {
+          "n_games": 324,
+          "mae_drop": 9.9642,
+          "mae_committed": 9.9583,
+          "paired_mae_committed_minus_drop": {
+            "mean": -0.00589,
+            "se_iid": 0.05689,
+            "se_cluster": 0.05638,
+            "se": 0.05689,
+            "n": 324,
+            "n_clusters": 60
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.5899,
+            "drop": 2.7951
+          }
+        },
+        "no_qb_change": {
+          "n_games": 514,
+          "mae_drop": 10.0839,
+          "mae_committed": 10.0655,
+          "paired_mae_committed_minus_drop": {
+            "mean": -0.01845,
+            "se_iid": 0.03663,
+            "se_cluster": 0.03804,
+            "se": 0.03804,
+            "n": 514,
+            "n_clusters": 65
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.2937,
+            "drop": 2.4815
+          }
+        },
+        "seasons": [
+          2020,
+          2021,
+          2022
+        ]
+      },
+      "total": {
+        "base": "oof_total",
+        "qb_change": {
+          "n_games": 411,
+          "mae_drop": 10.9799,
+          "mae_committed": 10.8901,
+          "paired_mae_committed_minus_drop": {
+            "mean": -0.08976,
+            "se_iid": 0.11412,
+            "se_cluster": 0.10684,
+            "se": 0.11412,
+            "n": 411,
+            "n_clusters": 79
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.561,
+            "drop": 2.5371
+          }
+        },
+        "no_qb_change": {
+          "n_games": 694,
+          "mae_drop": 10.7598,
+          "mae_committed": 10.7662,
+          "paired_mae_committed_minus_drop": {
+            "mean": 0.00648,
+            "se_iid": 0.05454,
+            "se_cluster": 0.04992,
+            "se": 0.05454,
+            "n": 694,
+            "n_clusters": 86
+          },
+          "mean_abs_served_minus_close": {
+            "committed": 2.2734,
+            "drop": 1.9907
+          }
+        },
+        "seasons": [
+          2019,
+          2020,
+          2021,
+          2022
+        ]
+      }
+    }
   }
 }

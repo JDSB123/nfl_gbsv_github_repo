@@ -345,6 +345,87 @@ def score_qb_stacks(
     return out
 
 
+# --- report-only sensitivity (added after the rule's result; never part of a decision) ------
+
+_TEAM_ALIASES = {"SD": "LAC", "OAK": "LV", "STL": "LA"}
+
+
+def qb_change_flags(replay: pd.DataFrame) -> pd.DataFrame:
+    """Per game: did either team's pregame QB differ from what the replay recorded before?
+
+    Criteria (any one marks the game): the production QB-change flags ``f_qb_h`` / ``f_qb_a``
+    are non-zero; the backup flag ``qbadj_backup_sum`` > 0; the starter name differs from that
+    team's previous game in the replay (teams from ``game_id`` = season_week_away_home, with
+    relocation aliases); a QB override was recorded. A team's first replay game has no
+    previous starter (not a change by the name criterion).
+    """
+    cols = ["game_id", "season", "week", "qb_home", "qb_away"]
+    rows = replay.loc[:, cols].copy()
+    parts = rows["game_id"].astype(str).str.split("_")
+    rows["away"] = parts.str[2].map(lambda t: _TEAM_ALIASES.get(t, t))
+    rows["home"] = parts.str[3].map(lambda t: _TEAM_ALIASES.get(t, t))
+    rows = rows.sort_values(["season", "week", "game_id"])
+    last: dict[str, str] = {}
+    changed: dict[str, bool] = {}
+    for g in rows.itertuples(index=False):
+        flag = False
+        for team, qb in ((g.home, g.qb_home), (g.away, g.qb_away)):
+            name = "" if pd.isna(qb) else str(qb)
+            if team in last and name != last[team]:
+                flag = True
+            last[team] = name
+        changed[str(g.game_id)] = flag
+    out = pd.DataFrame({"game_id": replay["game_id"].astype(str)})
+    out["name_change"] = out["game_id"].map(changed).astype(bool)
+    flags = replay["f_qb_h"].fillna(0) != 0
+    flags = flags | (replay["f_qb_a"].fillna(0) != 0)
+    out["production_qb_flag"] = np.asarray(flags, dtype=bool)
+    out["backup"] = np.asarray(replay["qbadj_backup_sum"].fillna(0) > 0, dtype=bool)
+    override = replay.get("qb_override")
+    out["override"] = (
+        np.zeros(len(replay), dtype=bool)
+        if override is None
+        else np.asarray(override.fillna("").astype(str).str.strip() != "", dtype=bool)
+    )
+    out["qb_change"] = out[["name_change", "production_qb_flag", "backup", "override"]].any(axis=1)
+    return out
+
+
+def qb_change_sensitivity(
+    rows: pd.DataFrame, kind: str, base: str, change: pd.Series
+) -> dict[str, Any]:
+    """Report only: paired MAE (committed - drop) per QB-change subgroup, and for the margin the
+    mean |served margin - close| per subgroup under each stack."""
+    spec = _KIND[kind]
+    inputs = spec["inputs"](base)
+    flag = rows["game_id"].astype(str).map(change).fillna(False).astype(bool).to_numpy()
+    actual = rows[spec["target"]].to_numpy(dtype=float)
+    stacks = fixed_stacks(kind)
+    pred = {
+        k: np.asarray(qb_adjust_refit.apply(s, rows, inputs), dtype=float)
+        for k, s in stacks.items()
+    }
+    out: dict[str, Any] = {"base": base}
+    for label, mask in (("qb_change", flag), ("no_qb_change", ~flag)):
+        sub = rows[mask]
+        d = np.abs(pred["committed"][mask] - actual[mask]) - np.abs(
+            pred["drop"][mask] - actual[mask]
+        )
+        block: dict[str, Any] = {
+            "n_games": int(mask.sum()),
+            "mae_drop": _r(float(np.mean(np.abs(pred["drop"][mask] - actual[mask])))),
+            "mae_committed": _r(float(np.mean(np.abs(pred["committed"][mask] - actual[mask])))),
+            "paired_mae_committed_minus_drop": mean_se(d, _clusters(sub)),
+        }
+        close = rows[spec["close"]].to_numpy(dtype=float)[mask]
+        have = ~np.isnan(close)
+        block["mean_abs_served_minus_close"] = {
+            k: _r(float(np.mean(np.abs(p[mask][have] - close[have])))) for k, p in pred.items()
+        }
+        out[label] = block
+    return out
+
+
 def served_projection(
     frame: pd.DataFrame,
     margin_stack: Mapping[str, float],

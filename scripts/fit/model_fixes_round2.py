@@ -131,6 +131,35 @@ def main() -> None:
                     joint.test, kind, stacks, refit_base
                 ),
             }
+        # Report-only subgroup sensitivity, requested after the rule's result; it is not part
+        # of the rule and does not change ``served_after_rule``.
+        flags = mf.qb_change_flags(frame)
+        change = flags.set_index("game_id")["qb_change"]
+        oof = joint.oof
+        m_seasons = qb["margin"]["training_rows"]["evaluation_seasons"]
+        t_seasons = qb["total"]["training_rows"]["evaluation_seasons"]
+        m_rows = oof[oof["cal_stacked"].notna() & oof["season"].isin(m_seasons)]
+        t_rows = oof[oof["oof_total"].notna() & oof["season"].isin(t_seasons)]
+        in_test = flags["game_id"].isin(test["game_id"].astype(str))
+        qb_body["sensitivity_qb_change_subgroup"] = {
+            "report_only": "requested after the rule's result; not part of the rule and not used "
+            "for served_after_rule",
+            "definition": " ".join(str(mf.qb_change_flags.__doc__).split()),
+            "criterion_counts_test_games": {
+                c: int(flags.loc[in_test, c].sum())
+                for c in ("name_change", "production_qb_flag", "backup", "override", "qb_change")
+            },
+            "test_2023_25": {
+                "margin": mf.qb_change_sensitivity(test, "margin", "stacked", change),
+                "total": mf.qb_change_sensitivity(test, "total", "v3_total", change),
+            },
+            "training_oof": {
+                "margin": mf.qb_change_sensitivity(m_rows, "margin", "cal_stacked", change)
+                | {"seasons": m_seasons},
+                "total": mf.qb_change_sensitivity(t_rows, "total", "oof_total", change)
+                | {"seasons": t_seasons},
+            },
+        }
 
     # --- rule 4 (training) -----------------------------------------------------------------
     fg_train, fg_counts = _fg_ml_train(joint, margin_stack)

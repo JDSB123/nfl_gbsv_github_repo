@@ -328,6 +328,36 @@ def test_fg_ml_sample_drops_ties_and_unpriced_games() -> None:
     assert len(sample) == 4
 
 
+def test_qb_change_flags_and_subgroup_sensitivity_report_only() -> None:
+    replay = pd.DataFrame(
+        {
+            "game_id": ["2020_01_OAK_KC", "2020_02_KC_LV", "2020_03_LV_DEN", "2020_04_KC_DEN"],
+            "season": [2020] * 4,
+            "week": [1, 2, 3, 4],
+            "qb_home": ["P Mahomes", "D Carr", "D Lock", "D Lock"],
+            "qb_away": ["D Carr", "P Mahomes", "M Mariota", "C Henne"],
+            "f_qb_h": [0.0, 0.0, 0.0, 0.0],
+            "f_qb_a": [0.0, 0.0, 0.0, 0.0],
+            "qbadj_backup_sum": [0.0, 0.0, 0.0, 1.0],
+            "qb_override": [None, None, None, None],
+        }
+    )
+    flags = mf.qb_change_flags(replay).set_index("game_id")
+    # OAK -> LV alias: Carr continues; Mariota replaces Carr (name change); Henne is a backup.
+    assert list(flags["name_change"]) == [False, False, True, True]
+    assert list(flags["backup"]) == [False, False, False, True]
+    assert list(flags["qb_change"]) == [False, False, True, True]
+    rows = replay.assign(
+        stacked=[3.0, -2.0, 1.0, 4.0],
+        qbadj_qb_value_diff=[0.1, -0.1, 0.2, 0.0],
+        result=[7, -3, 3, 10],
+        spread_line=[3.0, -1.0, 2.5, 3.5],
+    )
+    out = mf.qb_change_sensitivity(rows, "margin", "stacked", flags["qb_change"])
+    assert out["qb_change"]["n_games"] == 2 and out["no_qb_change"]["n_games"] == 2
+    assert out["qb_change"]["mean_abs_served_minus_close"]["drop"] == pytest.approx(1.0)
+
+
 def test_shrink_recheck_uses_the_given_stacks() -> None:
     oof = _oof(0.0, 18).assign(
         game_id=lambda f: [f"g{i}" for i in range(len(f))],
