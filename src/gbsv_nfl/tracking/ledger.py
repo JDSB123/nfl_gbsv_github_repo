@@ -362,14 +362,16 @@ class BetRecordStore:
         try:
             connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
             try:
-                query = "SELECT record_json FROM bet_records"
-                params: tuple[int, ...] = ()
-                if season is not None:
-                    query += " WHERE season = ?"
-                    params = (season,)
-                rows = connection.execute(
-                    query + " ORDER BY published_date, bet_id", params
-                ).fetchall()
+                if season is None:
+                    rows = connection.execute(
+                        "SELECT record_json FROM bet_records ORDER BY published_date, bet_id"
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        "SELECT record_json FROM bet_records WHERE season = ? "
+                        "ORDER BY published_date, bet_id",
+                        (season,),
+                    ).fetchall()
             finally:
                 connection.close()
         finally:
