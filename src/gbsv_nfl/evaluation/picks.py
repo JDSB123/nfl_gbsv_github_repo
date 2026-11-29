@@ -324,6 +324,7 @@ def build_today_pick_card(
             "coefficient_version": coefficients["coefficient_version"],
             "coefficient_source": coefficients["coefficient_source"],
             "coefficients": coefficients,
+            "fire_status": _card_fire_status(published),
             "staking_override_requested": unlock_staking,
             "staking_override_status": (
                 "REJECTED_MISSING_CLV_AND_RISK_POLICY_EVIDENCE"
@@ -409,6 +410,17 @@ def _latest_quotes(
         elif obs.provider_timestamp_utc == current[0].provider_timestamp_utc:
             current.append(obs)
     return tuple(obs for group in latest.values() for obs in group)
+
+
+def _card_fire_status(board: dict[str, Any]) -> dict[str, Any]:
+    """The board's evidence-driven fire status per segment x market (label only; staking is
+    unchanged). FIRE_RESEARCH everywhere when the board carries none."""
+    from gbsv_nfl.tracking.fire_status import board_block, default_statuses
+
+    block = board.get("fire_status")
+    if isinstance(block, dict) and isinstance(block.get("cells"), dict):
+        return block
+    return board_block(default_statuses("board has no fire_status"))
 
 
 def _store_label(store: Any) -> str:

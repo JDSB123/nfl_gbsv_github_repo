@@ -31,3 +31,43 @@ def test_timer_alert_covers_every_timer_function() -> None:
 
 def test_oom_alert_matches_exit_137_text() -> None:
     assert "exited with code 137" in BICEP
+
+
+def test_model_lifecycle_alerts_match_emitted_log_text() -> None:
+    from gbsv_nfl.tracking import model_health
+
+    health = (ROOT / "src/gbsv_nfl/tracking/model_health.py").read_text(encoding="utf-8")
+    batch = (ROOT / "src/gbsv_nfl/batch_job.py").read_text(encoding="utf-8")
+    post_game = (ROOT / "src/gbsv_nfl/pipeline/post_game.py").read_text(encoding="utf-8")
+    for name in (
+        "nfl-gbsv-model-health-breach",
+        "nfl-gbsv-model-refit-failed",
+        "nfl-gbsv-stale-board-odds",
+        "nfl-gbsv-ledger-grading-failed",
+    ):
+        assert f"name: '{name}'" in BICEP
+    assert model_health.LOG_TAG == "MODEL_HEALTH:" and "status=BREACH" in BICEP
+    assert '"MODEL_HEALTH_FAILED: %s"' in APP and "MODEL_HEALTH_FAILED" in BICEP
+    assert '"MODEL_REFIT_FAILED: error=%s"' in APP and "MODEL_REFIT_FAILED" in BICEP
+    assert "BATCH_JOB_FAILED kind=%s" in batch and "kind=refit" in BICEP
+    for code in (
+        "STALE_BOARD",
+        "STALE_ODDS",
+        "NO_BOARD",
+        "FG_GRADING_LAG",
+        "PERIOD_GRADING_LAG",
+        "LEDGER_UNAVAILABLE",
+    ):
+        assert f'"{code}"' in health and f"\\'{code}\\'" in BICEP
+    for text in ("Period grading failed", "Period grading scan failed"):
+        assert text in post_game and text in BICEP
+    assert "POST_GAME_ENRICHMENT_TIMER failed" in APP
+
+
+def test_ci_compiles_log_alerts_and_no_deploy_step_applies_it() -> None:
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert "az bicep build --file infra/log_alerts.bicep" in ci
+    assert "log_alerts" not in deploy
+    for script in ("deploy_production.sh", "deploy_batch_jobs.sh"):
+        assert "log_alerts" not in (ROOT / "scripts/ado" / script).read_text(encoding="utf-8")

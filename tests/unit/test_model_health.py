@@ -1,0 +1,331 @@
+"""Live model health report on SYNTHETIC TEST-ONLY ledger records and archived boards."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from synthetic_refit_data import FakeBlobStore
+
+from gbsv_nfl.models import coefficient_registry as reg
+from gbsv_nfl.tracking import fire_status as fs
+from gbsv_nfl.tracking import model_health as mh
+from gbsv_nfl.tracking.ledger import CLV_METHOD, BetRecord
+
+NOW = datetime(2026, 12, 1, 12, 5, tzinfo=UTC)
+
+
+def _record(
+    game: str,
+    *,
+    segment: str = "FG",
+    market: str = "spread",
+    side: str = "home",
+    published: datetime,
+    kickoff: datetime,
+    clv: float | None = 0.01,
+    won: bool | None = True,
+    opening: float = 0.5,
+    closing: float | None = None,
+    closing_line: float | None = None,
+    scores: tuple[int, int] | None = (24, 20),
+    week: int = 10,
+    season: int = 2026,
+    graded: bool = True,
+) -> BetRecord:
+    return BetRecord(
+        bet_id=f"{game}-{segment}-{market}",
+        game_id=game,
+        season=season,
+        week=week,
+        home_team_id="HOM",
+        away_team_id="AWY",
+        kickoff_utc=kickoff,
+        segment=segment,
+        market=market,
+        published_at_utc=published,
+        model_probability=None,
+        model_family="stats",
+        bookmaker="pinnacle",
+        line=-3.0,
+        american_price=-110,
+        implied_probability_book=0.524,
+        edge=None,
+        stake_policy="PASS",
+        stake_amount=None,
+        stake_type="paper",
+        block_reason="decision=PASS",
+        closing_bookmaker="pinnacle",
+        closing_line=closing_line,
+        closing_american_price=-115,
+        closing_timestamp_utc=kickoff - timedelta(minutes=5),
+        result=("win" if won else "loss") if graded and won is not None else None,
+        result_home_score=scores[0] if scores else None,
+        result_away_score=scores[1] if scores else None,
+        clv_probability=clv,
+        won=won if graded else None,
+        selection_side=side,
+        opening_no_vig_probability=opening,
+        closing_no_vig_probability=closing if closing is not None else opening + (clv or 0.0),
+        clv_method=CLV_METHOD,
+    )
+
+
+def _board(ts: datetime, games: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"generated_at_utc": ts.isoformat(), "games": games, "coefficients": {"x": 1}}
+
+
+def _game(
+    game: str, kickoff: datetime, fires: dict[str, Any], seg: dict[str, Any] | None = None
+) -> Any:
+    return {
+        "game": {"game_id": game, "kickoff_utc": kickoff.isoformat()},
+        "preview": {
+            "predicted_margin": 6.0,
+            "predicted_total": 47.0,
+            "fire_ratings": fires,
+            "segments": {"1H": {"fire_ratings": seg or {}}},
+        },
+        "cells": [{"quote_timestamp_utc": (NOW - timedelta(hours=1)).isoformat()}],
+    }
+
+
+def _fire(rating: int | None, side: str, edge: float = 0.05) -> dict[str, Any]:
+    return {"rating": rating, "side": side, "edge_prob": edge, "status": "RESEARCH_ONLY"}
+
+
+def _put_board(store: FakeBlobStore, board: dict[str, Any], ts: datetime) -> None:
+    name = f"predictions/model=v1/run={ts.strftime('%Y%m%dT%H%M%SZ')}/board.json"
+    store.upload_blob(name, json.dumps(board).encode())
+
+
+def _list(store: FakeBlobStore) -> Any:
+    return lambda prefix: [
+        n for n in store.blobs if n.startswith(prefix) and n.endswith("board.json")
+    ]
+
+
+def _setup() -> tuple[FakeBlobStore, list[BetRecord]]:
+    store = FakeBlobStore()
+    published = datetime(2026, 11, 20, 15, 0, 0, 123456, tzinfo=UTC)
+    kickoff = datetime(2026, 11, 23, 18, tzinfo=UTC)
+    records = [
+        # board fire on home: the ledger's primary side is home -> CLV as is
+        _record("g1", published=published, kickoff=kickoff, clv=0.02, won=True, closing_line=-4.0),
+        # board fire on away: the ledger recorded home -> CLV and outcome flip
+        _record(
+            "g2",
+            published=published,
+            kickoff=kickoff,
+            clv=0.03,
+            won=True,
+            opening=0.6,
+            scores=(30, 10),
+            closing_line=-7.0,
+        ),
+        # no fire (rating None) but an edge: calibration only
+        _record("g3", market="total", side="over", published=published, kickoff=kickoff),
+        # 1H moneyline fire
+        _record("g1", segment="1H", market="moneyline", published=published, kickoff=kickoff),
+        # pending (kickoff in the future): counted, never settled
+        _record("g4", published=published, kickoff=NOW + timedelta(days=2), clv=None, won=None),
+        # graded later than the lag allows: FG grading breach
+        _record(
+            "g5",
+            published=published,
+            kickoff=NOW - timedelta(days=4),
+            clv=None,
+            won=None,
+            graded=False,
+            week=12,
+        ),
+    ]
+    stamp = published.replace(microsecond=0)
+    board = _board(
+        stamp,
+        [
+            _game(
+                "g1",
+                kickoff,
+                {"spread": _fire(3, "home_cover")},
+                {"moneyline": _fire(2, "home_ml")},
+            ),
+            _game("g2", kickoff, {"spread": _fire(4, "away_cover", 0.08)}),
+            _game("g3", kickoff, {"total": _fire(None, "over", -0.01)}),
+            _game("g4", NOW + timedelta(days=2), {"spread": _fire(2, "home_cover")}),
+            _game("g5", NOW - timedelta(days=4), {"spread": _fire(2, "home_cover")}),
+        ],
+    )
+    _put_board(store, board, stamp)
+    store.upload_blob(
+        mh.LATEST_BOARD_BLOB, json.dumps(_board(NOW - timedelta(hours=2), board["games"])).encode()
+    )
+    return store, records
+
+
+def _run(store: FakeBlobStore, records: list[BetRecord], **kw: Any) -> dict[str, Any]:
+    return mh.run_model_health(
+        store,
+        season=2026,
+        now=NOW,
+        read_records=lambda s: [r for r in records if r.season == s],
+        list_names=_list(store),
+        **kw,
+    )
+
+
+def test_fire_attribution_signs_clv_to_the_fire_side() -> None:
+    store, records = _setup()
+    report = _run(store, records)
+    spread = report["cells"]["FG/spread"]
+    assert spread["first_entries"] == 4 and spread["attributed"] == 4
+    fires = spread["fires"]
+    assert fires["n"] == 4
+    assert fires["clv_probability"]["n"] == 2
+    assert fires["clv_probability"]["mean"] == pytest.approx((0.02 - 0.03) / 2)
+    # g1 home fire won; g2 away fire lost (the home side recorded in the ledger won)
+    assert fires["n_graded"] == 2 and fires["hit_rate"] == 0.5
+    assert fires["flat_roi_at_no_vig_close"] == pytest.approx(((1 / 0.52 - 1) + -1.0) / 2)
+    assert spread["by_rating"]["4"]["n"] == 1 and spread["by_rating"]["5"]["n"] == 0
+    assert "kickoff after as_of; close not final" in spread["fires"]["missing_clv_reasons"]
+    ml = report["cells"]["1H/moneyline"]["fires"]
+    assert ml["n"] == 1 and ml["clv_probability"]["n"] == 1
+    assert set(report["cells"]) == set(fs.CELLS)
+
+
+def test_calibration_and_projection_mae() -> None:
+    store, records = _setup()
+    report = _run(store, records)
+    cal = report["cells"]["FG/spread"]["calibration"]
+    assert cal["n"] == 2  # settled, graded, rated
+    assert cal["log_loss_market_entry"] > 0 and "approximation" in cal
+    total = report["cells"]["FG/total"]["calibration"]
+    assert total["n"] == 1  # an unrated side with a published edge still counts
+    mae = report["fg_projection_mae_vs_close"]["margin"]
+    # g1: pred 6 vs final +4 (close home -4 -> margin 4); g2: pred 6 vs final +20 (close 7)
+    assert mae["n"] == 2
+    assert mae["mae_model"] == pytest.approx((2 + 14) / 2)
+    assert mae["mae_close"] == pytest.approx((0 + 13) / 2)
+
+
+def test_breaches_log_warning_and_files_are_written(caplog: pytest.LogCaptureFixture) -> None:
+    store, records = _setup()
+    with caplog.at_level(logging.INFO, logger="gbsv_nfl.tracking.model_health"):
+        report = _run(store, records)
+    assert "FG_GRADING_LAG" in report["breaches"] and report["status"] == "BREACH"
+    lines = [r for r in caplog.records if r.getMessage().startswith(mh.LOG_TAG)]
+    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    assert "status=BREACH" in lines[0].getMessage()
+    latest = json.loads(store.blobs[mh.LATEST_BLOB])
+    assert latest["schema"] == mh.HEALTH_SCHEMA and latest["boards_opened"] == 1
+    assert any(n.startswith(mh.HISTORY_PREFIX) for n in store.blobs)
+    status = json.loads(store.blobs[fs.STATUS_BLOB])
+    assert status["rule_id"] == fs.RULE_ID and set(status["cells"]) == set(fs.CELLS)
+    # Today's evidence (a handful of fires): FIRE_RESEARCH everywhere.
+    assert {c["status"] for c in status["cells"].values()} == {fs.RESEARCH}
+    assert fs.load_statuses(store)["cells"]["FG/spread"]["status"] == fs.RESEARCH
+    # Second run reuses the frozen attribution (no board reopened).
+    again = _run(store, records)
+    assert again["boards_opened"] == 0
+    assert again["cells"]["FG/spread"]["fires"]["n"] == 4
+
+
+def test_ok_report_logs_info(caplog: pytest.LogCaptureFixture) -> None:
+    store = FakeBlobStore()
+    store.upload_blob(
+        mh.LATEST_BOARD_BLOB, json.dumps(_board(NOW - timedelta(hours=1), [])).encode()
+    )
+    with caplog.at_level(logging.INFO, logger="gbsv_nfl.tracking.model_health"):
+        report = _run(store, [])
+    assert report["status"] == "OK" and report["breaches"] == []
+    line = next(r for r in caplog.records if r.getMessage().startswith(mh.LOG_TAG))
+    assert line.levelno == logging.INFO
+
+
+def test_freshness_breaches() -> None:
+    kickoff_soon = NOW + timedelta(days=1)
+    stale = _board(
+        NOW - timedelta(hours=9),
+        [
+            {
+                "game": {"game_id": "g", "kickoff_utc": kickoff_soon.isoformat()},
+                "cells": [{"quote_timestamp_utc": (NOW - timedelta(hours=30)).isoformat()}],
+            }
+        ],
+    )
+    report = mh.compute_health(
+        season=2026, records=[], attributions={}, latest_board=stale, now=NOW
+    )
+    assert {"STALE_BOARD", "STALE_ODDS"} <= set(report["breaches"])
+    none = mh.compute_health(season=2026, records=[], attributions={}, latest_board=None, now=NOW)
+    assert "NO_BOARD" in none["breaches"]
+    err = mh.compute_health(
+        season=2026, records=[], attributions={}, latest_board=stale, now=NOW, ledger_error="x"
+    )
+    assert "LEDGER_UNAVAILABLE" in err["breaches"]
+
+
+def test_live_suspension_and_calibration_breaches() -> None:
+    kickoff = NOW - timedelta(days=1)
+    records, attributions = [], {}
+    for i in range(120):
+        r = _record(
+            f"s{i}",
+            published=kickoff - timedelta(days=2),
+            kickoff=kickoff,
+            clv=-0.02 - 0.001 * (i % 3),
+            won=False,
+            opening=0.5,
+            week=1 + i % 12,
+        )
+        records.append(r)
+        attributions[f"s{i}|FG|spread"] = {
+            "board_found": True,
+            "fire": {"rating": 3, "side": "home", "edge_prob": 0.3},
+        }
+    report = mh.compute_health(
+        season=2026,
+        records=records,
+        attributions=attributions,
+        latest_board=_board(NOW, []),
+        now=NOW,
+        holdout={"FG/spread": fs.SUPPORTS},
+    )
+    assert report["cells"]["FG/spread"]["fire_status"]["status"] == fs.SUSPENDED
+    assert "FIRE_SUSPENDED:FG/spread" in report["breaches"]
+    assert "CALIBRATION_WORSE_THAN_MARKET:FG/spread" in report["breaches"]
+    assert mh.status_file(report)["cells"]["FG/spread"]["status"] == fs.SUSPENDED
+
+
+def test_holdout_support_reads_the_evaluation_against_the_active_version() -> None:
+    store = FakeBlobStore()
+    assert mh.holdout_support(store) == {}
+    evaluation = {"market_evidence": {"active": {"FG/spread": {"verdict": "SUPPORTS"}}}}
+    store.upload_blob("models/registry/v/evaluation.json", json.dumps(evaluation).encode())
+    latest = {
+        "evaluation_path": "models/registry/v/evaluation.json",
+        "active_version_at_evaluation": "0",
+    }
+    store.upload_blob(reg.LATEST_CANDIDATE_BLOB, json.dumps(latest).encode())
+    assert mh.holdout_support(store) == {"FG/spread": "SUPPORTS"}
+    latest["active_version_at_evaluation"] = "refit-old"
+    store.upload_blob(reg.LATEST_CANDIDATE_BLOB, json.dumps(latest).encode())
+    assert mh.holdout_support(store) == {}
+    store.fail_reads = OSError("down")
+    assert mh.holdout_support(store) == {}
+
+
+def test_missing_ledger_is_a_breach_not_an_empty_report() -> None:
+    store = FakeBlobStore()
+
+    def missing(season: int) -> list[BetRecord]:
+        raise FileNotFoundError("tracking/bet_ledger.sqlite3")
+
+    report = mh.run_model_health(
+        store, season=2026, now=NOW, read_records=missing, list_names=_list(store)
+    )
+    assert report["ledger_error"] == "ledger not found"
+    assert "LEDGER_UNAVAILABLE" in report["breaches"]

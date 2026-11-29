@@ -2860,6 +2860,66 @@ def stats_accuracy_timer(timer: func.TimerRequest) -> None:
 
 
 # ============================================================================
+# TIMER: live model health + evidence-driven fire status (daily, read-only on the ledger)
+# ============================================================================
+
+
+@app.timer_trigger(
+    schedule="0 5 12 * * *", arg_name="timer", run_on_startup=False, use_monitor=False
+)
+def model_health_timer(timer: func.TimerRequest) -> None:
+    """Daily live model health (12:05 UTC, after post-game grading and the stats tracker).
+
+    Reads the ledger, the archived boards and ``predictions/latest.json``; writes
+    ``models/health/latest.json`` (+ history) and ``models/health/fire_status.json`` (read by
+    the next board build) and logs one ``MODEL_HEALTH:`` line (WARNING on a breach). Never
+    writes the ledger and never changes staking. A failure raises so the timer-failure alert
+    fires.
+    """
+    del timer
+    from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
+    from gbsv_nfl.tracking.ledger import BetRecordStore
+    from gbsv_nfl.tracking.model_health import run_model_health
+
+    container = open_container()
+    if container is None:
+        logger.warning("MODEL_HEALTH skipped: blob persistence not configured")
+        return
+    settings = Settings()
+    ledger = BetRecordStore(settings.gbsv_nfl_data_dir)
+    client: Any = container.container_client
+
+    def list_names(prefix: str) -> list[str]:
+        return [
+            n for n in client.list_blob_names(name_starts_with=prefix) if n.endswith("board.json")
+        ]
+
+    loaded: dict[str, Any] = {}
+
+    def read_records(season: int) -> list[Any]:
+        # One strict ledger download per run (both seasons come from the same copy).
+        if "all" not in loaded:
+            loaded["all"] = ledger.read_records_strict(None)[0]
+        return [r for r in loaded["all"] if r.season == season]
+
+    try:
+        run_model_health(
+            container,
+            season=get_current_nfl_season(),
+            read_records=read_records,
+            list_names=list_names,
+        )
+    except Exception as error:
+        logger.error(
+            "MODEL_HEALTH_FAILED: %s",
+            safe_error_text(error),
+            exc_info=True,
+            extra={"custom_dimensions": {"alert": "model_health_failure"}},
+        )
+        raise
+
+
+# ============================================================================
 # TIMER: ~T-24h wind/weather forecast capture (durable, one per game)
 # ============================================================================
 

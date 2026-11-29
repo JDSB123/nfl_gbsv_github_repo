@@ -1,7 +1,11 @@
 # Runbook: live CLV from the bet ledger
 
 Read-only. It reads the board-published bet ledger and never writes to it. It is not wired
-into any promotion gate and never changes staking.
+into any promotion gate and never changes staking. The daily model health report
+(`models/health/latest.json`, `docs/runbooks/MODEL_LIFECYCLE.md`) reuses the same ledger CLV
+(`same_book_two_sided_v2`, frozen first entry) signed to each fire's side; its pre-registered
+fire-status rule labels markets FIRE_RESEARCH / FIRE_VALIDATED / FIRE_SUSPENDED, still without
+touching staking.
 
 ## Command
 

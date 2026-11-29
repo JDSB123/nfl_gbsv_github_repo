@@ -112,6 +112,8 @@ jobs:
           mkdir -p "$STAGING/infra/aca"
           az bicep build --file infra/main.bicep --outfile "$STAGING/infra/main.json"
           az bicep build --file infra/alerts.bicep --outfile "$STAGING/infra/alerts.json"
+          # Compile-only check (no deployment step applies log_alerts.bicep).
+          az bicep build --file infra/log_alerts.bicep --outfile "$STAGING/infra/log_alerts.json"
           cp infra/*.json "$STAGING/infra/"
           for template in registry jobs; do
             az bicep build --file "infra/aca/${template}.bicep" \
