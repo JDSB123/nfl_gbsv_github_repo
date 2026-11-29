@@ -76,10 +76,14 @@ def main() -> None:
     ap.add_argument("--first", type=int, default=2014)
     ap.add_argument("--last", type=int, default=2025)
     ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--pbp-only", action="store_true", help="only the pbp_<yr> files")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     manifest = {}
-    for name, url in targets(args.first, args.last).items():
+    wanted = targets(args.first, args.last)
+    if args.pbp_only:
+        wanted = {k: v for k, v in wanted.items() if k.startswith("pbp_")}
+    for name, url in wanted.items():
         dest = args.out / name
         if args.refresh or not dest.is_file():
             print("fetch", name, flush=True)

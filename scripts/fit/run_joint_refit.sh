@@ -14,6 +14,8 @@
 #   OUT_DIR defaults to docs/evaluation/joint_refit_2026-11-28; MODES to "pregame sched".
 # Temp files are unique per process and renamed into place, so runs sharing a cache are safe;
 # use separate BT_ROOT directories to keep concurrent replays fully isolated.
+# The segment (segment_score_coefs, SEGMENT_PARAMS, SEGMENT_CALIBRATION) and stats_qb_adjust
+# fitters read these replay tables; run scripts/fit/run_segment_qb_refit.sh afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="${1:-docs/evaluation/joint_refit_2026-11-28}"

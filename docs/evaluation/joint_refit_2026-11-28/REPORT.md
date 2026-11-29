@@ -165,7 +165,11 @@ break even). The over log loss of 0.6929 is a gain of 0.0002 over a coin flip.
   inputs sit between `pregame` and `sched`.
 - **No archived forecasts.** `pregame` drops weather entirely. Live, the board uses forecasts,
   so the wind term is under-exercised here.
-- **QB-adjust coefficients are fixed.** The QB-value adjustment is applied with the production
-  coefficients; those coefficients are not refit here.
-- **Other fitters are still missing.** The segment models (`segment_score_coefs`,
-  `SEGMENT_PARAMS`/`SEGMENT_CALIBRATION`) and `stats_qb_adjust` still have no in-repo fitter.
+- **QB-adjust coefficients are fixed here.** The QB-value adjustment is applied with the
+  production coefficients. Its stacks are refit separately, see below.
+- **The other fitters now live in a sibling pipeline.** `segment_score_coefs`, `SEGMENT_PARAMS`,
+  the fittable part of `SEGMENT_CALIBRATION` and the `stats_qb_adjust` stacks are refit by
+  `scripts/fit/run_segment_qb_refit.sh`, which reads this pipeline's replay tables. Results are
+  in `docs/evaluation/segment_qb_refit_2026-11-29/`. 1H/1Q spread and total calibration (and the
+  1H/1Q moneyline calibration that reuses them) still cannot be refit: no archived 1H/1Q
+  closing lines exist in the repo or in nflverse.

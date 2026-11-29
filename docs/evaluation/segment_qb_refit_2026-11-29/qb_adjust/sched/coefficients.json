@@ -1,0 +1,27 @@
+{
+  "model_id": "qb_value_v1_refit_2026_11_29_sched",
+  "MARGIN_STACK": {
+    "intercept": 0.490502,
+    "margin": 0.946755,
+    "qb_diff": 5.260385
+  },
+  "TOTAL_STACK": {
+    "intercept": 5.637095,
+    "total": 0.876998,
+    "qb_sum": 6.613203,
+    "backup_sum": -0.995486
+  },
+  "oof_base": {
+    "MARGIN_STACK": {
+      "intercept": 0.616902,
+      "margin": 0.930837,
+      "qb_diff": -0.327084
+    },
+    "TOTAL_STACK": {
+      "intercept": 14.63555,
+      "total": 0.683108,
+      "qb_sum": 11.038794,
+      "backup_sum": -1.537107
+    }
+  }
+}
