@@ -504,7 +504,8 @@ def _decisions(card: dict[str, Any]) -> dict[tuple[str, str], str]:
 
 
 @pytest.mark.parametrize(
-    "malformation", ["duplicate", "unknown_segment", "non_object", "invalid_json"]
+    "malformation",
+    ["duplicate", "unknown_segment", "non_object", "invalid_json", "non_string_variant"],
 )
 def test_malformed_artifacts_are_ignored_and_reported(
     dashboard_inputs: DashboardInputs, malformation: str
@@ -524,6 +525,10 @@ def test_malformed_artifacts_are_ignored_and_reported(
     elif malformation == "non_object":
         _write_json(path, [None])
         reason = "not an object"
+    elif malformation == "non_string_variant":
+        rows[0]["model_variant"] = []
+        _write_json(path, rows)
+        reason = "non-string model_variant"
     else:
         path.write_text("{TEST_ONLY malformed JSON", encoding="utf-8")
         reason = "Expecting property name"

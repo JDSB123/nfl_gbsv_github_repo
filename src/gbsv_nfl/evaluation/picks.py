@@ -1826,6 +1826,14 @@ def _read_pipeline_artifacts(
     predictions = _load_list_json(latest / "predictions.json")
     model_quality_path = latest / "model_quality.json"
     model_quality = _load_object_json(model_quality_path) if model_quality_path.is_file() else {}
+    for index, row in enumerate(predictions):
+        # Provenance fields the diagnostics hash or compare must be scalar strings.
+        for key in ("model_variant", "model_feature_family", "model_quality"):
+            value = row.get(key)
+            if value is not None and not isinstance(value, str):
+                raise PickArtifactError(
+                    f"predictions.json row {index} has a non-string {key}: {type(value).__name__}"
+                )
     return PipelineArtifacts(
         status="LOADED",
         directory=latest,
