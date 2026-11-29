@@ -100,12 +100,19 @@ TOTAL_V3 = {
 # board's value probability is the market's two-way no-vig: no edge, fire 1, no lean.
 # Rollback values (served until 2026-11-29): CAL_COVER a = 0.31386, CAL_OVER a = 0.03268.
 # The residual SDs (``sd``) are unchanged; they still price push mass and the Normal diagnostic.
-CAL_COVER = {"a": 0.0, "b": 0.0, "sd": 11.75}
-CAL_OVER = {"a": 0.0, "b": 0.0, "sd": 13.5}
+# OWNER OVERRIDE (2026-11-29, docs/decisions/ADR_CALIBRATION_SHRINK.md "Owner override"): the
+# owner restored the pre-shrink slopes so the board shows fire ratings again. The shrink rule's
+# result (a* = 0 for both) is unchanged and recorded in results.json; these served values are
+# the rollback values, not the rule's output. Fire ratings stay research-only (fire gate).
+CAL_COVER = {"a": 0.31386, "b": 0.0, "sd": 11.75}
+CAL_OVER = {"a": 0.03268, "b": 0.0, "sd": 13.5}
+# What the pre-registered shrink rule would serve (kept for tests / re-entry).
+CAL_COVER_SHRUNK = {"a": 0.0, "b": 0.0, "sd": 11.75}
+CAL_OVER_SHRUNK = {"a": 0.0, "b": 0.0, "sd": 13.5}
 CAL_SHRINK_RULE = "positive_part_shrink_z1.96_oof_v1"
 # Label of the live calibration, published as `calibration_method` (rollback label:
 # "platt_walk_forward_2018_2022"; Platt diagnostics: "platt_2018_2022_walk_forward_b0").
-CAL_METHOD = "platt_oof_shrunk_v1_2026_11_29"
+CAL_METHOD = "platt_walk_forward_2018_2022"
 # Status published for a market whose live slope is 0 (value probability = market no-vig).
 NO_SIGNAL_STATUS = "NO_SIGNAL_BEYOND_MARKET"
 
@@ -120,5 +127,8 @@ NO_SIGNAL_STATUS = "NO_SIGNAL_BEYOND_MARKET"
 # and its log loss was 0.631 against 0.608 for the close.
 # Evidence: docs/evaluation/model_fixes_2026-11-29/fg_moneyline_market/results.json.
 # Rollback: CAL_MONEYLINE_MARKET a = 1.0. ``home_win_prob`` stays the stats-only Normal.
-CAL_MONEYLINE_MARKET = {"a": 0.0, "sd": 11.75}
+# OWNER OVERRIDE (2026-11-29): a = 1 restored (raw Normal edge) so FG moneyline fires show.
+# The rule's a* = 0 stays recorded in results.json.
+CAL_MONEYLINE_MARKET = {"a": 1.0, "sd": 11.75}
+CAL_MONEYLINE_MARKET_SHRUNK = {"a": 0.0, "sd": 11.75}
 CAL_MONEYLINE_METHOD = "fg_ml_market_relative_oof_shrunk_v1_2026_11_29"

@@ -97,7 +97,7 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
     # Shrunk to 0 (2026-11-29, docs/decisions/ADR_CALIBRATION_SHRINK.md): walk-forward OOF
     # 2019-22 at the derived line, a_hat -0.005 (se 0.111) on the analytic logit; the 95%
     # interval includes 0. Rollback: (0.1062, -0.0262).
-    ("fg", "team_total"): (0.0, -0.0262),
+    ("fg", "team_total"): (0.1062, -0.0262),  # owner override 2026-11-29 (rule: 0.0)
 }
 
 # Stats-only 1H/1Q moneyline probability calibrated to outcomes (2026-11-29,
@@ -122,7 +122,7 @@ SEGMENT_OUTCOME_CALIBRATION_METHOD = "segment_ml_outcome_platt_oof_2017_22_shrun
 SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24_analytic"
 # Entries re-estimated and shrunk by the pre-registered rule carry their own label.
 SHRUNK_CALIBRATION_METHOD = "platt_oof_shrunk_v1_2026_11_29"
-SHRUNK_CALIBRATION: frozenset[tuple[str, str]] = frozenset({("fg", "team_total")})
+SHRUNK_CALIBRATION: frozenset[tuple[str, str]] = frozenset()  # owner override 2026-11-29
 
 # SEGMENT_CALIBRATION slopes were fitted on the Monte Carlo P; the board prices segments
 # analytically. logit(P_mc) ~= alpha + beta * logit(P_analytic) with R^2 >= 0.993 in every
@@ -170,8 +170,8 @@ SEGMENT_FIRE_THRESHOLDS: dict[tuple[str, str], tuple[float, float, float, float]
     ("1q", "team_total"): None,
     ("1q", "total"): (0.102, 0.0732, 0.0503, 0.0366),
     ("fg", "moneyline"): (0.1622, 0.1073, 0.0676, 0.0375),
-    # Slope shrunk to 0 (ADR_CALIBRATION_SHRINK). Rollback: (0.035, 0.0231, 0.0124, 0.0082).
-    ("fg", "team_total"): None,
+    # Owner override 2026-11-29: pre-shrink thresholds restored (rule result: slope 0, None).
+    ("fg", "team_total"): (0.035, 0.0231, 0.0124, 0.0082),
 }
 
 

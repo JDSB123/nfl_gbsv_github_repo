@@ -209,16 +209,18 @@ def test_price_helpers() -> None:
 # --- production constants follow the rule's output -----------------------------------------
 
 
-def test_production_slopes_are_the_rules_output() -> None:
+def test_production_slopes_are_the_owner_override_and_the_rule_output_is_kept() -> None:
+    """Owner override (2026-11-29): production serves the pre-shrink slopes; the rule's
+    output (0) is unchanged in results.json and in the *_SHRUNK constants."""
     doc = json.loads(RESULTS.read_text(encoding="utf-8"))
     served = doc["served_after_rule"]
-    assert stats_joint_coefs.CAL_COVER["a"] == served["fg_cover_CAL_COVER_a"] == 0.0
-    assert stats_joint_coefs.CAL_OVER["a"] == served["fg_over_CAL_OVER_a"] == 0.0
-    assert (
-        seg.SEGMENT_CALIBRATION[("fg", "team_total")][0]
-        == served["fg_team_total_SEGMENT_CALIBRATION_a"]
-        == 0.0
-    )
+    pre = cs.PRE_SHRINK_SLOPES
+    assert served["fg_cover_CAL_COVER_a"] == stats_joint_coefs.CAL_COVER_SHRUNK["a"] == 0.0
+    assert served["fg_over_CAL_OVER_a"] == stats_joint_coefs.CAL_OVER_SHRUNK["a"] == 0.0
+    assert served["fg_team_total_SEGMENT_CALIBRATION_a"] == 0.0
+    assert stats_joint_coefs.CAL_COVER["a"] == pre["fg_cover"]
+    assert stats_joint_coefs.CAL_OVER["a"] == pre["fg_over"]
+    assert seg.SEGMENT_CALIBRATION[("fg", "team_total")][0] == pre["fg_team_total_mc"]
     assert doc["rule"]["id"] == cs.RULE_ID == stats_joint_coefs.CAL_SHRINK_RULE
     for name, est in doc["estimates"].items():
         assert est["a_shrunk"] == 0.0, name
@@ -229,7 +231,7 @@ def test_production_slopes_are_the_rules_output() -> None:
         "fg_over": 0.03268,
         "fg_team_total_mc": 0.1062,
     }
-    assert FG_CALIBRATION_METHOD == stats_joint_coefs.CAL_METHOD == "platt_oof_shrunk_v1_2026_11_29"
+    assert FG_CALIBRATION_METHOD == stats_joint_coefs.CAL_METHOD == "platt_walk_forward_2018_2022"
 
 
 # --- slope 0 => value prob == market prob, fire 1, no lean ----------------------------------
@@ -290,6 +292,7 @@ def _preview() -> dict[str, Any]:
     return build_game_preview(game, cells, pred)
 
 
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_live_board_publishes_no_edge_fire_or_lean_with_zero_slopes() -> None:
     row = _preview()
     assert row["spread_edge_pts"] == 10.5 and row["total_edge_pts"] == 8.5
@@ -341,6 +344,7 @@ def test_team_total_no_signal_read_from_flattened_status_next_to_fg_dict() -> No
     assert not no_market_signal({"value_signal_status": {}}, "home_team_total")
 
 
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_fg_team_total_block_has_no_edge_with_zero_slope() -> None:
     tt = {
         "line": 24.5,
@@ -366,6 +370,7 @@ def test_fg_team_total_block_has_no_edge_with_zero_slope() -> None:
     assert seg.calibration_method("1h", "total") == seg.SEGMENT_CALIBRATION_METHOD
 
 
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_card_projection_carries_the_live_slope() -> None:
     preview = {"predicted_home_score": 27.0, "predicted_away_score": 20.0}
     for market in ("spread", "total", "home_team_total", "away_team_total"):

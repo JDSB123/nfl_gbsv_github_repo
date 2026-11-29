@@ -140,6 +140,7 @@ def test_dashboard_shape() -> None:
 
 
 @pytest.mark.usefixtures("open_segment_gates")
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_segment_fire_thresholds_and_calibration() -> None:
     from gbsv_nfl.pipeline.board_preview_segments import calibrate, segment_fire_rating
 

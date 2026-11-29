@@ -67,8 +67,8 @@ def test_qb_stacks_are_the_rules_output() -> None:
     assert doc["pre_round2"]["TOTAL_STACK"] == mf.PRE_ROUND2["TOTAL_STACK"]
     # The FG cover/over calibration slopes stay 0 with the new served projection.
     recheck = doc["downstream_training_check_calibration_shrink"]
-    assert recheck["fg_cover"]["a_shrunk"] == stats_joint_coefs.CAL_COVER["a"] == 0.0
-    assert recheck["fg_over"]["a_shrunk"] == stats_joint_coefs.CAL_OVER["a"] == 0.0
+    assert recheck["fg_cover"]["a_shrunk"] == stats_joint_coefs.CAL_COVER_SHRUNK["a"] == 0.0
+    assert recheck["fg_over"]["a_shrunk"] == stats_joint_coefs.CAL_OVER_SHRUNK["a"] == 0.0
     assert doc["test"]["margin"]["committed_base"]["n_games"] == 855
 
 
@@ -228,8 +228,11 @@ def test_segment_ml_with_a_price_keeps_the_market_value_and_no_edge() -> None:
 def test_fg_moneyline_slope_is_the_rules_output() -> None:
     doc = _results("fg_moneyline_market")
     served = doc["served_after_rule"]["FG_ML_MARKET_SLOPE"]
-    assert stats_joint_coefs.CAL_MONEYLINE_MARKET["a"] == served == 0.0
-    assert fg_moneyline_slope() == 0.0
+    # Owner override (2026-11-29): production serves the rollback slope 1 (raw Normal edge);
+    # the rule's output stays 0.
+    assert stats_joint_coefs.CAL_MONEYLINE_MARKET_SHRUNK["a"] == served == 0.0
+    assert stats_joint_coefs.CAL_MONEYLINE_MARKET["a"] == mf.PRE_ROUND2["FG_ML_MARKET_SLOPE"]
+    assert fg_moneyline_slope() == 1.0
     est = doc["estimate"]
     assert est["a_shrunk"] == 0.0 and est["ci95"][0] < 0 < est["ci95"][1]
     assert doc["pre_round2"]["FG_ML_MARKET_SLOPE"] == mf.PRE_ROUND2["FG_ML_MARKET_SLOPE"] == 1.0
@@ -291,6 +294,7 @@ def _fg_preview() -> dict[str, Any]:
     return preview
 
 
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_fg_moneyline_value_is_the_market_with_no_edge_or_fire() -> None:
     p = _fg_preview()
     raw = 0.5 * (1 + math.erf(9.0 / (11.75 * math.sqrt(2))))
@@ -398,6 +402,7 @@ def test_card_prices_the_fg_moneyline_at_the_market_with_slope_zero() -> None:
     assert "value_signal_status" not in raw and "calibration_slope" not in raw
 
 
+@pytest.mark.usefixtures("shrunk_calibration")
 def test_card_fg_moneyline_projection_carries_the_live_slope() -> None:
     preview = {
         "model_id": "stats_ensemble_v5_joint",
