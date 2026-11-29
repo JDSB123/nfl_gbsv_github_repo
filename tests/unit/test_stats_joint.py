@@ -277,6 +277,7 @@ def test_qb_out_override_uses_depth_backup() -> None:
     assert hurt[0]["ensemble"]["home_margin"] < base[0]["ensemble"]["home_margin"]
 
 
+@pytest.mark.usefixtures("pre_shrink_calibration")
 def test_calibrated_probabilities_are_shrunk() -> None:
     from gbsv_nfl.models.stats_ensemble import attach_market_comparison
 

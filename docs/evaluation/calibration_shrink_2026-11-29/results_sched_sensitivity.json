@@ -1,0 +1,414 @@
+{
+  "rule": {
+    "id": "positive_part_shrink_z1.96_oof_v1",
+    "adr": "docs/decisions/ADR_CALIBRATION_SHRINK.md",
+    "formula": "a* = max(0, a_hat) * max(0, 1 - (z * se / a_hat)^2), z = 1.959964",
+    "se": "max(observed-information SE, sandwich SE clustered by (season, week))",
+    "estimation_rows": "walk-forward out-of-fold training rows only: cover nested 2019-22, over 2018-22, team totals 2019-22 (two per game, derived line)",
+    "test_seasons": [
+      2023,
+      2024,
+      2025
+    ]
+  },
+  "inputs": {
+    "mode": "sched",
+    "backtest_tables": {
+      "bt_sched_2016.csv": "23607316ddcd2e471190558e3cf3f87c1da4881008f83a5f98c9457f14eba293",
+      "bt_sched_2017.csv": "6af633d4b921a930934bc2be754636fde0f1db3d597ccf76e03792a4b1d63e99",
+      "bt_sched_2018.csv": "bad76df7c869b2e16452b680311c07bda526020c90496d4dffe1fc3c51c9807b",
+      "bt_sched_2019.csv": "018c08fa08db1179951a8d1c00bbc520225d603d0f9af7f00ba4fb1ffccad38c",
+      "bt_sched_2020.csv": "ea76c82a2c207d27168c3f167e0d91101a4c7e4149c28ebd14f21900ab4620a7",
+      "bt_sched_2021.csv": "ea8d0750bd834f85933f2c9e2b52d5547a8a2db72946daf4f2353320097df268",
+      "bt_sched_2022.csv": "8cbcab1db231d89e4ee80f12fc8b77e41dcc6917f73984b6db84e4a422984d9d",
+      "bt_sched_2023.csv": "cb05ef7ce341d52f6af17433dd22b34354fd24d6d3f870fb4ef87e3a8ee37599",
+      "bt_sched_2024.csv": "93bba27f10026a49b012931f43fc27f49ba1008897caba77530941b16100d6eb",
+      "bt_sched_2025.csv": "9fb6ac3b31fc209aeddad441d9e95f5fea3b075746dae4669fcc5e735366b9bb"
+    },
+    "games_csv_sha256": "4b8bcf1147c4c2bacba4b3116ca897a2ea0ff5144cb42c6702f9513b29673ebd",
+    "sigma_team": 9.3755,
+    "mc_to_analytic_beta_fg_team_total": {
+      "home": 0.9924,
+      "away": 1.0127
+    }
+  },
+  "estimates": {
+    "fg_cover": {
+      "market": "fg_cover",
+      "n": 1081,
+      "n_clusters": 86,
+      "a_hat": 0.13562,
+      "se_fisher": 0.24221,
+      "se_cluster": 0.24698,
+      "se": 0.24698,
+      "z": 0.54911,
+      "ci95": [
+        -0.34845,
+        0.61969
+      ],
+      "a_shrunk": 0.0
+    },
+    "fg_over": {
+      "market": "fg_over",
+      "n": 1357,
+      "n_clusters": 107,
+      "a_hat": 0.40863,
+      "se_fisher": 0.2602,
+      "se_cluster": 0.24596,
+      "se": 0.2602,
+      "z": 1.57045,
+      "ci95": [
+        -0.10135,
+        0.91861
+      ],
+      "a_shrunk": 0.0
+    },
+    "fg_team_total": {
+      "market": "fg_team_total",
+      "n": 2210,
+      "n_clusters": 86,
+      "a_hat": 0.09694,
+      "se_fisher": 0.12161,
+      "se_cluster": 0.12602,
+      "se": 0.12602,
+      "z": 0.76929,
+      "ci95": [
+        -0.15005,
+        0.34393
+      ],
+      "a_shrunk": 0.0
+    }
+  },
+  "pre_shrink_slopes": {
+    "fg_cover": 0.31386,
+    "fg_over": 0.03268,
+    "fg_team_total_mc": 0.1062
+  },
+  "served_after_rule": {
+    "fg_cover_CAL_COVER_a": 0.0,
+    "fg_over_CAL_OVER_a": 0.0,
+    "fg_team_total_SEGMENT_CALIBRATION_a": 0.0
+  },
+  "test_2023_25": {
+    "committed_projection": {
+      "fg_cover": {
+        "n": 836,
+        "n_with_two_way_close_price": 836,
+        "base_rate": 0.5084,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "market_no_vig": {
+          "log_loss": 0.6934,
+          "brier": 0.2501
+        },
+        "edge_sign_hit_rate": 0.4904,
+        "n_projection_off_line": 836,
+        "committed": {
+          "slope": 0.31386,
+          "stats_only": {
+            "log_loss": 0.694,
+            "brier": 0.2504
+          },
+          "value_vs_close": {
+            "log_loss": 0.6943,
+            "brier": 0.2506
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 222,
+            "share_of_priced_games": 0.2656,
+            "hit_rate": 0.491,
+            "flat_stake_roi_at_close": -0.0608
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 104,
+            "share_of_priced_games": 0.1244,
+            "hit_rate": 0.5096,
+            "flat_stake_roi_at_close": -0.0263
+          }
+        },
+        "shrunk": {
+          "slope": 0.0,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6934,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        }
+      },
+      "fg_over": {
+        "n": 848,
+        "n_with_two_way_close_price": 848,
+        "base_rate": 0.5071,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "market_no_vig": {
+          "log_loss": 0.6933,
+          "brier": 0.2501
+        },
+        "edge_sign_hit_rate": 0.5,
+        "n_projection_off_line": 846,
+        "committed": {
+          "slope": 0.03268,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6933,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        },
+        "shrunk": {
+          "slope": 0.0,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6933,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        }
+      },
+      "fg_team_total": {
+        "n_team_scores": 1710,
+        "line": "derived: x.5 nearest the close-implied team score (not a sportsbook quote)",
+        "base_rate_over": 0.5041,
+        "raw_normal_sign_hit_rate": 0.5111,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "committed": {
+          "slope_analytic": {
+            "home": 0.10539,
+            "away": 0.10755
+          },
+          "log_loss": 0.6928,
+          "brier": 0.2498,
+          "n_abs_edge_vs_half_ge_0.02": 52
+        },
+        "shrunk": {
+          "slope_analytic": {
+            "home": 0.0,
+            "away": 0.0
+          },
+          "log_loss": 0.6931,
+          "brier": 0.25,
+          "n_abs_edge_vs_half_ge_0.02": 0
+        }
+      },
+      "fg_team_total_2025_only": {
+        "n_team_scores": 570,
+        "line": "derived: x.5 nearest the close-implied team score (not a sportsbook quote)",
+        "base_rate_over": 0.5246,
+        "raw_normal_sign_hit_rate": 0.4912,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "committed": {
+          "slope_analytic": {
+            "home": 0.10539,
+            "away": 0.10755
+          },
+          "log_loss": 0.6939,
+          "brier": 0.2504,
+          "n_abs_edge_vs_half_ge_0.02": 15
+        },
+        "shrunk": {
+          "slope_analytic": {
+            "home": 0.0,
+            "away": 0.0
+          },
+          "log_loss": 0.6931,
+          "brier": 0.25,
+          "n_abs_edge_vs_half_ge_0.02": 0
+        }
+      }
+    },
+    "refit_projection": {
+      "fg_cover": {
+        "n": 836,
+        "n_with_two_way_close_price": 836,
+        "base_rate": 0.5084,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "market_no_vig": {
+          "log_loss": 0.6934,
+          "brier": 0.2501
+        },
+        "edge_sign_hit_rate": 0.4976,
+        "n_projection_off_line": 836,
+        "committed": {
+          "slope": 0.31386,
+          "stats_only": {
+            "log_loss": 0.694,
+            "brier": 0.2504
+          },
+          "value_vs_close": {
+            "log_loss": 0.6943,
+            "brier": 0.2506
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 205,
+            "share_of_priced_games": 0.2452,
+            "hit_rate": 0.5024,
+            "flat_stake_roi_at_close": -0.0396
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 89,
+            "share_of_priced_games": 0.1065,
+            "hit_rate": 0.5169,
+            "flat_stake_roi_at_close": -0.0128
+          }
+        },
+        "shrunk": {
+          "slope": 0.0,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6934,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        }
+      },
+      "fg_over": {
+        "n": 848,
+        "n_with_two_way_close_price": 848,
+        "base_rate": 0.5071,
+        "coin": {
+          "log_loss": 0.6931,
+          "brier": 0.25
+        },
+        "market_no_vig": {
+          "log_loss": 0.6933,
+          "brier": 0.2501
+        },
+        "edge_sign_hit_rate": 0.4988,
+        "n_projection_off_line": 848,
+        "committed": {
+          "slope": 0.03268,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6933,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        },
+        "shrunk": {
+          "slope": 0.0,
+          "stats_only": {
+            "log_loss": 0.6931,
+            "brier": 0.25
+          },
+          "value_vs_close": {
+            "log_loss": 0.6933,
+            "brier": 0.2501
+          },
+          "fire_ge_2": {
+            "edge_cut": 0.02,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          },
+          "lean": {
+            "edge_cut": 0.03,
+            "n_games": 0,
+            "share_of_priced_games": 0.0,
+            "hit_rate": null,
+            "flat_stake_roi_at_close": null
+          }
+        }
+      }
+    }
+  }
+}

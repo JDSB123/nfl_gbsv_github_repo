@@ -23,7 +23,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gbsv_nfl.pipeline.board_preview_segments import _sigmas
+from gbsv_nfl.models import stats_joint_coefs
+from gbsv_nfl.pipeline.board_preview_segments import _sigmas, calibration_slope
 from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN, FG_SIGMA_TOTAL
 
 STATS_FAMILY = "stats_ensemble_v5_joint"
@@ -490,12 +491,33 @@ def stats_projection(preview: dict[str, Any], segment: str, market: str) -> dict
         "home_team_total": (h, sig["team"]),
         "away_team_total": (a, sig["team"]),
     }[market]
-    return {
+    out: dict[str, Any] = {
         "model_kind": "regression",
         "mu": round(mu, 4),
         "sigma": round(sd, 4),
         "p_calibrated": None,  # never carry the market family's probability forward
     }
+    slope = live_calibration_slope(segment, market)
+    if slope is not None:
+        out["calibration_slope"] = slope
+    return out
+
+
+def live_calibration_slope(segment: str, market: str) -> float | None:
+    """The board's live calibration slope for an FG regression cell (None elsewhere).
+
+    0 means the board's value probability is the market's (ADR_CALIBRATION_SHRINK); the
+    card then prices the cell at the market too, so board and card show no edge.
+    """
+    if segment != "FG":
+        return None
+    if market == "spread":
+        return float(stats_joint_coefs.CAL_COVER["a"])
+    if market == "total":
+        return float(stats_joint_coefs.CAL_OVER["a"])
+    if market in {"home_team_total", "away_team_total"}:
+        return calibration_slope("fg", market)
+    return None
 
 
 

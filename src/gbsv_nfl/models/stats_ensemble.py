@@ -905,7 +905,7 @@ def attach_market_comparison(
         )
     if pred.get("components", {}).get("joint") is not None:
         platt: dict[str, Any] = {
-            "method": "platt_2018_2022_walk_forward_b0",
+            "method": stats_joint_coefs.CAL_METHOD,
             "role": "diagnostics_only",
             "note": "Shrunk cover/over probs; board display/fire use Normal projection.",
         }
@@ -915,8 +915,22 @@ def attach_market_comparison(
             )
         if "total_edge_pts" in cmp:
             platt["over_prob"] = round(_platt(cmp["total_edge_pts"], stats_joint_coefs.CAL_OVER), 4)
+        platt["slopes"] = {
+            "cover_a": stats_joint_coefs.CAL_COVER["a"],
+            "over_a": stats_joint_coefs.CAL_OVER["a"],
+        }
         cmp["platt_diagnostics"] = platt
         cmp["calibrated"] = platt  # backward-compatible alias
+    # spread_lean / total_lean are the projection's direction vs the line, not a value call.
+    # A market whose live calibration slope is 0 carries no value signal (ADR_CALIBRATION_SHRINK).
+    cmp["lean_basis"] = "projection_vs_line"
+    cmp["value_signal_status"] = {
+        market: "CALIBRATED" if cal["a"] > 0 else stats_joint_coefs.NO_SIGNAL_STATUS
+        for market, cal in (
+            ("spread", stats_joint_coefs.CAL_COVER),
+            ("total", stats_joint_coefs.CAL_OVER),
+        )
+    }
     pred["market_comparison"] = cmp
     pred["staking_policy"] = "PASS_GATE_NOT_MET"
     return pred

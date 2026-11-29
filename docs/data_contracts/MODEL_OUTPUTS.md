@@ -210,12 +210,16 @@ The served board publishes **one** coherent FG projection per game. After residu
 | --- | --- |
 | `predicted_*` / `model_margin` / `model_total` / `model_spread` | Coherent model projection |
 | `lean_vs_market_spread` / `market_home_spread` | Posted market home spread |
-| `lean_vs_market_side` / `projected_spread_side` | Cover side vs the market line |
+| `projected_spread_side` | Cover side the projection points to vs the market line (a direction, not a value call) |
+| `lean_vs_market_side` | Same side, published only when the spread's live calibration slope is > 0; `null` when the slope is 0 (2026-11-29: no lean without a calibrated signal) |
+| `spread_calibration_slope` / `total_calibration_slope` | Live slope `a` of `stats_joint_coefs` CAL_COVER / CAL_OVER (2026-11-29: both 0, `docs/decisions/ADR_CALIBRATION_SHRINK.md`) |
+| `value_signal_status` / `value_signal_unavailable_reason` | `{spread, total}` -> `CALIBRATED` or `NO_SIGNAL_BEYOND_MARKET` (slope 0: value probability == market no-vig, edge 0, fire 1, canonical rating `null`) |
+| `{home,away}_team_total_{calibration_method,calibration_slope,value_signal_status}` | Same for FG team totals (`SEGMENT_CALIBRATION` fg/team_total slope 0 since 2026-11-29) |
 | `home_cover_prob` / `over_prob` | **Value probability** (2026-11-28): `sigmoid(logit(market two-way no-vig) + logit(p_calibrated))`, where `p_calibrated` is the walk-forward Platt map of the points edge (`stats_joint_coefs` CAL_COVER / CAL_OVER, b=0). Unconditional: `× (1 - push)`, push mass from Normal(edge, residual SD). Without a two-way price it is `p_calibrated`. See `board_pricing.market_anchored_prob` |
-| `*_edge_prob` / `best_edge_prob` | Value probability minus the same book's no-vig probability, both conditional on no push. Sign always equals projection minus line; ~0 where the calibrated signal has no skill |
+| `*_edge_prob` / `best_edge_prob` | Value probability minus the same book's no-vig probability, both conditional on no push. Sign always equals projection minus line; exactly 0 when the calibration slope is 0. `best_edge_side` / `best_edge_prob` name only a positive edge (a 0 edge leaves the side to `board_sides`, basis `projection_vs_line`) |
 | `stats_calibrated_home_cover_prob` / `stats_calibrated_over_prob` | Calibrated stats-only P(side \| no push), before the market combination |
 | `raw_normal_home_cover_prob_diagnostic` / `raw_normal_over_prob_diagnostic` | Uncalibrated Normal(projection - line, sigma), P(side \| no push): diagnostic only, overconfident |
-| `calibration_method` / `probability_source` / `probability_combination` | `platt_walk_forward_2018_2022` / same / `market_logit_plus_calibrated_stats_signal` |
+| `calibration_method` / `probability_source` / `probability_combination` | `platt_oof_shrunk_v1_2026_11_29` (until 2026-11-29: `platt_walk_forward_2018_2022`) / same / `market_logit_plus_calibrated_stats_signal` |
 | `segments.*.{stats_calibrated_prob, raw_normal_prob_diagnostic}` | Segment equivalents: slope-only `SEGMENT_CALIBRATION` signal (`segment_platt_logit_slope_2023_24`) combined with the market the same way |
 | `fire_ratings` / `segments.{1H,1Q}.fire_ratings` | **Canonical fire rating per market** (see "Fire rating contract" below) |
 | `fire_rating` (headline), `moneyline_fire_rating`, `{home,away}_team_total_fire_rating` | **Deprecated** (2026-11-22). Legacy gated value: the canonical rating when `official_eligible`, else 1. The headline is the larger of spread and total |
@@ -223,7 +227,8 @@ The served board publishes **one** coherent FG projection per game. After residu
 | `qb_resolution_method` | Team -> how its QB was resolved: `nflverse_schedule`, `last_start`, `depth_chart_healthy_qb_after_unavailable_<source>`, `<source>_depth_qb1_unavailable`, `blocked_healthy_qb_conflict`, `unresolved_no_healthy_qb`, `unresolved_no_qb_source` |
 | `qb_sources_discarded` | `[{team, source, qb, reason[]}]`: QB picks discarded because that QB is IR/Out/Doubtful/PUP/suspended/inactive; `reason` lists the evidence (`espn_injuries:*`, `espn_roster:*`, `nflverse_injuries:*`) |
 | `preview.diagnostics.platt_*` | Platt-shrunk probs — diagnostics only |
-| `market_comparison.platt_diagnostics` | Same Platt block; `calibrated` is a backward-compatible alias |
+| `market_comparison.platt_diagnostics` | Same Platt block (`method` = the live label, `slopes`); `calibrated` is a backward-compatible alias |
+| `market_comparison.{spread_lean,total_lean}` / `lean_basis` / `value_signal_status` | Projection direction vs the line (`lean_basis: projection_vs_line`), not a value call; `value_signal_status` as on the preview |
 
 Pick-side logic (projected score vs displayed market line) and upstream model math are unchanged.
 
@@ -240,7 +245,7 @@ One rating per market, computed one way; gating is a status flag, not a second r
 | `edge_prob` | Calibrated model P(side \| no push) minus the two-way no-vig market P on that line and book |
 | `status` | `OFFICIAL_ELIGIBLE` (the pick path's gate `fire_eligibility.fire_gate` passes), `RESEARCH_ONLY` (the gate withholds the market), `UNRATED` (`rating` is `null`) |
 | `official_eligible` | `status == "OFFICIAL_ELIGIBLE"`. Eligibility is not a bet: staking stays `PASS`, and official bets come only from `/api/nfl/picks` |
-| `reason` | `null` when eligible. Gate codes: `VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`, `MODEL_QUALITY_STUB`. Unrated codes: `NO_VALIDATED_SKILL`, `QB_DATA_QUALITY_BLOCK`, `WEATHER_DATA_QUALITY_BLOCK`, `STALE_QUOTE_GT_24H`, `NO_POSITIVE_EDGE`, `NO_LINE`, `NO_PREDICTION`, `PROJECTION_ON_LINE`, `NO_TWO_SIDED_PRICE` |
+| `reason` | `null` when eligible. Gate codes: `VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`, `MODEL_QUALITY_STUB`. Unrated codes: `NO_VALIDATED_SKILL`, `QB_DATA_QUALITY_BLOCK`, `WEATHER_DATA_QUALITY_BLOCK`, `STALE_QUOTE_GT_24H`, `NO_POSITIVE_EDGE`, `NO_SIGNAL_BEYOND_MARKET` (calibration slope 0: the model adds nothing to the price), `NO_LINE`, `NO_PREDICTION`, `PROJECTION_ON_LINE`, `NO_TWO_SIDED_PRICE` |
 | `label` | Display text for the status and reason, e.g. "Research only: model not proven against the line" |
 
 - `preview.fire_ratings_schema` = `fire_ratings_v1`; `preview.fire_rating_method` states the formula.
@@ -262,6 +267,12 @@ One rating per market, computed one way; gating is a status flag, not a second r
   reason `NO_VALIDATED_SKILL`, not a rating of 1.
 - **Unchanged:** fire cuts, eligibility gates, pick decisions, staking, freshness, training.
   The `/api/nfl/picks` rows carry no fire rating.
+- **Calibration slope 0 (2026-11-29, `docs/decisions/ADR_CALIBRATION_SHRINK.md`):** FG spread,
+  total and team totals serve slope 0, so their `edge_prob` is 0 and the rating is `null` with
+  reason `NO_SIGNAL_BEYOND_MARKET`. The pick card prices those cells at the displayed book's
+  no-vig too (`p_model_pick == p_market_pick_no_vig`, `edge` 0, side = projection side,
+  `value_signal_status: NO_SIGNAL_BEYOND_MARKET`, raw Normal kept as
+  `raw_normal_p_model_pick_diagnostic`); they can never be a lean or a stake.
 
 #### Automatic QB starter resolution
 

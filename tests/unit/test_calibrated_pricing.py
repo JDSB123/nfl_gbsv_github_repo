@@ -32,6 +32,7 @@ def test_calibrated_is_less_confident_than_raw_normal(cal: dict[str, float]) -> 
         assert abs(p - 0.5) <= abs(raw - 0.5) + 1e-12
 
 
+@pytest.mark.usefixtures("pre_shrink_calibration")
 @pytest.mark.parametrize("cal", [stats_joint_coefs.CAL_COVER, stats_joint_coefs.CAL_OVER])
 def test_edge_sign_always_follows_projection(cal: dict[str, float]) -> None:
     for e in EDGES:

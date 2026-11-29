@@ -280,6 +280,7 @@ def test_research_replay_keeps_history_ids_but_hides_unknown_target_ids(
     assert target.away_qb is None and target.away_qb_id is None
 
 
+@pytest.mark.usefixtures("pre_shrink_calibration")
 def test_market_fields_do_not_enter_stats_scores_but_change_pricing() -> None:
     from gbsv_nfl.pipeline.board import _to_rows
     from gbsv_nfl.pipeline.board_preview import build_game_preview

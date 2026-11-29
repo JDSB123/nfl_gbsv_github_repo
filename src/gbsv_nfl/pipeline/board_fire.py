@@ -32,7 +32,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from gbsv_nfl.pipeline.board_pricing import FIRE_CUTS, fire
+from gbsv_nfl.pipeline.board_pricing import FIRE_CUTS, NO_SIGNAL_BEYOND_MARKET, fire
 from gbsv_nfl.pipeline.fire_eligibility import fire_gate
 
 FIRE_RATINGS_SCHEMA = "fire_ratings_v1"
@@ -62,6 +62,7 @@ REASON_LABELS: dict[str, str] = {
     "PROJECTION_ON_LINE": "Not rated: projection equals the line",
     "NO_TWO_SIDED_PRICE": "Not rated: no two-sided price",
     "NO_POSITIVE_EDGE": "Not rated: no positive edge at this price",
+    NO_SIGNAL_BEYOND_MARKET: "Not rated: model adds no information beyond the market price",
     "NO_RECORD": "Not rated",
 }
 
@@ -115,6 +116,16 @@ def _num(value: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def no_market_signal(row: dict[str, Any], market: str) -> bool:
+    """True when the row says this market's live calibration slope is 0 (value P = market P)."""
+    # The FG preview's dict covers spread and total only; team totals publish flattened
+    # ``{side}_team_total_value_signal_status`` fields, so fall back to those.
+    status = row.get("value_signal_status")
+    if isinstance(status, dict) and market in status:
+        return status.get(market) == NO_SIGNAL_BEYOND_MARKET
+    return row.get(f"{market}_value_signal_status") == NO_SIGNAL_BEYOND_MARKET
+
+
 def _unrated_reason(row: dict[str, Any], market: str, side: Any) -> str:
     if row.get("qb_integrity_status") == "BLOCKED":
         return "QB_DATA_QUALITY_BLOCK"
@@ -144,9 +155,12 @@ def market_fire(row: dict[str, Any], market: str, *, segment: str) -> dict[str, 
     # is shaded past the projection). ``fire()`` would call that 1; it is unrated.
     rating = fire(edge) if edge is not None and edge > 0 else None
     if rating is None:
-        reason = (
-            "NO_POSITIVE_EDGE" if edge is not None else _unrated_reason(row, market, side)
-        )
+        if edge is not None:
+            reason = (
+                NO_SIGNAL_BEYOND_MARKET if no_market_signal(row, market) else "NO_POSITIVE_EDGE"
+            )
+        else:
+            reason = _unrated_reason(row, market, side)
         return {
             "rating": None,
             "side": picked,
