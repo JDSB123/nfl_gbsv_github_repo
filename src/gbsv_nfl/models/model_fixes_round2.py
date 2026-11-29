@@ -594,14 +594,17 @@ def score_shares(
 # --- rule 3: 1H/1Q moneyline outcome calibration -------------------------------------------
 
 
-def segment_margin_sigma(seg: str) -> float:
-    _, _, sh, sa, rho = PRE_ROUND2["SEGMENT_PARAMS"][seg]
+def segment_margin_sigma(seg: str, params: Sequence[float] | None = None) -> float:
+    """Margin SD of ``params`` (default: the frozen PRE_ROUND2 SEGMENT_PARAMS)."""
+    _, _, sh, sa, rho = PRE_ROUND2["SEGMENT_PARAMS"][seg] if params is None else params
     return math.sqrt(sh * sh + sa * sa - 2 * rho * sh * sa)
 
 
-def ml_p_raw(margin_pred: Iterable[float], seg: str) -> np.ndarray[Any, Any]:
+def ml_p_raw(
+    margin_pred: Iterable[float], seg: str, params: Sequence[float] | None = None
+) -> np.ndarray[Any, Any]:
     """Production analytic ``P(home leads | not tied)`` (``board_preview_segments._block``)."""
-    sigma = segment_margin_sigma(seg)
+    sigma = segment_margin_sigma(seg, params)
     return np.array([cover_probs(float(m), sigma, 0.0)[0] for m in margin_pred], dtype=float)
 
 
@@ -622,12 +625,14 @@ def ml_sample(
     y_home: Any,
     y_away: Any,
     seg: str,
+    params: Sequence[float] | None = None,
 ) -> pd.DataFrame:
-    """One row per untied game: ``x = logit(p_raw)``, ``won`` = home led at segment end."""
+    """One row per untied game: ``x = logit(p_raw)``, ``won`` = home led at segment end.
+    ``params``: the SEGMENT_PARAMS row whose margin SD prices it (default PRE_ROUND2)."""
     ph, pa = np.asarray(pred_home, dtype=float), np.asarray(pred_away, dtype=float)
     yh, ya = np.asarray(y_home, dtype=float), np.asarray(y_away, dtype=float)
     keep = yh != ya
-    p_raw = ml_p_raw(ph[keep] - pa[keep], seg)
+    p_raw = ml_p_raw(ph[keep] - pa[keep], seg, params)
     return pd.DataFrame(
         {
             "game_id": np.asarray(game_ids, dtype=object)[keep],
@@ -751,12 +756,15 @@ def offset_slope_ses(
     return 1.0 / math.sqrt(info), math.sqrt(meat) / info, g
 
 
-def fg_ml_sample(rows: pd.DataFrame, margin: Any) -> tuple[pd.DataFrame, dict[str, int]]:
+def fg_ml_sample(
+    rows: pd.DataFrame, margin: Any, *, sd: float = FG_SIGMA_MARGIN
+) -> tuple[pd.DataFrame, dict[str, int]]:
     """Rows with both nflverse closing moneylines and no tie: ``p_model``, ``p_close``,
-    ``offset = logit(p_close)``, ``x = logit(p_model) - logit(p_close)``, ``won``."""
+    ``offset = logit(p_close)``, ``x = logit(p_model) - logit(p_close)``, ``won``.
+    ``sd``: the Normal margin SD of ``p_model`` (default: the frozen 11.75)."""
     m = np.asarray(margin, dtype=float)
     p_model = np.clip(
-        np.array([0.5 * (1 + math.erf(v / (FG_SIGMA_MARGIN * math.sqrt(2)))) for v in m]),
+        np.array([0.5 * (1 + math.erf(v / (sd * math.sqrt(2)))) for v in m]),
         P_CLIP,
         1 - P_CLIP,
     )

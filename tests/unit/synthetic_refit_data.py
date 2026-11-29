@@ -8,6 +8,7 @@ number is drawn from a seeded RNG; nothing here resembles real NFL results.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date, timedelta
 from typing import Any
 
@@ -63,7 +64,11 @@ def build(
             for i in range(0, len(order), 2):
                 home, away = str(order[i]), str(order[i + 1])
                 gid = f"{season}_{week:02d}_{away}_{home}"
-                true_margin = strength[home] - strength[away] + 1.5
+                # injury differential (SYNTHETIC): own absences lower a team's margin, so the
+                # fitted base penalty keeps the served residual's absence-sign invariant.
+                inj = float(rng.normal(0, 0.6))
+                skill_margin = strength[home] - strength[away] + 1.5
+                true_margin = skill_margin - 2.5 * inj
                 completed = season < cutoff[0] or week <= cutoff[1] + 3
                 rec: dict[str, Any] = {
                     "game_id": gid,
@@ -125,18 +130,22 @@ def build(
                     "week": week,
                     "mode": "pregame",
                     "model_id": "stats_ensemble_v5_joint",
-                    "elo_c": true_margin + rng.normal(0, 3),
-                    "massey_c": true_margin + rng.normal(0, 3),
-                    "od_m_c": true_margin + rng.normal(0, 3),
-                    "po_m_c": true_margin + rng.normal(0, 3),
+                    "elo_c": skill_margin + rng.normal(0, 3),
+                    "massey_c": skill_margin + rng.normal(0, 3),
+                    "od_m_c": skill_margin + rng.normal(0, 3),
+                    "po_m_c": skill_margin + rng.normal(0, 3),
                     "qbadj_qb_value_diff": rng.normal(0, 0.05),
                     "qbadj_qb_value_sum": rng.normal(-0.05, 0.05),
                     "qbadj_backup_sum": float(rng.random() < 0.1),
+                    # board downstream stages (QB/injury and red-zone residuals), SYNTHETIC
+                    "residual_margin_adj": round(float(rng.normal(0, 0.4)), 3),
+                    "rz_total_adj": round(float(rng.normal(0, 0.3)), 3),
                 }
                 for name in features:
                     row[f"f_{name}"] = rng.normal(0, 0.05)
-                row["f_sr_d"] = true_margin / 100 + rng.normal(0, 0.02)
-                row["f_epa_d"] = true_margin / 50 + rng.normal(0, 0.05)
+                row["f_sr_d"] = skill_margin / 100 + rng.normal(0, 0.02)
+                row["f_inj_d"] = inj
+                row["f_epa_d"] = skill_margin / 50 + rng.normal(0, 0.05)
                 replay.append(row)
     frame = pd.DataFrame(replay)
     base = reg.baseline_set().groups
@@ -150,6 +159,9 @@ def build(
     frame["v4"] = v4
     frame["stacked"] = margin
     frame["v3_total"] = total
+    frame["served_margin"], frame["served_total"] = refit_job.served_projection(
+        frame, base.joint, base.qb_adjust
+    )
     return refit_job.RefitInputs(
         games=pd.DataFrame(games),
         replay=frame,
@@ -157,6 +169,11 @@ def build(
         cutoff=cutoff,
         digests={"synthetic": True, "seed": seed},
     )
+
+
+def replace_replay(inputs: refit_job.RefitInputs, replay: pd.DataFrame) -> refit_job.RefitInputs:
+    """The same SYNTHETIC inputs with another replay table."""
+    return dataclasses.replace(inputs, replay=replay)
 
 
 class FakeBlobStore:

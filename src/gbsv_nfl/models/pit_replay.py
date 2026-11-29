@@ -20,6 +20,7 @@ inputs; they are joined only at evaluation time.
 
 from __future__ import annotations
 
+import copy
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -146,6 +147,38 @@ def _record(p: dict[str, Any], season: int, week: int, mode: str, ev: dict[str, 
     return rec
 
 
+def served_stages(
+    pred: dict[str, Any],
+    targets: list[GameRow],
+    qb_eff: list[Any],
+    snaps: Sequence[Any],
+    injuries: Sequence[Any],
+    units: list[Any],
+) -> dict[str, Any]:
+    """The board's downstream serving stages on a copy of one prediction (board.py
+    ``_stats_ensemble_predictions``): QB/injury residual, red-zone total residual, public
+    score projection. ESPN roster strength is not replayed (``rosters=None``): its live roster
+    status has no point-in-time history. Returns the adjustments and the served projection."""
+    from gbsv_nfl.pipeline.board import _apply_qb_injury_residual, _apply_rz_total_residual
+    from gbsv_nfl.pipeline.board_projection import publish_public_projection
+
+    served = copy.deepcopy(pred)
+    _apply_qb_injury_residual(served, targets, qb_eff, snaps, injuries, None)
+    _apply_rz_total_residual(served, targets, units)
+    publish_public_projection(served)
+    comps = served.get("components") or {}
+    ens = served.get("ensemble") or {}
+    return {
+        "residual_margin_adj": float(
+            (comps.get("qb_injury_residual") or {}).get("home_margin_adjustment", 0.0)
+        ),
+        "rz_total_adj": float((comps.get("rz_total_residual") or {}).get("total_adjustment", 0.0)),
+        "served_margin": ens.get("home_margin"),
+        "served_total": ens.get("total"),
+        "roster_strength_replayed": False,
+    }
+
+
 def replay_season(
     season: int,
     *,
@@ -219,7 +252,11 @@ def replay_season(
                 tg, hist, sims=1, team_eff=te, qb_eff=qe, availability=av, joint=joint
             )
         ev = extra_fn(hist, tg, venues) if extra_fn is not None else {}
-        out.extend(_record(p, s, int(w), mode, ev) for p in preds)
+        for p in preds:
+            rec = _record(p, s, int(w), mode, ev)
+            if mode != "scores":
+                rec.update(served_stages(p, tg, qe, sn, ij, un))
+            out.append(rec)
         if log is not None:
             log(f"{s} {w} {len(preds)}")
     return pd.DataFrame(out)
