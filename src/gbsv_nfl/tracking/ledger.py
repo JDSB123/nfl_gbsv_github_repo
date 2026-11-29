@@ -329,6 +329,54 @@ class BetRecordStore:
         """Whether reads and writes go to the blob ledger rather than the local file."""
         return self._blob_configured()
 
+    def read_records_strict(self, season: int | None = None) -> tuple[tuple[BetRecord, ...], str]:
+        """Read-only ledger read for reports: never falls back, never initializes.
+
+        Unlike :meth:`all`, a blob that is missing raises ``FileNotFoundError`` and any
+        other blob failure (clients, download) propagates, instead of silently reading or
+        creating the local SQLite file. The copy is opened read-only and the schema is
+        not created, so a file without ``bet_records`` raises too. Returns
+        ``(records, source)`` where ``source`` names where the records came from.
+        """
+        tmp_path: Path | None = None
+        if self._blob_configured():
+            clients = self._get_blob_clients()
+            if clients is None:
+                raise RuntimeError("blob storage is configured but its clients failed to start")
+            from azure.core.exceptions import ResourceNotFoundError
+
+            blob_service, container_name = clients
+            client = blob_service.get_blob_client(container_name, self.LEDGER_BLOB)
+            try:
+                data = client.download_blob().readall()
+            except ResourceNotFoundError as error:
+                raise FileNotFoundError(f"no bet ledger blob {self.LEDGER_BLOB}") from error
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite3") as tmp_file:
+                tmp_path = Path(tmp_file.name)
+            tmp_path.write_bytes(data)
+            path, source = tmp_path, f"blob:{self.LEDGER_BLOB}"
+        elif self.local_path.exists():
+            path, source = self.local_path, str(self.local_path)
+        else:
+            raise FileNotFoundError(f"no bet ledger at {self.local_path} and no blob configured")
+        try:
+            connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                query = "SELECT record_json FROM bet_records"
+                params: tuple[int, ...] = ()
+                if season is not None:
+                    query += " WHERE season = ?"
+                    params = (season,)
+                rows = connection.execute(
+                    query + " ORDER BY published_date, bet_id", params
+                ).fetchall()
+            finally:
+                connection.close()
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+        return tuple(BetRecord.from_dict(json.loads(row[0])) for row in rows), source
+
     def _blob_configured(self) -> bool:
         """Check if blob storage is configured."""
         account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112

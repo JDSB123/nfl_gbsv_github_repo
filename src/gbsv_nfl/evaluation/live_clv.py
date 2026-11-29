@@ -375,16 +375,12 @@ def ledger_clv_summary(
 def read_ledger_records(
     data_dir: Path, *, season: int | None = None
 ) -> tuple[tuple[BetRecord, ...], str]:
-    """Read the ledger without creating one; returns (records, source description)."""
-    store = BetRecordStore(data_dir)
-    if store.blob_configured():
-        source = f"blob:{BetRecordStore.LEDGER_BLOB}"
-    elif store.local_path.exists():
-        source = str(store.local_path)
-    else:
-        raise FileNotFoundError(f"no bet ledger at {store.local_path} and no blob configured")
-    records = store.for_season(season) if season is not None else store.all()
-    return records, source
+    """Read the ledger without creating one; returns (records, source description).
+
+    Strict: a missing ledger raises ``FileNotFoundError`` and a blob failure propagates,
+    so a report is never produced from a silent fallback to an empty or stale local file.
+    """
+    return BetRecordStore(data_dir).read_records_strict(season)
 
 
 def _fmt(value: object, *, pct: bool = False) -> str:

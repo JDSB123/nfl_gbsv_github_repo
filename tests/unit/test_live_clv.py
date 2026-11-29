@@ -286,6 +286,85 @@ def test_read_ledger_records_never_creates_a_ledger(tmp_path: Path) -> None:
     assert source.endswith("bet_ledger.sqlite3")
 
 
+class _FakeBlob:
+    """TEST FIXTURE blob client: returns bytes or raises the given error."""
+
+    def __init__(self, data: bytes | None = None, error: Exception | None = None) -> None:
+        self._data, self._error = data, error
+
+    def download_blob(self) -> _FakeBlob:
+        if self._error is not None:
+            raise self._error
+        return self
+
+    def readall(self) -> bytes:
+        assert self._data is not None
+        return self._data
+
+
+class _FakeService:
+    def __init__(self, blob: _FakeBlob) -> None:
+        self._blob = blob
+
+    def get_blob_client(self, container: str, name: str) -> _FakeBlob:
+        assert name == BetRecordStore.LEDGER_BLOB
+        return self._blob
+
+
+def _blob_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blob: _FakeBlob | None
+) -> BetRecordStore:
+    monkeypatch.setenv("AzureWebJobsStorage__accountName", "testfixtureaccount")
+    monkeypatch.setenv("GBSV_NFL_BLOB_CONTAINER", "test-fixture")
+    store = BetRecordStore(tmp_path)
+    clients = None if blob is None else (_FakeService(blob), "test-fixture")
+    monkeypatch.setattr(store, "_get_blob_clients", lambda: clients)
+    return store
+
+
+def test_strict_blob_read_never_falls_back_to_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from azure.core.exceptions import ResourceNotFoundError, ServiceRequestError
+
+    # A local ledger exists, but a blob failure must never be answered from it.
+    local = tmp_path / "local"
+    BetRecordStore(local).persist(tuple(_ledger()))
+    local_path = BetRecordStore(local).local_path
+    before = local_path.read_bytes()
+
+    missing = _blob_store(monkeypatch, local, _FakeBlob(error=ResourceNotFoundError("gone")))
+    with pytest.raises(FileNotFoundError):
+        missing.read_records_strict()
+    failing = _blob_store(monkeypatch, local, _FakeBlob(error=ServiceRequestError("down")))
+    with pytest.raises(ServiceRequestError):
+        failing.read_records_strict()
+    no_clients = _blob_store(monkeypatch, local, None)
+    with pytest.raises(RuntimeError):
+        no_clients.read_records_strict()
+    assert local_path.read_bytes() == before
+
+    # A good blob is read read-only from its own copy and labelled as the blob.
+    blob = _blob_store(monkeypatch, tmp_path / "other", _FakeBlob(data=before))
+    records, source = blob.read_records_strict(season=2026)
+    assert len(records) == 9 and source == f"blob:{BetRecordStore.LEDGER_BLOB}"
+    assert not (tmp_path / "other" / "tracking").exists()
+
+
+def test_strict_read_does_not_create_a_schema(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = BetRecordStore(tmp_path)
+    store.local_path.parent.mkdir(parents=True)
+    sqlite3.connect(store.local_path).close()  # TEST FIXTURE: empty file, no bet_records
+    with pytest.raises(sqlite3.OperationalError):
+        store.read_records_strict()
+    connection = sqlite3.connect(store.local_path)
+    tables = connection.execute("SELECT name FROM sqlite_master").fetchall()
+    connection.close()
+    assert tables == []
+
+
 def test_markdown_rendering_lists_groups_and_reasons() -> None:
     report = build_live_clv_report(_ledger(), as_of_utc=AS_OF, bootstrap_samples=100)
     text = render_markdown(report)

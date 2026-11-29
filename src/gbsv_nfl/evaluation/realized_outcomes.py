@@ -52,6 +52,7 @@ REASON_NO_Q1_END = "pbp has no end-of-Q1 row"
 REASON_NO_Q2_END = "pbp has no end-of-Q2 row"
 REASON_INCONSISTENT = "pbp period score exceeds a later cumulative score"
 REASON_PBP_FETCH_FAILED = "nflverse pbp fetch failed for season"
+REASON_CONFLICTING_SCHEDULE = "conflicting nflverse schedule rows for game"
 
 ScheduleFetcher = Callable[[int], Sequence[NflverseScheduleRecord]]
 PeriodBoxFetcher = Callable[[int], Sequence[PeriodBoxScore]]
@@ -133,6 +134,19 @@ def _consistent(
     )
 
 
+def _schedule_fingerprint(record: NflverseScheduleRecord) -> tuple[object, ...]:
+    game = record.game
+    return (
+        game.status,
+        record.home_score,
+        record.away_score,
+        game.scheduled_start_utc.astimezone(UTC),
+        game.home_team_id,
+        game.away_team_id,
+        record.provider_mapping.provider_event_id,
+    )
+
+
 def build_realized_outcomes(
     schedule_records: Iterable[NflverseScheduleRecord],
     period_boxes: Iterable[PeriodBoxScore],
@@ -153,14 +167,25 @@ def build_realized_outcomes(
     outcomes: dict[str, GameOutcome] = {}
     kickoffs: dict[str, datetime] = {}
     status: dict[str, str] = {}
-    missing: dict[str, Counter[str]] = {"1H": Counter(), "1Q": Counter()}
-    schedule_games = 0
-    final_games = 0
+    missing: dict[str, Counter[str]] = {"FG": Counter(), "1H": Counter(), "1Q": Counter()}
+    # One canonical game can appear on several schedule rows. Identical rows are one game;
+    # rows that disagree on status, scores, kickoff or event id leave the game ungraded
+    # with an explicit reason rather than letting the last row win.
+    rows_by_game: dict[str, list[NflverseScheduleRecord]] = {}
     for record in schedule_records:
-        game = record.game
-        schedule_games += 1
+        rows_by_game.setdefault(record.game.game_id, []).append(record)
         if record.raw_payload_ref:
             refs.add(record.raw_payload_ref)
+    schedule_games = len(rows_by_game)
+    final_games = 0
+    for game_id, rows in rows_by_game.items():
+        if len({_schedule_fingerprint(row) for row in rows}) > 1:
+            status[game_id] = "conflicting_schedule_rows"
+            for segment in missing:
+                missing[segment][REASON_CONFLICTING_SCHEDULE] += 1
+            continue
+        record = rows[0]
+        game = record.game
         kickoffs[game.game_id] = game.scheduled_start_utc.astimezone(UTC)
         is_final = (
             game.status is GameStatus.FINAL

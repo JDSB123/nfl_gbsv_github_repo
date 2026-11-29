@@ -20,6 +20,7 @@ from gbsv_nfl.evaluation.pick_grading import grade_loaded_leans
 from gbsv_nfl.evaluation.realized_outcomes import (
     OUTCOME_SOURCE,
     REASON_AMBIGUOUS_PBP,
+    REASON_CONFLICTING_SCHEDULE,
     REASON_INCONSISTENT,
     REASON_NO_PBP,
     REASON_NO_Q1_END,
@@ -144,6 +145,25 @@ def test_period_score_above_final_is_rejected_not_repaired() -> None:
     assert outcome.h1_home is None and outcome.fg_home == 9
     assert outcome.q1_home == 7  # 7-0 is still consistent with the final
     assert realized.segment_missing_reasons["1H"] == {REASON_INCONSISTENT: 1}
+
+
+def test_duplicate_schedule_rows_identical_count_once_conflicting_stay_missing() -> None:
+    chi = _schedule("CHI", "PHI", provider_event_id="2026_05_PHI_CHI", home_score=27, away_score=7)
+    realized = build_realized_outcomes([chi, chi], _boxes(), seasons=[2026])
+    assert realized.schedule_games == 1 and realized.final_games == 1
+    assert realized.segment_available == {"FG": 1, "1H": 1, "1Q": 1}
+
+    revised = _schedule(
+        "CHI", "PHI", provider_event_id="2026_05_PHI_CHI", home_score=24, away_score=7
+    )
+    for rows in ([chi, revised], [revised, chi]):
+        conflicted = build_realized_outcomes(rows, _boxes(), seasons=[2026])
+        game_id = _game_id("CHI", "PHI")
+        assert game_id not in conflicted.outcomes
+        assert conflicted.game_status[game_id] == "conflicting_schedule_rows"
+        assert conflicted.schedule_games == 1 and conflicted.final_games == 0
+        for segment in ("FG", "1H", "1Q"):
+            assert conflicted.segment_missing_reasons[segment] == {REASON_CONFLICTING_SCHEDULE: 1}
 
 
 def test_unplayed_game_has_no_outcome_and_join_reports_why() -> None:
