@@ -325,6 +325,10 @@ class BetRecordStore:
             tmp_path.unlink(missing_ok=True)
             lock.release()
 
+    def blob_configured(self) -> bool:
+        """Whether reads and writes go to the blob ledger rather than the local file."""
+        return self._blob_configured()
+
     def _blob_configured(self) -> bool:
         """Check if blob storage is configured."""
         account = os.environ.get("AzureWebJobsStorage__accountName", "").strip()  # noqa: SIM112

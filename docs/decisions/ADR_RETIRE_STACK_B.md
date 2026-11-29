@@ -103,9 +103,26 @@ This was the 1H/1Q team totals whenever the artifact lacked them.
 - the CLV ledger, which was already board-published.
 
 **Follow-ups after C:**
-- **Pick grading:** the CLI `reports grade-picks` and `reports clv` read realized 1H/1Q scores
-  from Stack B `features.json`. They need a schedule/pbp outcome source. They are research
-  tooling; production settles from the ledger.
+- **Pick grading: done.** `reports grade-picks` no longer needs Stack B. By default it reads
+  realized scores from `evaluation/realized_outcomes.py`: FG finals from the nflverse schedule
+  (the source `pipeline/post_game.py` grades the ledger from) and 1H/1Q from nflverse
+  play-by-play end-of-quarter rows (the period-label source Stack B used). Outcomes are keyed
+  by canonical game id; pbp joins on the schedule's nflverse event id with teams verified.
+  Missing or inconsistent period scores stay missing, with a reason in `outcome_source`;
+  card/schedule kickoff disagreements are flagged in `outcome_join`. `--features` keeps the
+  legacy `features.json` input.
+  `uv run gbsv-nfl reports grade-picks [--season 2026] [--output grades.json]`
+- **CLV report: done.** `reports clv` reads the bet ledger by default and applies the ledger's
+  own `compute_clv_summary` (`same_book_two_sided_v2`) overall and per segment x market.
+  `--pipeline-dir <run>` keeps the legacy Stack B report.
+  `uv run gbsv-nfl reports clv [--season 2026] [--population picks]`
+- **Live CLV: done.** `reports live-clv` is a read-only report over the ledger: per segment x
+  market, per week and overall, with n, mean/median signed CLV (no-vig probability and line
+  points), share positive, a seeded bootstrap CI and coverage reasons. It is not wired into
+  any gate. See `docs/runbooks/LIVE_CLV.md`.
+- **Still open:** production ledger grading (`post_game.enrich_completed_games`) passes no
+  1H/1Q scores, so 1H/1Q ledger records stay ungraded. Wiring the same pbp source into it is
+  a production change and needs its own PR.
 - **Feature summary:** `model_diagnostics.games[].feature_summary` shows the retained Stack B
   features while they exist, then `available: false`. The board's `components.joint.features`
   is the replacement source.
