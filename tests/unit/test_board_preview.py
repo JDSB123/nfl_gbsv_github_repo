@@ -110,6 +110,7 @@ def _game_with(margin: float, total: float, over: int = -102, under: int = -118)
     return build_game_preview(GAME, cells, pred)
 
 
+@pytest.mark.usefixtures("pre_shrink_calibration")
 def test_projection_under_line_never_shows_over_edge() -> None:
     # ARI@LAR: projected 49.4 vs 51.5. The market leans Under (no-vig over < 0.5).
     row = _game_with(margin=-2.5, total=49.4, over=-102, under=-118)

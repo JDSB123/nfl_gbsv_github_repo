@@ -100,11 +100,55 @@ Fixed before the 2023-25 seasons were scored with it. Nothing below may be tuned
 | `fg` / `moneyline` | nflverse moneyline closes exist, but this entry reaches no published field: `align_fg_win_probs` overwrites the FG win probability and ML edges with the Normal public margin | Left unchanged; documented |
 | `1h` / `1q` (spread, total, moneyline, team totals) | No: historical 1H/1Q prices (the 2023-24 closing two-way main-book lines the original fit used) and the fitter are not in the repo; nflverse has no period lines | Left unchanged. Their edges are withheld anyway (`GATED_SEGMENTS`, `NO_SKILL_SEGMENTS`) |
 
+## Outcome (added after the one-time test)
+
+The rule above was committed first (commit `5c92194`); the numbers below came after it.
+
+| Slope | a_hat (OOF) | se | 95% CI | a* | Served before (rollback) | Served now |
+| --- | --- | --- | --- | --- | --- | --- |
+| FG cover `CAL_COVER["a"]` | 0.198 | 0.224 | -0.241 to 0.637 | 0 | 0.31386 | **0.0** |
+| FG over `CAL_OVER["a"]` | 0.188 | 0.238 | -0.279 to 0.655 | 0 | 0.03268 | **0.0** |
+| FG team totals `SEGMENT_CALIBRATION[("fg","team_total")]` | -0.005 | 0.111 | -0.224 to 0.213 | 0 | (0.1062, -0.0262) | **(0.0, -0.0262)** |
+
+- **Sensitivity.** The `sched` replay (hindsight inputs) also gives 0 for all three: z is 0.55,
+  1.57 and 0.77.
+- **The 2023-25 test supports the result.** The committed cover slope put 245 of 836 games at
+  fire >= 2. They covered 47.8% and returned -8.7% flat at the closing price, and the value log
+  loss was 0.6945 against 0.6934 for the close. With a = 0 the value probability is the close
+  itself.
+- **Full numbers.** See `docs/evaluation/calibration_shrink_2026-11-29/REPORT.md` and
+  `results.json`.
+
 ## Consequences
 
-Recorded after scoring, in "Outcome" below.
+**Pricing.**
+- **FG spread/total and FG team totals.** The value probability equals the displayed book's
+  two-way no-vig. Every edge is 0, the headline and legacy fire is 1, and the canonical
+  `fire_ratings` rating is `null` with reason `NO_SIGNAL_BEYOND_MARKET`.
+- **No lean.** `lean_vs_market_side` is `null`, and `best_edge_side` is published only for a
+  positive edge. The projection side is still published as a direction (`projected_spread_side`,
+  `board_sides` with basis `projection_vs_line`).
 
-## Outcome
+**Labels in published payloads.**
+- `calibration_method` is now `platt_oof_shrunk_v1_2026_11_29` (FG, and the FG team-total
+  blocks).
+- Also published: `spread_calibration_slope`, `total_calibration_slope`, `value_signal_status`,
+  and the slopes in the Platt diagnostics.
 
-See `docs/evaluation/calibration_shrink_2026-11-29/REPORT.md` (filled in after the one-time
-test).
+**Pick card.**
+- FG spread, total and team-total cells carry `calibration_slope`.
+- At slope 0 the card prices them at the market: edge 0, side = the projection side, decision
+  never LEAN or BET.
+- The raw Normal stays as `raw_normal_p_model_pick_diagnostic`.
+
+**Unchanged.**
+- 1H/1Q slopes; their edges are already withheld.
+- The FG moneyline entry, which no published field reads.
+- Projections, staking (`PASS`) and eligibility gates.
+
+**Rollback.** Restore the values in the "Served before" column and the label
+`platt_walk_forward_2018_2022`. `tests/conftest.py::pre_shrink_calibration` applies exactly
+these values for the positive-slope mechanics tests.
+
+**Re-entry.** A slope can become positive again only through this rule: a re-estimate on
+training-season OOF rows that clears `z > 1.96` after shrinkage, with the evaluation committed.

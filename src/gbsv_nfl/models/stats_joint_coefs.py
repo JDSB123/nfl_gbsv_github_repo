@@ -91,5 +91,20 @@ TOTAL_V3 = {
 # 2023-25 home cover 50.8%, over 50.7%. Slope-only refit on the same 2018-22 OOF data improves
 # 2023-25 test log loss: cover 0.6954 -> 0.6944, over 0.6949 -> 0.6931 (mean p 0.50 vs actual
 # 0.51). Probabilities are P(home covers | no push) and P(over | no push).
-CAL_COVER = {"a": 0.31386, "b": 0.0, "sd": 11.75}
-CAL_OVER = {"a": 0.03268, "b": 0.0, "sd": 13.5}
+#
+# Slopes shrunk to 0 (2026-11-29, docs/decisions/ADR_CALIBRATION_SHRINK.md). Pre-registered
+# positive-part shrink on the in-repo walk-forward OOF estimate (point-in-time replay): cover
+# a_hat 0.198 (se 0.224, 95% CI -0.24 to 0.64), over a_hat 0.188 (se 0.238, CI -0.28 to 0.65);
+# both intervals include 0, so a* = 0. On 2023-25 the committed cover slope put 245 of 836
+# games at fire >= 2; they covered 47.8% (-8.7% flat at the closing price). With a = 0 the
+# board's value probability is the market's two-way no-vig: no edge, fire 1, no lean.
+# Rollback values (served until 2026-11-29): CAL_COVER a = 0.31386, CAL_OVER a = 0.03268.
+# The residual SDs (``sd``) are unchanged; they still price push mass and the Normal diagnostic.
+CAL_COVER = {"a": 0.0, "b": 0.0, "sd": 11.75}
+CAL_OVER = {"a": 0.0, "b": 0.0, "sd": 13.5}
+CAL_SHRINK_RULE = "positive_part_shrink_z1.96_oof_v1"
+# Label of the live calibration, published as `calibration_method` (rollback label:
+# "platt_walk_forward_2018_2022"; Platt diagnostics: "platt_2018_2022_walk_forward_b0").
+CAL_METHOD = "platt_oof_shrunk_v1_2026_11_29"
+# Status published for a market whose live slope is 0 (value probability = market no-vig).
+NO_SIGNAL_STATUS = "NO_SIGNAL_BEYOND_MARKET"

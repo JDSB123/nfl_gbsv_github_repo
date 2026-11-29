@@ -56,3 +56,26 @@ def _reset_function_app_snapshot_caches() -> None:
             "_snapshot_cache",
             {key: (float("inf"), None, False) for key in fa._PICKS_SNAPSHOT_KEYS},
         )
+
+
+@pytest.fixture
+def pre_shrink_calibration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore the calibration slopes served before ADR_CALIBRATION_SHRINK (2026-11-29).
+
+    Production now serves slope 0 (no signal beyond the market) for FG cover/over and FG
+    team totals. Tests of the positive-slope pricing mechanics (edge sign, fire buckets,
+    eligibility gates) still need a non-zero slope; they opt in with this fixture. These
+    are the rollback values, not a claim that they carry information.
+    """
+    from gbsv_nfl.models import calibration_shrink, stats_joint_coefs
+    from gbsv_nfl.pipeline import board_preview_segments as seg
+
+    pre = calibration_shrink.PRE_SHRINK_SLOPES
+    monkeypatch.setitem(stats_joint_coefs.CAL_COVER, "a", pre["fg_cover"])
+    monkeypatch.setitem(stats_joint_coefs.CAL_OVER, "a", pre["fg_over"])
+    monkeypatch.setitem(
+        seg.SEGMENT_CALIBRATION, ("fg", "team_total"), (pre["fg_team_total_mc"], -0.0262)
+    )
+    monkeypatch.setitem(
+        seg.SEGMENT_FIRE_THRESHOLDS, ("fg", "team_total"), (0.035, 0.0231, 0.0124, 0.0082)
+    )

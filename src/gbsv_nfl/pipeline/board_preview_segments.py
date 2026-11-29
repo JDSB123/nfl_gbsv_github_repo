@@ -46,8 +46,10 @@ from gbsv_nfl.models.segment_scores import (
     VALIDATION_STATUS,
 )
 from gbsv_nfl.pipeline.board_pricing import (
+    NO_SIGNAL_BEYOND_MARKET,
     cover_probs,
     fire,
+    has_market_signal,
     market_anchored_prob,
     research_fire,
 )
@@ -82,10 +84,16 @@ SEGMENT_CALIBRATION: dict[tuple[str, str], tuple[float, float]] = {
     ("1q", "team_total"): (0.0, -0.1826),
     ("1q", "total"): (0.564, -0.2812),
     ("fg", "moneyline"): (0.9934, -0.0499),
-    ("fg", "team_total"): (0.1062, -0.0262),
+    # Shrunk to 0 (2026-11-29, docs/decisions/ADR_CALIBRATION_SHRINK.md): walk-forward OOF
+    # 2019-22 at the derived line, a_hat -0.005 (se 0.111) on the analytic logit; the 95%
+    # interval includes 0. Rollback: (0.1062, -0.0262).
+    ("fg", "team_total"): (0.0, -0.0262),
 }
 
 SEGMENT_CALIBRATION_METHOD = "segment_platt_logit_slope_2023_24_analytic"
+# Entries re-estimated and shrunk by the pre-registered rule carry their own label.
+SHRUNK_CALIBRATION_METHOD = "platt_oof_shrunk_v1_2026_11_29"
+SHRUNK_CALIBRATION: frozenset[tuple[str, str]] = frozenset({("fg", "team_total")})
 
 # SEGMENT_CALIBRATION slopes were fitted on the Monte Carlo P; the board prices segments
 # analytically. logit(P_mc) ~= alpha + beta * logit(P_analytic) with R^2 >= 0.993 in every
@@ -133,7 +141,8 @@ SEGMENT_FIRE_THRESHOLDS: dict[tuple[str, str], tuple[float, float, float, float]
     ("1q", "team_total"): None,
     ("1q", "total"): (0.102, 0.0732, 0.0503, 0.0366),
     ("fg", "moneyline"): (0.1622, 0.1073, 0.0676, 0.0375),
-    ("fg", "team_total"): (0.035, 0.0231, 0.0124, 0.0082),
+    # Slope shrunk to 0 (ADR_CALIBRATION_SHRINK). Rollback: (0.035, 0.0231, 0.0124, 0.0082).
+    ("fg", "team_total"): None,
 }
 
 
@@ -331,6 +340,18 @@ def calibrated_signal(seg: str, name: str, p: float) -> float:
     return 1 / (1 + math.exp(-(slope * math.log(p / (1 - p)))))
 
 
+def calibration_slope(seg: str, name: str) -> float:
+    """Live slope on the analytic logit (``a * MC_TO_ANALYTIC_BETA``); 0 = no signal."""
+    a, _b = SEGMENT_CALIBRATION.get((seg, _cal_key(name)), (1.0, 0.0))
+    return round(a * MC_TO_ANALYTIC_BETA.get((seg, name), 1.0), 6)
+
+
+def calibration_method(seg: str, name: str) -> str:
+    if (seg, _cal_key(name)) in SHRUNK_CALIBRATION:
+        return SHRUNK_CALIBRATION_METHOD
+    return SEGMENT_CALIBRATION_METHOD
+
+
 def segment_edge_gated(seg: str, name: str) -> bool:
     """True when this segment market's edges must not be presented."""
     return seg in GATED_SEGMENTS and (seg, _cal_key(name)) not in SEGMENT_EDGE_GATE_PASSED
@@ -412,7 +433,14 @@ def _block(
     e_b = None if p_a is None or m_a is None else (1 - p_a) - (1 - m_a)
     # The shown side is the one the segment projection points to (ML: projected leader).
     proj_side = None if edge_pts is None or edge_pts == 0 else (a_side if edge_pts > 0 else b_side)
-    known = {k: v for k, v in ((a_side, e_a), (b_side, e_b)) if v is not None and k == proj_side}
+    # Only a positive edge names a best-edge side; with a 0 slope the value probability is the
+    # market's and ``board_sides`` publishes the projection side (``projection_vs_line``).
+    known = {
+        k: v
+        for k, v in ((a_side, e_a), (b_side, e_b))
+        if v is not None and v > 0 and k == proj_side
+    }
+    slope = calibration_slope(seg, name)
     best_side = max(known, key=known.__getitem__) if known else None
     best = known.get(best_side) if best_side else None
     out: dict[str, Any] = {
@@ -439,7 +467,11 @@ def _block(
         "research_fire_rating": research_fire(best),
         "pick_rule": "side_from_projected_score_vs_displayed_line",
         "probs_calibrated": p_a is not None,
-        "calibration_method": SEGMENT_CALIBRATION_METHOD if p_a is not None else None,
+        "calibration_method": calibration_method(seg, name) if p_a is not None else None,
+        "calibration_slope": slope,
+        "value_signal_status": (
+            "CALIBRATED" if has_market_signal(slope) else NO_SIGNAL_BEYOND_MARKET
+        ),
         "raw_normal_prob_diagnostic": _r(p_raw),
         "stats_calibrated_prob": _r(p_stats),
         "probability_combination": (
@@ -662,6 +694,9 @@ def team_total_fields(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 f"{p}_over_edge_prob": b.get("over_edge_prob"),
                 f"{p}_under_edge_prob": b.get("under_edge_prob"),
                 f"{p}_best_edge_side": b.get("best_edge_side"),
+                f"{p}_calibration_method": b.get("calibration_method"),
+                f"{p}_calibration_slope": b.get("calibration_slope"),
+                f"{p}_value_signal_status": b.get("value_signal_status"),
                 f"{p}_fire_rating": b.get("fire_rating", 1),
                 f"research_{p}_fire_rating": b.get("research_fire_rating"),
             }

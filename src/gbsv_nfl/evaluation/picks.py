@@ -54,6 +54,11 @@ from gbsv_nfl.models.feature_policy import (
 )
 from gbsv_nfl.models.normal_outcome import cover_probability, over_probability
 from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
+from gbsv_nfl.pipeline.board_pricing import (
+    NO_SIGNAL_BEYOND_MARKET,
+    NO_SIGNAL_REASON,
+    has_market_signal,
+)
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.storage.observation_store import ObservationStoreProtocol, create_observation_store
 from gbsv_nfl.storage.raw import RawObjectStore
@@ -1491,6 +1496,17 @@ def _build_regression_pick_row(
         outcome = cover_probability(mu, sigma, quote.line)
     else:
         outcome = over_probability(mu, sigma, quote.line)
+    # Live calibration slope 0 (ADR_CALIBRATION_SHRINK): the value probability is the
+    # market's no-vig; the raw Normal stays a labelled diagnostic, never an edge.
+    slope = prediction.get("calibration_slope")
+    no_signal = isinstance(slope, (int, float)) and not has_market_signal(float(slope))
+    projection_side: str | None = None
+    if no_signal:
+        diff = mu + quote.line if config.market == "spread" else mu - quote.line
+        if config.selection_mode == "home_away":
+            projection_side = "home" if diff >= 0 else "away"
+        else:
+            projection_side = "over" if diff >= 0 else "under"
 
     priced = {
         **prediction,
@@ -1503,11 +1519,20 @@ def _build_regression_pick_row(
         feature=feature,
         prediction=priced,
         quote=quote,
-        p_home=outcome.p_primary,
+        p_home=quote.p_primary if no_signal else outcome.p_primary,
         model_quality=model_quality,
         config=config,
         unlock_staking=unlock_staking,
+        projection_side=projection_side,
     )
+    if no_signal:
+        raw = outcome.p_primary if row["side"] in {"home", "over"} else 1.0 - outcome.p_primary
+        row.update(
+            calibration_slope=float(slope) if slope is not None else None,
+            value_signal_status=NO_SIGNAL_BEYOND_MARKET,
+            value_signal_unavailable_reason=NO_SIGNAL_REASON,
+            raw_normal_p_model_pick_diagnostic=round(raw, 6),
+        )
     row["model_mu"] = round(mu, 4)
     row["model_sigma"] = round(sigma, 4)
     row["model_p_push"] = round(outcome.p_push, 6)
@@ -1573,18 +1598,25 @@ def _score_row(
     model_quality: str,
     config: CellConfig,
     unlock_staking: bool,
+    projection_side: str | None = None,
 ) -> dict[str, Any]:
+    """``projection_side`` (with ``p_home`` equal to the market) marks a cell whose live
+    calibration slope is 0: the value probability is the market's, the edge is 0 and the
+    side shown is the projection's, never a value pick."""
     consensus_home = quote.p_primary
     consensus_away = quote.p_secondary
     p_other = 1.0 - p_home
     home_edge = p_home - consensus_home
     other_edge = p_other - consensus_away
+    if projection_side is not None:
+        home_edge = other_edge = 0.0
+    primary = projection_side in {"home", "over"} if projection_side else home_edge >= other_edge
 
     if config.selection_mode == "home_away":
-        side = "home" if home_edge >= other_edge else "away"
+        side = "home" if primary else "away"
         pick_team = game.home_team_id if side == "home" else game.away_team_id
     else:
-        side = "over" if home_edge >= other_edge else "under"
+        side = "over" if primary else "under"
         pick_team = None
 
     p_pick = p_home if side in {"home", "over"} else p_other

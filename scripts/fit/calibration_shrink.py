@@ -141,12 +141,15 @@ def main() -> None:
             ),
         }
     margin, total = projections["committed_projection"]
-    scores["committed_projection"]["fg_team_total"] = cs.score_team_totals(
-        cs.team_total_sample(test, margin, total, sigma_team),
-        {
-            "committed": {k: pre["fg_team_total_mc"] * b for k, b in beta.items()},
-            "shrunk": {k: tt_shrunk for k in beta},
-        },
+    tt_slopes = {
+        "committed": {k: pre["fg_team_total_mc"] * b for k, b in beta.items()},
+        "shrunk": {k: tt_shrunk for k in beta},
+    }
+    tt_test = cs.team_total_sample(test, margin, total, sigma_team)
+    scores["committed_projection"]["fg_team_total"] = cs.score_team_totals(tt_test, tt_slopes)
+    # The committed team-total slope was fit on 2023-24, so only 2025 is out of sample for it.
+    scores["committed_projection"]["fg_team_total_2025_only"] = cs.score_team_totals(
+        tt_test[tt_test["season"] == 2025], tt_slopes
     )
 
     payload = {
