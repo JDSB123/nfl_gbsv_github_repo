@@ -465,3 +465,27 @@ def test_card_prices_a_zero_slope_cell_at_the_market(market: str) -> None:
     raw = _card_row({}, market)
     assert raw["edge"] > 0.03
     assert "value_signal_status" not in raw
+
+
+@pytest.mark.parametrize("market", ["spread", "total"])
+def test_card_prices_a_positive_slope_cell_like_the_board(market: str) -> None:
+    """With a live slope > 0 the card uses the board's calibrated, market-anchored value,
+    not the raw Normal (which stays a diagnostic), so card and board edges agree."""
+    from gbsv_nfl.evaluation.picks import _calibrated_stats_signal
+    from gbsv_nfl.pipeline.board_pricing import market_anchored_prob
+
+    slope = 0.31386 if market == "spread" else 0.03268
+    row = _card_row({"calibration_slope": slope}, market)
+    raw = _card_row({}, market)
+    assert row["value_signal_status"] == "CALIBRATED"
+    assert row["calibration_slope"] == slope
+    assert row["probability_combination"] == "market_logit_plus_calibrated_stats_signal"
+    # Same side as the projection, a much smaller edge than the raw Normal.
+    assert row["side"] == raw["side"] == ("home" if market == "spread" else "over")
+    assert 0.0 < row["edge"] < raw["edge"]
+    assert row["raw_normal_p_model_pick_diagnostic"] == pytest.approx(raw["p_model_pick"], abs=1e-6)
+    # The value probability is exactly the board formula.
+    mu, line = row["model_mu"], row["line_used"]
+    p_stats = _calibrated_stats_signal(market, slope, mu, line, 0.5)
+    expected = market_anchored_prob(p_stats, row["p_market_pick_no_vig"])
+    assert row["p_model_pick"] == pytest.approx(expected, abs=1e-4)

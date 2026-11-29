@@ -233,6 +233,9 @@ def test_fg_moneyline_slope_is_the_rules_output() -> None:
     assert stats_joint_coefs.CAL_MONEYLINE_MARKET_SHRUNK["a"] == served == 0.0
     assert stats_joint_coefs.CAL_MONEYLINE_MARKET["a"] == mf.PRE_ROUND2["FG_ML_MARKET_SLOPE"]
     assert fg_moneyline_slope() == 1.0
+    # The published method label names the live override, not the rule's slope-0 calibration.
+    assert stats_joint_coefs.CAL_MONEYLINE_METHOD == "fg_ml_raw_normal_owner_override_2026_11_29"
+    assert stats_joint_coefs.CAL_MONEYLINE_METHOD_SHRUNK.startswith("fg_ml_market_relative_oof")
     est = doc["estimate"]
     assert est["a_shrunk"] == 0.0 and est["ci95"][0] < 0 < est["ci95"][1]
     assert doc["pre_round2"]["FG_ML_MARKET_SLOPE"] == mf.PRE_ROUND2["FG_ML_MARKET_SLOPE"] == 1.0
