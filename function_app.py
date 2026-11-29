@@ -81,6 +81,17 @@ configure_telemetry()
 
 install_log_redaction()  # Include handlers installed by telemetry above.
 
+# The Azure SDK logs every blob/identity request and response header at INFO. Through the
+# Functions host those become trace rows (dozens per ledger download), so adaptive sampling
+# drops real application traces such as POST_GAME_PERIOD_GRADING. The batch jobs already
+# quiet these loggers (gbsv_nfl.batch_job); do the same here. Warnings and errors still flow.
+NOISY_SDK_LOGGERS = (
+    "azure.core.pipeline.policies.http_logging_policy",
+    "azure.identity",
+)
+for _noisy in NOISY_SDK_LOGGERS:
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 logger = logging.getLogger(__name__)
 
