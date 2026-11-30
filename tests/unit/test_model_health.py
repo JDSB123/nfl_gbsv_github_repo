@@ -480,3 +480,53 @@ def test_missing_ledger_is_a_breach_not_an_empty_report() -> None:
     )
     assert report["ledger_error"] == "ledger not found"
     assert "LEDGER_UNAVAILABLE" in report["breaches"]
+
+
+def test_attribution_totals_and_recent_gap_breach(caplog: pytest.LogCaptureFixture) -> None:
+    store = FakeBlobStore()
+    found_at = NOW - timedelta(days=1)
+    kickoff = NOW + timedelta(days=3)
+    _put_board(
+        store,
+        _board(found_at, [_game("a", kickoff, {"spread": _fire(3, "home_cover")})]),
+        found_at,
+    )
+    store.upload_blob(
+        mh.LATEST_BOARD_BLOB, json.dumps(_board(NOW - timedelta(hours=1), [])).encode()
+    )
+    records = [
+        _record("a", published=found_at, kickoff=kickoff, clv=None, won=None),
+        # archive missing, published 2 days ago: lost fire evidence -> breach
+        _record("b", published=NOW - timedelta(days=2), kickoff=kickoff, clv=None, won=None),
+        # inside the grace window (archive upload may still be pending): not a breach yet
+        _record("c", published=NOW - timedelta(hours=1), kickoff=kickoff, clv=None, won=None),
+        # older than the window: counted as unattributed, no longer alerted
+        _record("d", published=NOW - timedelta(days=9), kickoff=kickoff, clv=None, won=None),
+    ]
+    with caplog.at_level(logging.INFO, logger="gbsv_nfl.tracking.model_health"):
+        report = _run(store, records)
+    att = report["attribution"]
+    assert att["first_entries"] == 4 and att["attributed"] == 1 and att["fires"] == 1
+    assert att["settled_fires_with_clv"] == 0
+    assert att["unattributed_recent"] == 1 and att["unattributed_recent_examples"] == [
+        "b|FG|spread"
+    ]
+    assert report["breaches"] == ["FIRE_ATTRIBUTION_GAP"] and report["status"] == "BREACH"
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith(mh.LOG_TAG))
+    assert "attributed=1 fires=1 settled_fires=0 unattributed_recent=1" in line
+    assert "FIRE_ATTRIBUTION_GAP" in line
+
+
+def test_fully_attributed_run_has_no_gap() -> None:
+    store = FakeBlobStore()
+    found_at = NOW - timedelta(days=1)
+    kickoff = NOW + timedelta(days=3)
+    _put_board(
+        store, _board(found_at, [_game("a", kickoff, {"spread": _fire(2, "home_cover")})]), found_at
+    )
+    store.upload_blob(
+        mh.LATEST_BOARD_BLOB, json.dumps(_board(NOW - timedelta(hours=1), [])).encode()
+    )
+    report = _run(store, [_record("a", published=found_at, kickoff=kickoff, clv=None, won=None)])
+    assert report["attribution"]["unattributed_recent"] == 0
+    assert report["status"] == "OK"
