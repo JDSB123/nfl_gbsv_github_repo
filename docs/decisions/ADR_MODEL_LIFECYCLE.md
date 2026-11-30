@@ -106,6 +106,14 @@ The daily `model_health_timer` reports:
 It writes `models/health/latest.json` (plus history) and one `MODEL_HEALTH:` line, at WARNING
 level when there is a breach.
 
+**Monitoring amendment (2026-11-30, after the first live run).** The first run (status OK, 464
+first entries) logged no attribution totals, so whether fires were being matched to their boards
+could only be read from blob. The line now carries `attributed`, `fires`, `settled_fires` and
+`unattributed_recent`, and a new breach `FIRE_ATTRIBUTION_GAP` fires when a first entry published
+6 h to 7 days ago has no board archive. Without it a broken archive would keep every cell at
+FIRE_RESEARCH forever with no signal. This changes monitoring only: the fire-status rule, its
+thresholds and the served ratings are unchanged.
+
 ### 7. Evidence-driven fire status (part 2)
 
 Per segment × market:

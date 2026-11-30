@@ -95,7 +95,12 @@ In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on 
 
 **Other outputs:**
 - `models/health/fire_status.json` holds what the next board applies.
-- The log line is `MODEL_HEALTH: status=... breaches=... fire_status={...}`.
+- The log line is `MODEL_HEALTH: status=... breaches=... fire_status={...} ... first_entries=N
+  attributed=N fires=N settled_fires=N unattributed_recent=N coefficient_version=...`. The
+  attribution totals (also in `latest.json` under `attribution`) show whether fire evidence is
+  accumulating without reading the blob: `attributed` is the number of ledger first entries matched
+  to their publishing board archive, `fires` how many of those carried a rating of 2 or more, and
+  `settled_fires` how many have a comparable CLV.
 
 **Breach codes:**
 - `NO_BOARD`;
@@ -104,6 +109,9 @@ In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on 
 - `FG_GRADING_LAG`: over 48 h;
 - `PERIOD_GRADING_LAG`: over 72 h;
 - `LEDGER_UNAVAILABLE`;
+- `FIRE_ATTRIBUTION_GAP`: a first entry published 6 h to 7 days ago has no board archive
+  (`predictions/model=*/run=<ts>/board.json` with the entry's publish second), so its fire would
+  never count. `attribution.unattributed_recent_examples` lists up to 10 keys;
 - `FIRE_SUSPENDED:<cell>`;
 - `CALIBRATION_WORSE_THAN_MARKET:<cell>`.
 

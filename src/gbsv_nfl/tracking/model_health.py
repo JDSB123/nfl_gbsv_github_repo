@@ -75,6 +75,11 @@ THRESHOLDS: dict[str, float] = {
     "period_grading_lag_hours": 72.0,  # 1H/1Q wait for nflverse pbp
     "close_missing_after_hours": 24.0,
     "calibration_min_rows": 100,
+    # Monitoring amendment 2026-11-30: a first entry published in the last 7 days, at least
+    # 6 h ago (the archive upload and the next board run have happened), whose board archive
+    # was not found is a breach (fire evidence would otherwise be lost silently).
+    "attribution_grace_hours": 6.0,
+    "attribution_window_hours": 168.0,
 }
 _SIDES = {
     "home_cover": "home",
@@ -428,6 +433,8 @@ def _breaches(report: Mapping[str, Any]) -> list[str]:
         out.append("PERIOD_GRADING_LAG")
     if report.get("ledger_error"):
         out.append("LEDGER_UNAVAILABLE")
+    if (report.get("attribution") or {}).get("unattributed_recent"):
+        out.append("FIRE_ATTRIBUTION_GAP")
     for cell, block in report["cells"].items():
         if block["fire_status"]["status"] == fs.SUSPENDED:
             out.append(f"FIRE_SUSPENDED:{cell}")
@@ -496,9 +503,37 @@ def compute_health(
         "fg_projection_mae_vs_close": _projection_mae([r for r in rows if r["settled"]]),
         "freshness": freshness(latest_board, first, now=now),
     }
+    report["attribution"] = attribution_summary(first, rows, now=now, min_rating=min_rating)
     report["breaches"] = _breaches(report)
     report["status"] = "BREACH" if report["breaches"] else "OK"
     return report
+
+
+def attribution_summary(
+    first: Sequence[BetRecord],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+    min_rating: int,
+) -> dict[str, Any]:
+    """Totals that show the fire evidence is accumulating (logged on every run)."""
+    found = {r["key"] for r in rows if r["board_found"]}
+    newest = now - timedelta(hours=THRESHOLDS["attribution_grace_hours"])
+    oldest = now - timedelta(hours=THRESHOLDS["attribution_window_hours"])
+    recent_missing = sorted(
+        _key(r)
+        for r in first
+        if oldest <= r.published_at_utc.astimezone(UTC) <= newest and _key(r) not in found
+    )
+    fires = [r for r in rows if isinstance(r["rating"], int) and r["rating"] >= min_rating]
+    return {
+        "first_entries": len(first),
+        "attributed": len(found),
+        "fires": len(fires),
+        "settled_fires_with_clv": sum(1 for r in fires if r["settled"] and r["clv"] is not None),
+        "unattributed_recent": len(recent_missing),
+        "unattributed_recent_examples": recent_missing[:10],
+    }
 
 
 def status_file(report: Mapping[str, Any]) -> dict[str, Any]:
@@ -528,11 +563,15 @@ def log_line(report: Mapping[str, Any]) -> str:
         return "na" if v is None else f"{float(v):.1f}"
 
     coef = report.get("coefficients") or {}
+    att = report.get("attribution") or {}
     return (
         f"{LOG_TAG} status={report['status']} breaches={','.join(report['breaches']) or 'none'} "
         f"fire_status={json.dumps(counts, separators=(',', ':'))} "
         f"board_age_h={h(fresh['board_age_hours'])} odds_age_h={h(fresh['odds_age_hours'])} "
         f"first_entries={report['first_entries_quoted']} "
+        f"attributed={att.get('attributed', 'na')} fires={att.get('fires', 'na')} "
+        f"settled_fires={att.get('settled_fires_with_clv', 'na')} "
+        f"unattributed_recent={att.get('unattributed_recent', 'na')} "
         f"coefficient_version={coef.get('coefficient_version', 'na')}"
     )
 
