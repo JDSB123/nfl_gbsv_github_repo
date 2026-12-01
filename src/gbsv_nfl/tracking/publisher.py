@@ -31,6 +31,8 @@ def publish_board_to_ledger(
     """
     from datetime import UTC
 
+    from gbsv_nfl.tracking.model_health import fire_block
+
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     games = board_payload.get("games", [])
     records: list[BetRecord] = []
@@ -148,6 +150,9 @@ def publish_board_to_ledger(
                 block_reason = cell.get("reason", f"availability={availability}")
 
             bet_id = generate_bet_id(game_id, segment, market, now, bookmaker)
+            # Freeze the board's fire with the entry: model health reads it from the ledger,
+            # so fire evidence does not depend on the 7-day board archive retention.
+            entry_fire = fire_block({"games": [game_entry]}, game_id, segment, market) or {}
 
             records.append(
                 BetRecord(
@@ -179,6 +184,7 @@ def publish_board_to_ledger(
                     quote_provider_event_id=cell.get("quote_provider_event_id"),
                     quote_observation_id=cell.get("quote_observation_id"),
                     quote_raw_payload_ref=cell.get("quote_raw_payload_ref"),
+                    entry_fire=entry_fire,
                 )
             )
 

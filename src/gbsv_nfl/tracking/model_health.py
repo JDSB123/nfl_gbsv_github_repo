@@ -51,7 +51,12 @@ import numpy as np
 from gbsv_nfl.domain.markets import MARKETS, SEGMENTS
 from gbsv_nfl.evaluation import live_clv
 from gbsv_nfl.tracking import fire_status as fs
-from gbsv_nfl.tracking.ledger import GRADING_METHOD, BetRecord, dedupe_game_market
+from gbsv_nfl.tracking.ledger import (
+    GRADING_METHOD,
+    BetRecord,
+    dedupe_game_market,
+    is_priced,
+)
 from gbsv_nfl.tracking.stats_accuracy import BOARD_PREFIX, run_time
 
 logger = logging.getLogger(__name__)
@@ -93,7 +98,7 @@ _OPPOSITE = {"home": "away", "away": "home", "over": "under", "under": "over"}
 
 
 def _quoted(record: BetRecord) -> bool:
-    return record.bookmaker not in {"N/A", ""} and record.stake_policy != "NO_BET"
+    return is_priced(record)
 
 
 def _key(record: BetRecord) -> str:
@@ -138,18 +143,32 @@ def attribute_fires(
 ) -> int:
     """Freeze the publishing board's fire for every first entry; returns boards opened.
 
-    An entry whose board was found is frozen for good. An entry whose board archive was missing
-    or unreadable is retried on later runs, at most ``MAX_ATTRIBUTION_ATTEMPTS`` times.
+    The fire recorded on the ledger entry itself (``entry_fire``) is used when present; only
+    older entries fall back to the board archive (deleted after 7 days by the storage
+    lifecycle rule). An entry whose board was found is frozen for good; an entry whose archive
+    was missing or unreadable is retried on later runs, at most ``MAX_ATTRIBUTION_ATTEMPTS``
+    times. An entry republished at a new time (an upgraded unpriced entry) is re-attributed.
     """
     opened: dict[datetime, Mapping[str, Any] | None] = {}
     for record in first:
         key = _key(record)
+        stamp = record.published_at_utc.astimezone(UTC).replace(microsecond=0)
         prior = cache.get(key)
+        if prior is not None and prior.get("published_at_utc") not in (None, stamp.isoformat()):
+            prior = None  # the entry changed (unpriced -> priced): attribute it afresh
+        if record.entry_fire is not None and (prior is None or not prior.get("board_found")):
+            cache[key] = {
+                "published_at_utc": stamp.isoformat(),
+                "board_found": True,
+                "source": "ledger_entry",
+                "fire": record.entry_fire or None,
+                "attempts": 1,
+            }
+            continue
         if prior is not None and (
             prior.get("board_found") or int(prior.get("attempts", 1)) >= MAX_ATTRIBUTION_ATTEMPTS
         ):
             continue
-        stamp = record.published_at_utc.astimezone(UTC).replace(microsecond=0)
         if stamp not in opened:
             opened[stamp] = board_for(stamp)
         board = opened[stamp]
@@ -161,6 +180,7 @@ def attribute_fires(
         cache[key] = {
             "published_at_utc": stamp.isoformat(),
             "board_found": board is not None,
+            "source": "board_archive",
             "fire": block,
             "attempts": (int(prior.get("attempts", 1)) + 1) if prior is not None else 1,
         }
@@ -504,6 +524,15 @@ def compute_health(
         "freshness": freshness(latest_board, first, now=now),
     }
     report["attribution"] = attribution_summary(first, rows, now=now, min_rating=min_rating)
+    # Cells whose frozen first entry never had a price: no CLV/ROI/fire evidence possible.
+    report["attribution"]["unpriced_first_entries"] = sum(
+        1 for r in dedupe_game_market(tuple(window)) if not is_priced(r)
+    )
+    report["attribution"]["from_ledger_entry"] = sum(
+        1
+        for r in first
+        if r.entry_fire is not None and (attributions.get(_key(r)) or {}).get("board_found")
+    )
     report["breaches"] = _breaches(report)
     report["status"] = "BREACH" if report["breaches"] else "OK"
     return report
@@ -572,6 +601,7 @@ def log_line(report: Mapping[str, Any]) -> str:
         f"attributed={att.get('attributed', 'na')} fires={att.get('fires', 'na')} "
         f"settled_fires={att.get('settled_fires_with_clv', 'na')} "
         f"unattributed_recent={att.get('unattributed_recent', 'na')} "
+        f"unpriced_first={att.get('unpriced_first_entries', 'na')} "
         f"coefficient_version={coef.get('coefficient_version', 'na')}"
     )
 

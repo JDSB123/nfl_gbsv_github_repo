@@ -85,6 +85,13 @@ class BetRecord:
     # "recorded" (published with the cell) or "legacy_quote_match" (reconstructed from the
     # book's own pre-publication quote that matches the stored line and price).
     selection_side_source: str | None = None
+    # The board's fire for this cell at entry (``model_health.fire_block`` shape; ``{}`` when
+    # the board published no fire block). ``None``: written before fires were recorded.
+    entry_fire: dict[str, Any] | None = None
+    # Set when the entry replaced an unpriced first publication (``upgrade_unpriced_entry``):
+    # when the cell was first seen without a price. The unpriced record is kept as data.
+    unpriced_first_seen_at_utc: datetime | None = None
+    unpriced_first_record: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -129,6 +136,13 @@ class BetRecord:
             "roi": self.roi,
             "selection_side": self.selection_side,
             "selection_side_source": self.selection_side_source,
+            "entry_fire": self.entry_fire,
+            "unpriced_first_seen_at_utc": (
+                self.unpriced_first_seen_at_utc.isoformat()
+                if self.unpriced_first_seen_at_utc
+                else None
+            ),
+            "unpriced_first_record": self.unpriced_first_record,
             "opening_no_vig_probability": self.opening_no_vig_probability,
             "closing_no_vig_probability": self.closing_no_vig_probability,
             "closing_source": self.closing_source,
@@ -209,6 +223,13 @@ class BetRecord:
             roi=data.get("roi"),
             selection_side=data.get("selection_side"),
             selection_side_source=data.get("selection_side_source"),
+            entry_fire=data.get("entry_fire"),
+            unpriced_first_seen_at_utc=(
+                datetime.fromisoformat(data["unpriced_first_seen_at_utc"])
+                if data.get("unpriced_first_seen_at_utc")
+                else None
+            ),
+            unpriced_first_record=data.get("unpriced_first_record"),
             opening_no_vig_probability=data.get("opening_no_vig_probability"),
             closing_no_vig_probability=data.get("closing_no_vig_probability"),
             closing_source=data.get("closing_source"),
@@ -236,7 +257,9 @@ def generate_bet_id(
     """One frozen entry per game/segment/market, independent of later publish time/book.
 
     Publish time and book remain accepted for call compatibility. Repeated board
-    publication can supply a comparable provisional close, not another entry.
+    publication can supply a comparable provisional close, not another entry. The one
+    exception: an entry first published without a price is replaced by the first priced
+    pre-kickoff publication (``upgrade_unpriced_entry``), keeping the unpriced record.
     """
     del published_at_utc, bookmaker
     payload = f"{game_id}:{segment}:{market}"
@@ -440,7 +463,7 @@ class BetRecordStore:
                     ),
                 )
                 inserted_count += cursor.rowcount
-                if cursor.rowcount == 0:
+                if cursor.rowcount == 0 and not upgrade_unpriced_entry(connection, record):
                     _refresh_board_close(connection, record)
             connection.commit()
         finally:
@@ -491,7 +514,7 @@ class BetRecordStore:
                         ),
                     )
                     inserted_count += cursor.rowcount
-                    if cursor.rowcount == 0:
+                    if cursor.rowcount == 0 and not upgrade_unpriced_entry(connection, record):
                         _refresh_board_close(connection, record)
                 connection.commit()
             finally:
@@ -1035,6 +1058,49 @@ def _same_selection(first: BetRecord, other: BetRecord) -> bool:
     )
 
 
+def is_priced(record: BetRecord) -> bool:
+    """A real entry: published with a book quote (not ``N/A``) and not blocked as NO_BET."""
+    return record.bookmaker not in {"N/A", ""} and record.stake_policy != "NO_BET"
+
+
+def upgrade_unpriced_entry(connection: sqlite3.Connection, published: BetRecord) -> bool:
+    """Replace an unpriced frozen entry with the first priced pre-kickoff publication.
+
+    A cell first published before any book quoted it is frozen without a price, so it could
+    never yield CLV, ROI or fire evidence. The first later publication that has a price
+    (strictly before kickoff) becomes the entry; the original unpriced record is kept in
+    ``unpriced_first_record`` with its time in ``unpriced_first_seen_at_utc``. A priced or
+    graded entry is never touched. Returns True when the entry was replaced.
+    """
+    if not is_priced(published) or published.published_at_utc >= published.kickoff_utc:
+        return False
+    row = connection.execute(
+        "SELECT record_json FROM bet_records WHERE bet_id = ?", (published.bet_id,)
+    ).fetchone()
+    if not row:
+        return False
+    current_raw = json.loads(row[0])
+    current = BetRecord.from_dict(current_raw)
+    if is_priced(current) or current.result is not None:
+        return False
+    if published.published_at_utc <= current.published_at_utc:
+        return False
+    upgraded = replace(
+        published,
+        unpriced_first_seen_at_utc=current.unpriced_first_seen_at_utc or current.published_at_utc,
+        unpriced_first_record=current.unpriced_first_record or current_raw,
+    )
+    connection.execute(
+        "UPDATE bet_records SET record_json = ?, published_date = ? WHERE bet_id = ?",
+        (
+            json.dumps(upgraded.to_dict()),
+            upgraded.published_at_utc.date().isoformat(),
+            published.bet_id,
+        ),
+    )
+    return True
+
+
 def _refresh_board_close(connection: sqlite3.Connection, published: BetRecord) -> None:
     """Retain a comparable paired board quote as a provisional close.
 
@@ -1092,7 +1158,9 @@ def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
     """Earliest entry per game/cell; inherit only validated, comparable later evidence.
 
     Raw legacy rows remain in storage. A later row's different side, bookmaker,
-    line or price must not supply a result/ROI for the frozen first entry.
+    line or price must not supply a result/ROI for the frozen first entry. Like
+    ``upgrade_unpriced_entry``, an unpriced, ungraded first row (for example a legacy
+    per-run row) gives way to the first priced publication strictly before kickoff.
     """
     best: dict[tuple[str, str, str], BetRecord] = {}
     for other in sorted(records, key=lambda item: (item.published_at_utc, item.bet_id)):
@@ -1100,6 +1168,18 @@ def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
         first = best.get(key)
         if first is None:
             best[key] = other
+            continue
+        if (
+            not is_priced(first)
+            and first.result is None
+            and is_priced(other)
+            and other.published_at_utc < other.kickoff_utc
+        ):
+            best[key] = (
+                other
+                if other.unpriced_first_seen_at_utc is not None
+                else replace(other, unpriced_first_seen_at_utc=first.published_at_utc)
+            )
             continue
         if not _same_selection(first, other):
             continue

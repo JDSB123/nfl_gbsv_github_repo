@@ -530,3 +530,54 @@ def test_fully_attributed_run_has_no_gap() -> None:
     report = _run(store, [_record("a", published=found_at, kickoff=kickoff, clv=None, won=None)])
     assert report["attribution"]["unattributed_recent"] == 0
     assert report["status"] == "OK"
+
+
+def test_fire_recorded_on_the_entry_needs_no_board_archive() -> None:
+    from dataclasses import replace
+
+    store = FakeBlobStore()  # no board archive at all (deleted by the 7-day lifecycle rule)
+    store.upload_blob(
+        mh.LATEST_BOARD_BLOB, json.dumps(_board(NOW - timedelta(hours=1), [])).encode()
+    )
+    kickoff = NOW - timedelta(days=2)
+    published = NOW - timedelta(days=10)
+    fire = {"rating": 3, "side": "home", "edge_prob": 0.05}
+    rec = replace(_record("a", published=published, kickoff=kickoff, clv=0.02), entry_fire=fire)
+    unpriced = replace(
+        _record("u", published=published, kickoff=kickoff), bookmaker="N/A", stake_policy="NO_BET"
+    )
+    report = _run(store, [rec, unpriced])
+    att = report["attribution"]
+    assert att["attributed"] == 1 and att["from_ledger_entry"] == 1 and att["fires"] == 1
+    assert att["unpriced_first_entries"] == 1
+    assert report["boards_opened"] == 0
+    fires = report["cells"]["FG/spread"]["fires"]
+    assert fires["n"] == 1 and fires["clv_probability"]["mean"] == 0.02
+    cache = json.loads(store.blobs[mh.EVIDENCE_BLOB.format(season=2026)])
+    assert cache["a|FG|spread"]["source"] == "ledger_entry"
+
+
+def test_entry_republished_at_a_new_time_is_reattributed() -> None:
+    from dataclasses import replace
+
+    first_seen = NOW - timedelta(days=3)
+    record = _record("a", published=first_seen, kickoff=NOW + timedelta(days=2))
+    cache: dict[str, Any] = {
+        "a|FG|spread": {
+            "published_at_utc": first_seen.replace(microsecond=0).isoformat(),
+            "board_found": False,
+            "attempts": mh.MAX_ATTRIBUTION_ATTEMPTS,
+        }
+    }
+    upgraded = replace(
+        record,
+        published_at_utc=NOW - timedelta(days=1),
+        entry_fire={"rating": 2, "side": "home"},
+    )
+    mh.attribute_fires([upgraded], cache, lambda ts: None)
+    assert cache["a|FG|spread"]["board_found"] is True
+    assert cache["a|FG|spread"]["fire"]["rating"] == 2
+    # An entry with no recorded fire (written before this change) still uses the archive.
+    calls: list[datetime] = []
+    mh.attribute_fires([replace(record, game_id="b")], cache, lambda ts: calls.append(ts))
+    assert len(calls) == 1
