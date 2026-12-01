@@ -114,6 +114,34 @@ could only be read from blob. The line now carries `attributed`, `fires`, `settl
 FIRE_RESEARCH forever with no signal. This changes monitoring only: the fire-status rule, its
 thresholds and the served ratings are unchanged.
 
+**Ledger amendment (2026-12-01, after the second live run).** The second run logged
+`first_entries=464 attributed=0 unattributed_recent=0`, and investigation found two defects:
+
+- **Board archives are deleted after 7 days.** The storage lifecycle rule
+  `delete-nfl-prediction-runs-7d` deletes every board archive (`predictions/model=*/run=*`) 7 days
+  after it is written. Archive-based attribution can't see an entry older than that, and every
+  first entry was older.
+- **Unpriced first entries never get a price.** A cell first published before any book quoted it
+  was frozen without a price for good. A later price only refreshed the provisional close. Only
+  priced entries count as evidence, so a game that entered the board before its line opened never
+  contributed CLV, ROI or fire evidence. The two seasons hold only 464 priced first entries.
+
+The fix:
+
+- **The fire is recorded with the entry.** The publisher stores the board's fire for the cell on
+  the entry (`entry_fire`, the shape of `model_health.fire_block`). Model health reads it first and
+  falls back to the archive only for older rows.
+- **Unpriced entries are upgraded once.** When the frozen entry is unpriced and a later publication
+  strictly before kickoff has a price, that publication becomes the entry. This happens once; a
+  graded entry is never touched. The original unpriced record and its time are kept on the row
+  (`unpriced_first_record`, `unpriced_first_seen_at_utc`), so no observation is lost. A priced
+  entry stays frozen as before. The entry is the first moment a price existed, which is what CLV
+  and ROI measure. Nothing after kickoff can enter.
+- **Monitoring.** The `MODEL_HEALTH:` line adds `unpriced_first=N`, the cells whose frozen entry
+  still has no price. `attribution.from_ledger_entry` counts fires read from the entry.
+
+The fire-status rule, thresholds, served ratings, staking and the lifecycle rule are unchanged.
+
 ### 7. Evidence-driven fire status (part 2)
 
 Per segment × market:

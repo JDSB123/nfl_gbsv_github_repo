@@ -100,7 +100,14 @@ In an emergency without blob access, set `GBSV_NFL_COEFFICIENT_REGISTRY=off` on 
   attribution totals (also in `latest.json` under `attribution`) show whether fire evidence is
   accumulating without reading the blob: `attributed` is the number of ledger first entries matched
   to their publishing board archive, `fires` how many of those carried a rating of 2 or more, and
-  `settled_fires` how many have a comparable CLV.
+  `settled_fires` how many have a comparable CLV. `unpriced_first` is the number of cells whose frozen ledger
+  entry never had a price; those can't produce evidence.
+- **Where a fire comes from.** It is read from the ledger entry (`entry_fire`, recorded at
+  publish). Only older rows fall back to the board archive, which the storage lifecycle rule
+  `delete-nfl-prediction-runs-7d` deletes after 7 days. `fire_evidence/season=*.json` records the
+  `source` of each entry: `ledger_entry` or `board_archive`.
+- **Unpriced entries.** An entry first published without a price is upgraded once, to the first
+  priced pre-kickoff publication. The original stays on the row as `unpriced_first_record`.
 
 **Breach codes:**
 - `NO_BOARD`;
