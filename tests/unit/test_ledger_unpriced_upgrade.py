@@ -17,7 +17,9 @@ from gbsv_nfl.tracking.publisher import publish_board_to_ledger
 KICK = datetime(2026, 12, 7, 18, 0, tzinfo=UTC)
 
 
-def _board(*, priced: bool, line: float = -3.0, fire: dict[str, Any] | None = None) -> dict[str, Any]:
+def _board(
+    *, priced: bool, line: float = -3.0, fire: dict[str, Any] | None = None
+) -> dict[str, Any]:
     cell: dict[str, Any] = {"segment": "FG", "market": "spread", "decision": "PASS"}
     if priced:
         cell.update(
