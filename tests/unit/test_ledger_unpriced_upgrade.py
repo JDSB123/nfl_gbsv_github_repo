@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gbsv_nfl.tracking.ledger import BetRecordStore, is_priced
+from gbsv_nfl.tracking.ledger import BetRecordStore, dedupe_game_market, is_priced
 from gbsv_nfl.tracking.publisher import publish_board_to_ledger
 
 KICK = datetime(2026, 12, 7, 18, 0, tzinfo=UTC)
@@ -114,3 +114,72 @@ def test_priced_first_entry_records_the_board_fire(tmp_path: Path) -> None:
     assert row.unpriced_first_seen_at_utc is None
     # The round trip through JSON keeps the new fields.
     assert type(row).from_dict(row.to_dict()) == row
+
+
+def test_legacy_unpriced_row_does_not_mask_a_later_priced_entry() -> None:
+    from dataclasses import replace
+
+    from gbsv_nfl.tracking.ledger import CLV_METHOD, BetRecord, compute_clv_summary
+
+    t0 = KICK - timedelta(days=10)
+    priced = BetRecord(
+        bet_id="stable",
+        game_id="g1",
+        season=2026,
+        week=14,
+        home_team_id="HOM",
+        away_team_id="AWY",
+        kickoff_utc=KICK,
+        segment="FG",
+        market="spread",
+        published_at_utc=t0 + timedelta(days=2),
+        model_probability=None,
+        model_family="stats",
+        bookmaker="pinnacle",
+        line=-3.0,
+        american_price=-110,
+        implied_probability_book=0.524,
+        edge=None,
+        stake_policy="PASS",
+        stake_amount=None,
+        stake_type="paper",
+        block_reason="decision=PASS",
+        selection_side="home",
+        opening_no_vig_probability=0.5,
+        closing_bookmaker="pinnacle",
+        closing_line=-3.5,
+        closing_no_vig_probability=0.52,
+        closing_timestamp_utc=KICK - timedelta(minutes=10),
+        clv_points=0.5,
+        clv_probability=0.02,
+        clv_method=CLV_METHOD,
+    )
+    legacy_unpriced = replace(
+        priced,
+        bet_id="legacy-run-id",
+        published_at_utc=t0,
+        bookmaker="N/A",
+        stake_policy="NO_BET",
+        line=None,
+        american_price=None,
+        selection_side=None,
+        clv_points=None,
+        clv_probability=None,
+        clv_method=None,
+        closing_bookmaker=None,
+        closing_line=None,
+        closing_no_vig_probability=None,
+        closing_timestamp_utc=None,
+    )
+    (entry,) = dedupe_game_market((legacy_unpriced, priced))
+    assert entry.bet_id == "stable" and entry.unpriced_first_seen_at_utc == t0
+    assert compute_clv_summary((legacy_unpriced, priced)).bets_with_closing == 1
+
+    # A priced first row is never displaced, and a post-kickoff price never takes over.
+    early_priced = replace(priced, bet_id="early", published_at_utc=t0)
+    assert dedupe_game_market((early_priced, priced))[0].bet_id == "early"
+    late = replace(priced, published_at_utc=KICK + timedelta(minutes=1))
+    assert dedupe_game_market((legacy_unpriced, late))[0].bet_id == "legacy-run-id"
+    # A graded unpriced row is left alone.
+    graded = replace(legacy_unpriced, result="loss")
+    assert dedupe_game_market((graded, priced))[0].bet_id == "legacy-run-id"

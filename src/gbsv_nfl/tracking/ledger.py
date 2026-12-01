@@ -1158,7 +1158,9 @@ def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
     """Earliest entry per game/cell; inherit only validated, comparable later evidence.
 
     Raw legacy rows remain in storage. A later row's different side, bookmaker,
-    line or price must not supply a result/ROI for the frozen first entry.
+    line or price must not supply a result/ROI for the frozen first entry. Like
+    ``upgrade_unpriced_entry``, an unpriced, ungraded first row (for example a legacy
+    per-run row) gives way to the first priced publication strictly before kickoff.
     """
     best: dict[tuple[str, str, str], BetRecord] = {}
     for other in sorted(records, key=lambda item: (item.published_at_utc, item.bet_id)):
@@ -1166,6 +1168,18 @@ def dedupe_game_market(records: tuple[BetRecord, ...]) -> tuple[BetRecord, ...]:
         first = best.get(key)
         if first is None:
             best[key] = other
+            continue
+        if (
+            not is_priced(first)
+            and first.result is None
+            and is_priced(other)
+            and other.published_at_utc < other.kickoff_utc
+        ):
+            best[key] = (
+                other
+                if other.unpriced_first_seen_at_utc is not None
+                else replace(other, unpriced_first_seen_at_utc=first.published_at_utc)
+            )
             continue
         if not _same_selection(first, other):
             continue
