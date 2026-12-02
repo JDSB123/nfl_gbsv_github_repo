@@ -853,14 +853,27 @@ def score_holdout(
         st = float(np.max(np.abs(at - hold["served_total"].to_numpy(dtype=float))))
         served_m = hold["served_margin"].to_numpy(dtype=float)
         served_t = hold["served_total"].to_numpy(dtype=float)
-        beyond = np.flatnonzero(
-            (np.abs(am - served_m) > SERVED_TOLERANCE) | (np.abs(at - served_t) > SERVED_TOLERANCE)
-        )
         pm, pt = pre_public_projection(hold, act.joint, act.qb_adjust)
+        # A missing or non-finite value is never reproduced (NaN compares false, so it must be
+        # caught explicitly rather than fall through the tolerance comparisons).
+        non_finite = ~(
+            np.isfinite(served_m)
+            & np.isfinite(served_t)
+            & np.isfinite(am)
+            & np.isfinite(at)
+            & np.isfinite(pm)
+            & np.isfinite(pt)
+        )
+        beyond = np.flatnonzero(
+            non_finite
+            | (np.abs(am - served_m) > SERVED_TOLERANCE)
+            | (np.abs(at - served_t) > SERVED_TOLERANCE)
+        )
         unexplained = [
             int(i)
             for i in beyond
-            if not rounding_explained(
+            if non_finite[i]
+            or not rounding_explained(
                 float(pm[i]), float(pt[i]), float(served_m[i]), float(served_t[i])
             )
         ]
@@ -872,6 +885,7 @@ def score_holdout(
             served_rows_beyond_one_step=len(beyond),
             served_rows_rounding_explained=len(beyond) - len(unexplained),
             served_rows_unexplained=len(unexplained),
+            served_rows_non_finite=int(non_finite.sum()),
             served_rule="a published margin/total more than one rounding step from the replay "
             "counts as reproduced only when a nudge of at most tolerance_points to the unrounded "
             "projection reproduces the replay's published pair exactly",
