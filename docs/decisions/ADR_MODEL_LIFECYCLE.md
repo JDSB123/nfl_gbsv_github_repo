@@ -87,6 +87,22 @@ Board and card builds call `ensure_active_coefficients()`, which has a 300 s TTL
 - **Absence-sign invariant.** A set under which an own player's absence would raise his team's
   projection (the fixed residual coefficients exceed their recomputed bounds) is rejected.
 
+**Consistency check amendment (2026-12-02, after the first scheduled refit).** The
+2026-12-01 refit failed the consistency check, although the active set reproduces the replay:
+the unrounded margin and total differ by at most 0.007 and 0.050 points. The check on published
+values allowed one rounding step (0.1). `public_projection`, though, rounds the margin and total
+first, then home, away and the margin again. So a 0.01-point difference at a boundary moves the
+published margin by 0.2: at (−9.96, 40.0), the published margin is −10.0 before a 0.01 nudge and
+−9.8 after it.
+
+- **New rule.** A published value more than one step away counts as reproduced only when nudging
+  the unrounded projection by at most 0.05 points reproduces the replay's published pair exactly.
+  Any other mismatch still fails.
+- **Unchanged.** The unrounded checks (≤ 0.05 points) and the promotion rule JSON.
+- **Re-run of the 2026-12-01 data.** 5 holdout rows were more than one step away, all 5 explained
+  by rounding and 0 unexplained, and the check passes. The candidate stays unpromotable for two
+  reasons: `seg_1h_home_nll` FAIL (+0.0028, SE 0.0012), and roster strength.
+
 ### 5. Explicit promotion
 
 - **Commands.** `gbsv-nfl models promote|rollback`, which swap the pointer with an
