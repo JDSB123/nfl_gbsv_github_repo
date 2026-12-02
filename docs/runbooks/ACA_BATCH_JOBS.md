@@ -22,6 +22,15 @@ in-process and job runs can never overlap. A running execution is never doubled.
 the previous execution failed, the timer raises after starting the next one, so the
 existing `nfl-gbsv-timer-failures` alert still fires.
 
+**Replica retries.** The model job retries one replica (`replicaRetryLimit: 1`); the
+train/refit job retries none. Before 2026-12-02 the model job retried none, and the platform
+marked 4 executions in 10 days `BackoffLimitExceeded` about 60 s after start, before the
+container ran. Each time the container later exited 0, but the next tick reported a failed
+job and paged `nfl-gbsv-timer-failures`. A duplicate replica is harmless, because the
+`model-pipeline` lease makes it exit 0 with `lock_held`. To check a failure, read the
+execution's events in `ContainerAppSystemLogs_CL` (the `Reason_s` and `Log_s` columns) and
+the container's exit code.
+
 Identity: the jobs use the existing user-assigned identity `azidw4mvyt43ca5us` (Key Vault
 Secrets User, blob access, SQL database user). New grants: `AcrPull` on the registry and
 `Container Apps Jobs Operator` on the two jobs (so the Functions can start them). Secrets

@@ -342,3 +342,13 @@ def test_bicep_jobs_sizes_identity_and_least_privilege() -> None:
     assert "7f951dda-4ed3-4680-a7ca-43fe172d538d" in registry  # AcrPull
     pipeline = (ROOT / "azure-pipelines.yml").read_text(encoding="utf-8")
     assert "scripts/ado/deploy_batch_jobs.sh" in pipeline
+
+
+def test_model_job_retries_one_replica_train_job_never() -> None:
+    """A platform BackoffLimitExceeded must not fail the 15-minute model job (and page the
+    timer-failure alert); the 3 h train/refit job never reruns automatically."""
+    jobs = (ROOT / "infra/aca/jobs.bicep").read_text(encoding="utf-8")
+    assert "runKind: 'model', retries: 1 }" in jobs
+    assert "runKind: trainRunKind, retries: 0 }" in jobs
+    assert "replicaRetryLimit: spec.retries" in jobs
+    assert "replicaRetryLimit: 0" not in jobs
