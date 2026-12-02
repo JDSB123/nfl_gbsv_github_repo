@@ -178,7 +178,12 @@ def served_stages(
     publish_public_projection(served)
     comps = served.get("components") or {}
     ens = served.get("ensemble") or {}
-    rs = (comps.get("qb_injury_residual") or {}).get("roster_strength") or {}
+    rs = (comps.get("qb_injury_residual") or {}).get("roster_strength")
+    # Only a row whose roster component was actually recorded (a computed zero included)
+    # counts as replayed; a residual that returned early or failed leaves it unreplayed, so
+    # the gate refuses rather than scoring a silent zero.
+    recorded = rosters is not None and isinstance(rs, dict) and "home_margin_adjustment" in rs
+    rs = rs if isinstance(rs, dict) else {}
     return {
         "residual_margin_adj": float(
             (comps.get("qb_injury_residual") or {}).get("home_margin_adjustment", 0.0)
@@ -187,7 +192,7 @@ def served_stages(
         "served_margin": ens.get("home_margin"),
         "served_total": ens.get("total"),
         "roster_margin_adj": float(rs.get("home_margin_adjustment", 0.0) or 0.0),
-        "roster_strength_replayed": ROSTER_REPLAY_VARIANT if rosters is not None else False,
+        "roster_strength_replayed": ROSTER_REPLAY_VARIANT if recorded else False,
     }
 
 

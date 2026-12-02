@@ -134,6 +134,22 @@ snapshots exist only from 2026-11-19. It is identical for both sets at serving t
 out of the comparison. Once snapshots cover at least one full holdout season, the replay can add
 it from `rosters/snapshots/`.
 
+*Evidence limitation: injury-report timing.*
+- **No timestamps.** `injuries_<season>.csv` has none. Its Out/Doubtful `report_status` is the
+  official game designation, which league rules require before kickoff, but the file itself
+  doesn't prove when each row was published. `ADR_PLAYER_STAT_FEATURES_SCOPE.md` asks for
+  prior-week reports in that case, for model *features*.
+- **Why it's accepted here.** The rule uses same-week reports, because that is what the live
+  board serves. In the gate it is a common serving term, not a fitted feature: it doesn't depend
+  on the coefficients and enters the active and candidate projections identically, so a timing
+  error cannot favor either set. The merged QB/injury residual replay already uses the same
+  same-week reports.
+- **To revisit.** If timestamped reports become available (ESPN injury API), the replay should
+  switch to them.
+- **Only recorded rows count.** A row carries the variant only when its roster component was
+  recorded, a computed zero included. A residual that returned early or failed leaves the row
+  unreplayed, and the gate refuses. On 2025, 285 of 285 rows were recorded.
+
 *Timing.* Committed before any holdout was scored with it. The next scheduled refit (Tuesday
 2026-12-08 12:17 UTC) is the first under this rule.
 

@@ -200,6 +200,13 @@ def test_pit_replay_replays_key_player_roster_strength(monkeypatch: pytest.Monke
     assert out["roster_margin_adj"] == 0.4 and out["residual_margin_adj"] == 0.9
     assert out["roster_strength_replayed"] == pit_replay.ROSTER_REPLAY_VARIANT
 
+    # A residual that returned early (or failed) records no roster component: not replayed.
+    monkeypatch.setattr(
+        "gbsv_nfl.pipeline.board._apply_qb_injury_residual", lambda p, *a: seen.append(a[-1])
+    )
+    skipped = pit_replay.served_stages(pred, [], [], [], [], [])
+    assert skipped["roster_strength_replayed"] is False and skipped["roster_margin_adj"] == 0.0
+
 
 def test_key_player_roster_replay_unblocks_fg_projection_groups(
     monkeypatch: pytest.MonkeyPatch,
