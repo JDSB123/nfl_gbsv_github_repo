@@ -344,11 +344,95 @@ def test_bicep_jobs_sizes_identity_and_least_privilege() -> None:
     assert "scripts/ado/deploy_batch_jobs.sh" in pipeline
 
 
-def test_model_job_retries_one_replica_train_job_never() -> None:
-    """A platform BackoffLimitExceeded must not fail the 15-minute model job (and page the
-    timer-failure alert); the 3 h train/refit job never reruns automatically."""
-    jobs = (ROOT / "infra/aca/jobs.bicep").read_text(encoding="utf-8")
-    assert "runKind: 'model', retries: 1 }" in jobs
-    assert "runKind: trainRunKind, retries: 0 }" in jobs
-    assert "replicaRetryLimit: spec.retries" in jobs
-    assert "replicaRetryLimit: 0" not in jobs
+
+class _Blobs:
+    def __init__(self) -> None:
+        self.blobs: dict[str, bytes] = {}
+
+    def upload_blob(self, name: str, data: bytes) -> None:
+        self.blobs[name] = data
+
+    def download_blob(self, name: str) -> bytes | None:
+        return self.blobs.get(name)
+
+
+def test_platform_failed_execution_that_completed_does_not_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ACA marked the execution Failed (BackoffLimitExceeded) but its container finished the
+    body and wrote the marker naming that execution: no BatchJobFailedError. Any other case
+    (no marker, another execution's marker, a failed body) still raises."""
+    import function_app as fa
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    monkeypatch.setenv("CONTAINER_APP_JOB_EXECUTION_NAME", "azcaj-model-tok-ik3enlf")
+    assert aca_runner.record_completion(
+        store, "model", "lock_held", revision="r", finished_at_utc="2026-12-02T12:02:07Z"
+    )
+    failed = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-ik3enlf",
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(failed))
+    fa._dispatch_batch_job("model", "Model pipeline timer")  # suppressed: it completed
+
+    other = dict(failed, previous_execution="azcaj-model-tok-crashed")
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(other))
+    with pytest.raises(aca_runner.BatchJobFailedError):  # crash: no marker for it
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+
+    store.blobs.clear()
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(failed))
+    with pytest.raises(aca_runner.BatchJobFailedError):  # no marker at all
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+
+
+def test_completion_marker_shape_and_execution_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Blobs()
+    monkeypatch.delenv("CONTAINER_APP_JOB_EXECUTION_NAME", raising=False)
+    monkeypatch.setenv("HOSTNAME", "azcaj-train-w4mvyt43ca5us-yitddxe-kslsl")
+    assert aca_runner.current_execution_name() == "azcaj-train-w4mvyt43ca5us-yitddxe"
+    assert aca_runner.record_completion(
+        store, "refit", "succeeded", revision="abc", finished_at_utc="t"
+    )
+    (name,) = store.blobs
+    assert name == "batch/executions/train/last_completed.json"  # refit runs on the train job
+    marker = json.loads(store.blobs[name])
+    assert marker["execution"] == "azcaj-train-w4mvyt43ca5us-yitddxe"
+    assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) == marker
+    # A body that failed never counts, and outside a job nothing is written.
+    store.blobs[name] = json.dumps(dict(marker, status="failed")).encode()
+    assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) is None
+    monkeypatch.setenv("HOSTNAME", "laptop")
+    assert aca_runner.current_execution_name() is None
+    assert not aca_runner.record_completion(
+        _Blobs(), "model", "succeeded", revision="r", finished_at_utc="t"
+    )
+
+
+def test_batch_job_writes_marker_only_after_the_body_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import function_app as fa
+    from gbsv_nfl import batch_job
+    from gbsv_nfl.storage import blob_sync
+
+    store = _Blobs()
+    monkeypatch.setattr(blob_sync, "open_container", lambda: store)
+    monkeypatch.setenv("CONTAINER_APP_JOB_EXECUTION_NAME", "azcaj-model-tok-abc")
+    monkeypatch.setattr(batch_job, "_configure_logging", lambda: None)
+    monkeypatch.setattr(fa, "run_model_pipeline_once", lambda runner: "succeeded")
+    assert batch_job.main(["model"]) == 0
+    marker = json.loads(store.blobs["batch/executions/model/last_completed.json"])
+    assert marker["execution"] == "azcaj-model-tok-abc" and marker["status"] == "succeeded"
+
+    store.blobs.clear()
+
+    def boom(runner: str) -> str:
+        raise RuntimeError("body failed")
+
+    monkeypatch.setattr(fa, "run_model_pipeline_once", boom)
+    assert batch_job.main(["model"]) == 1
+    assert store.blobs == {}

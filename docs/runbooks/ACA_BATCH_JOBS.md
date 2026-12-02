@@ -22,14 +22,21 @@ in-process and job runs can never overlap. A running execution is never doubled.
 the previous execution failed, the timer raises after starting the next one, so the
 existing `nfl-gbsv-timer-failures` alert still fires.
 
-**Replica retries.** The model job retries one replica (`replicaRetryLimit: 1`); the
-train/refit job retries none. Before 2026-12-02 the model job retried none, and the platform
-marked 4 executions in 10 days `BackoffLimitExceeded` about 60 s after start, before the
-container ran. Each time the container later exited 0, but the next tick reported a failed
-job and paged `nfl-gbsv-timer-failures`. A duplicate replica is harmless, because the
-`model-pipeline` lease makes it exit 0 with `lock_held`. To check a failure, read the
-execution's events in `ContainerAppSystemLogs_CL` (the `Reason_s` and `Log_s` columns) and
-the container's exit code.
+**Platform-failed but completed.** Sometimes the platform marks an execution `Failed`
+(`BackoffLimitExceeded` about 60 s after start) even though its container then ran the body
+and exited 0. Between 11-26 and 12-02 this happened 4 times, each paging
+`nfl-gbsv-timer-failures` for a run that had worked.
+
+- **The completion marker.** When the body returns, the job container writes
+  `batch/executions/<job>/last_completed.json`. It holds the execution name (from
+  `CONTAINER_APP_JOB_EXECUTION_NAME`, or failing that the replica hostname), the status and the
+  revision.
+- **Suppression is narrow.** The dispatcher drops the failure only when the marker names exactly
+  the execution the platform marked failed, with status `succeeded`, `lock_held` or `skipped`.
+  It then logs `BATCH_JOB_PLATFORM_FAILED_BUT_COMPLETED` at WARNING instead of raising. A crash
+  or failed body writes no marker and still alerts.
+- **No retries.** Replica retries stay at 0: a retry after a crash would find the dead replica's
+  lease still held (up to 900 s) and exit 0 with `lock_held`, which would hide the crash.
 
 Identity: the jobs use the existing user-assigned identity `azidw4mvyt43ca5us` (Key Vault
 Secrets User, blob access, SQL database user). New grants: `AcrPull` on the registry and

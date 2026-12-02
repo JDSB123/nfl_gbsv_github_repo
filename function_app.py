@@ -2760,6 +2760,23 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
         result.get("previous_status"),
     )
     if result.get("action") == "started" and result.get("previous_status") == "Failed":
+        from gbsv_nfl.batch.aca_runner import completed_despite_failure
+
+        previous = result.get("previous_execution")
+        marker = completed_despite_failure(open_container(), kind, previous)
+        if marker is not None:
+            # The platform marked it Failed, but its container finished the body (it wrote
+            # the completion marker naming that execution): not a job failure.
+            logger.warning(
+                "BATCH_JOB_PLATFORM_FAILED_BUT_COMPLETED: %s previous %s execution %s "
+                "status=%s finished_at=%s",
+                label,
+                kind,
+                previous,
+                marker.get("status"),
+                marker.get("finished_at_utc"),
+            )
+            return
         raise BatchJobFailedError(
             f"{label}: previous {kind} job execution "
             f"{result.get('previous_execution')} failed (new execution started)"

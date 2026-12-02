@@ -70,12 +70,33 @@ def main(argv: list[str] | None = None) -> int:
             status = runner(runner="aca")
             logger.info("BATCH_JOB_END kind=%s status=%s", kind, status)
             code = 0
+            _record_completion(kind, status, revision)
     except Exception:
         logger.exception("BATCH_JOB_FAILED kind=%s revision=%s", kind, revision)
         code = 1
     finally:
         flush_telemetry()
     return code
+
+
+def _record_completion(kind: str, status: str, revision: str) -> None:
+    """Completion marker for the dispatcher (``aca_runner.completed_despite_failure``)."""
+    from datetime import UTC, datetime
+
+    from gbsv_nfl.batch.aca_runner import record_completion
+    from gbsv_nfl.storage.blob_sync import open_container
+
+    try:
+        container = open_container()
+    except Exception:
+        container = None
+    record_completion(
+        container,
+        kind,
+        str(status),
+        revision=revision,
+        finished_at_utc=datetime.now(UTC).isoformat(),
+    )
 
 
 if __name__ == "__main__":

@@ -106,8 +106,8 @@ var commonEnv = [
 var trainRunKind = stackBEnabled == 'true' ? 'train' : 'refit'
 
 var jobSpecs = [
-  { name: 'azcaj-model-${resourceToken}', kind: 'model', cpu: json('1.0'), memory: '2Gi', timeout: 3600, runKind: 'model', retries: 1 }
-  { name: 'azcaj-train-${resourceToken}', kind: 'train', cpu: json('2.0'), memory: '4Gi', timeout: 10800, runKind: trainRunKind, retries: 0 }
+  { name: 'azcaj-model-${resourceToken}', kind: 'model', cpu: json('1.0'), memory: '2Gi', timeout: 3600, runKind: 'model' }
+  { name: 'azcaj-train-${resourceToken}', kind: 'train', cpu: json('2.0'), memory: '4Gi', timeout: 10800, runKind: trainRunKind }
 ]
 
 // Per-kind env. Training may use the 3 h job timeout (owner-approved 2026-11-25 11:52 PM
@@ -139,13 +139,7 @@ resource jobs 'Microsoft.App/jobs@2024-03-01' = [for spec in jobSpecs: {
     configuration: {
       triggerType: 'Manual'
       replicaTimeout: spec.timeout
-      // The 15-minute model job retries one replica: the platform intermittently marks an
-      // execution BackoffLimitExceeded ~60 s after start (before the container even runs;
-      // 4 times in 10 days to 2026-12-02) while the container later exits 0, and with no retry
-      // the next timer tick reported it as a failed job (sev-1 nfl-gbsv-timer-failures). A
-      // duplicate replica is harmless: the model-pipeline lease makes it exit 0 (lock_held).
-      // The 3 h train/refit job never retries automatically.
-      replicaRetryLimit: spec.retries
+      replicaRetryLimit: 0
       manualTriggerConfig: {
         parallelism: 1
         replicaCompletionCount: 1

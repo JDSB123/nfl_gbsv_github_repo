@@ -12,6 +12,7 @@ built-in "Container Apps Jobs Operator" role on the two jobs.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -34,6 +35,12 @@ JOB_KINDS = ("model", "train")
 JOB_OF_KIND = {"model": "model", "train": "train", "refit": "train"}
 ACTIVE_STATES = frozenset({"Running", "Processing"})
 TERMINAL_STATES = frozenset({"Succeeded", "Failed", "Stopped", "Degraded"})
+# Written by the job container when its body returned (any of COMPLETED_STATUSES). The
+# platform can mark an execution Failed although its container ran and exited 0 (seen as
+# ``BackoffLimitExceeded`` ~60 s after start); the dispatcher trusts the marker only when it
+# names that exact execution. A crash writes no marker, so it still alerts.
+COMPLETION_BLOB = "batch/executions/{job}/last_completed.json"
+COMPLETED_STATUSES = frozenset({"succeeded", "lock_held", "skipped"})
 
 
 class BatchJobFailedError(RuntimeError):
@@ -244,3 +251,58 @@ def batch_preflight(*, client: AcaJobsClient | None = None) -> dict[str, Any]:
         report["jobs"][kind] = entry
     report["ok"] = ok
     return report
+
+
+def current_execution_name() -> str | None:
+    """This container's job execution name (Container Apps env, else the replica hostname
+    ``<execution>-<suffix>``); None outside a Container Apps job."""
+    name = os.environ.get("CONTAINER_APP_JOB_EXECUTION_NAME", "").strip()
+    if name:
+        return name
+    host = os.environ.get("HOSTNAME", "").strip()
+    if host.startswith("azcaj-") and host.count("-") >= 4:
+        return host.rsplit("-", 1)[0]
+    return None
+
+
+def record_completion(
+    container: Any, kind: str, status: str, *, revision: str, finished_at_utc: str
+) -> bool:
+    """Write the completion marker for this execution; never raises."""
+    execution = current_execution_name()
+    if container is None or not execution:
+        logger.warning("BATCH_JOB_MARKER_SKIPPED kind=%s execution=%s", kind, execution)
+        return False
+    job = JOB_OF_KIND.get(kind, kind)
+    body = {
+        "execution": execution,
+        "kind": kind,
+        "status": status,
+        "revision": revision,
+        "finished_at_utc": finished_at_utc,
+    }
+    try:
+        container.upload_blob(COMPLETION_BLOB.format(job=job), json.dumps(body).encode())
+    except Exception as error:  # the marker is evidence, never a reason to fail the job
+        logger.warning("BATCH_JOB_MARKER_FAILED kind=%s: %s", kind, type(error).__name__)
+        return False
+    return True
+
+
+def completed_despite_failure(container: Any, kind: str, execution: str | None) -> Any:
+    """The completion marker when the execution the platform marked Failed in fact finished
+    its body (marker names that exact execution); otherwise None."""
+    if container is None or not execution:
+        return None
+    try:
+        raw = container.download_blob(COMPLETION_BLOB.format(job=JOB_OF_KIND.get(kind, kind)))
+        data = json.loads(raw) if raw else None
+    except Exception:
+        return None
+    if (
+        isinstance(data, dict)
+        and data.get("execution") == execution
+        and data.get("status") in COMPLETED_STATUSES
+    ):
+        return data
+    return None
