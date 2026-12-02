@@ -40,6 +40,12 @@ from gbsv_nfl.providers.nflverse_snap_counts import parse_snap_counts_csv, team_
 MODES: tuple[str, ...] = ("sched", "blind", "scores", "pregame")
 GAME_TYPES: tuple[str, ...] = ("REG", "WC", "DIV", "CON", "SB")
 TEAM_ALIASES = {"STL": "LA", "SD": "LAC", "OAK": "LV"}
+# Roster strength as the replay reproduces it: the board's own code path with no ESPN roster
+# for either team, i.e. key players only -- non-QB contributors (snap share over their last 6
+# games x position weight) listed Out/Doubtful on that week's injury report. The live board
+# also counts ESPN IR/PUP/suspended designations and departures, which have no point-in-time
+# history (ADR_MODEL_LIFECYCLE, roster strength amendment).
+ROSTER_REPLAY_VARIANT = "injury_report_key_players_v1"
 
 # Extra hook: (history rows, target rows, venues) -> {game_id: value} recorded as ``elo_v2``.
 ExtraFn = Callable[[list[GameRow], list[GameRow], dict[str, Any]], dict[str, Any]]
@@ -157,17 +163,22 @@ def served_stages(
 ) -> dict[str, Any]:
     """The board's downstream serving stages on a copy of one prediction (board.py
     ``_stats_ensemble_predictions``): QB/injury residual, red-zone total residual, public
-    score projection. ESPN roster strength is not replayed (``rosters=None``): its live roster
-    status has no point-in-time history. Returns the adjustments and the served projection."""
+    score projection. Roster strength (when enabled) is replayed for key players only
+    (``ROSTER_REPLAY_VARIANT``: no ESPN roster for either team, so only injury-report Out/Doubtful
+    contributors count); ESPN reserve/departure status has no point-in-time history. Returns
+    the adjustments and the served projection."""
+    from gbsv_nfl.models import roster_strength
     from gbsv_nfl.pipeline.board import _apply_qb_injury_residual, _apply_rz_total_residual
     from gbsv_nfl.pipeline.board_projection import publish_public_projection
 
     served = copy.deepcopy(pred)
-    _apply_qb_injury_residual(served, targets, qb_eff, snaps, injuries, None)
+    rosters: dict[str, dict[str, str]] | None = {} if roster_strength.enabled() else None
+    _apply_qb_injury_residual(served, targets, qb_eff, snaps, injuries, rosters)
     _apply_rz_total_residual(served, targets, units)
     publish_public_projection(served)
     comps = served.get("components") or {}
     ens = served.get("ensemble") or {}
+    rs = (comps.get("qb_injury_residual") or {}).get("roster_strength") or {}
     return {
         "residual_margin_adj": float(
             (comps.get("qb_injury_residual") or {}).get("home_margin_adjustment", 0.0)
@@ -175,7 +186,8 @@ def served_stages(
         "rz_total_adj": float((comps.get("rz_total_residual") or {}).get("total_adjustment", 0.0)),
         "served_margin": ens.get("home_margin"),
         "served_total": ens.get("total"),
-        "roster_strength_replayed": False,
+        "roster_margin_adj": float(rs.get("home_margin_adjustment", 0.0) or 0.0),
+        "roster_strength_replayed": ROSTER_REPLAY_VARIANT if rosters is not None else False,
     }
 
 

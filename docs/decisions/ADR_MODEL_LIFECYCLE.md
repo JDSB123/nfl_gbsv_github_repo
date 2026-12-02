@@ -103,6 +103,40 @@ published margin by 0.2: at (−9.96, 40.0), the published margin is −10.0 bef
   by rounding and 0 unexplained, and the check passes. The candidate stays unpromotable for two
   reasons: `seg_1h_home_nll` FAIL (+0.0028, SE 0.0012), and roster strength.
 
+**Roster strength amendment (owner decision 2026-12-02: "a rule with at least key players").**
+
+*Before.* While roster strength (`roster_strength_snap_value_prior_week_v1`, enabled live since
+2026-11-19 despite a failed acceptance test) is on, the gate refused every changed FG-projection
+group. The replay could not reproduce the live adjustment, so every full-game refit was blocked.
+
+*What is replayed now.* The key-player part of roster strength, through the board's own code
+path called with no ESPN roster for either team: `rosters={}`, the same fallback the live board
+uses for a team whose ESPN roster is unavailable.
+- **Who counts.** A player counts when both hold:
+  - he is a non-QB contributor with snaps in the team's last 6 games;
+  - he is listed Out or Doubtful on that week's injury report.
+- **His value.** Position weight × mean snap share over his last 6 appearances.
+- **The adjustment.** `COEF × (home value − away value)`, unchanged.
+- **Point-in-time inputs only.** The nflverse injury report and prior-week snap counts. These are
+  the inputs the replay already uses for the QB/injury residual.
+- **Applied equally.** It goes into the served projection of the active and the candidate set
+  alike. The replay records `roster_margin_adj` and `roster_strength_replayed =
+  injury_report_key_players_v1`.
+
+*Rule.* The `roster_strength` serving stage is `REPRODUCED_KEY_PLAYERS` when every holdout
+replay row carries that variant, and the stage then does not refuse. A replay without it, from
+older replay code or with any holdout row missing it, still refuses. Disabled roster strength
+stays `DISABLED`.
+
+*Not scored.* The live board additionally counts ESPN reserve designations (IR, PUP, NFI,
+suspended) and players no longer on the ESPN roster. That has no point-in-time history: roster
+snapshots exist only from 2026-11-19. It is identical for both sets at serving time and is left
+out of the comparison. Once snapshots cover at least one full holdout season, the replay can add
+it from `rosters/snapshots/`.
+
+*Timing.* Committed before any holdout was scored with it. The next scheduled refit (Tuesday
+2026-12-08 12:17 UTC) is the first under this rule.
+
 ### 5. Explicit promotion
 
 - **Commands.** `gbsv-nfl models promote|rollback`, which swap the pointer with an

@@ -167,9 +167,60 @@ def test_pit_replay_records_the_served_stages(monkeypatch: pytest.MonkeyPatch) -
         "rz_total_adj": -0.4,
         "served_margin": 3.5,
         "served_total": 43.7,
+        "roster_margin_adj": 0.0,
         "roster_strength_replayed": False,
     }
     assert pred["ensemble"]["home_margin"] == 3.04  # the recorded prediction is untouched
+
+
+def test_pit_replay_replays_key_player_roster_strength(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With roster strength on, the replay runs the board's own path with no ESPN roster for
+    either team (rosters == {}): only injury-report Out/Doubtful key players count."""
+    from gbsv_nfl.models import pit_replay
+
+    monkeypatch.setenv("GBSV_ROSTER_STRENGTH_ENABLED", "1")
+    seen: list[Any] = []
+
+    def residual(p: dict[str, Any], *args: Any) -> None:
+        seen.append(args[-1])
+        p["components"]["qb_injury_residual"] = {
+            "home_margin_adjustment": 0.9,
+            "roster_strength": {"home_margin_adjustment": 0.4},
+        }
+
+    monkeypatch.setattr("gbsv_nfl.pipeline.board._apply_qb_injury_residual", residual)
+    monkeypatch.setattr("gbsv_nfl.pipeline.board._apply_rz_total_residual", lambda p, *a: None)
+    pred: dict[str, Any] = {
+        "game_id": "g",
+        "ensemble": {"home_margin": 3.0, "total": 44.0},
+        "components": {"joint": {"features": {}}},
+    }
+    out = pit_replay.served_stages(pred, [], [], [], [], [])
+    assert seen == [{}]  # board path, no ESPN roster for any team
+    assert out["roster_margin_adj"] == 0.4 and out["residual_margin_adj"] == 0.9
+    assert out["roster_strength_replayed"] == pit_replay.ROSTER_REPLAY_VARIANT
+
+
+def test_key_player_roster_replay_unblocks_fg_projection_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Roster strength on and every replay row carrying the key-player variant: the stage is
+    reproduced and no longer refuses FG-projection groups; one row without it still refuses."""
+    from gbsv_nfl.models import pit_replay
+
+    monkeypatch.setenv("GBSV_ROSTER_STRENGTH_ENABLED", "1")
+    inputs = syn.build(cutoff_week=34)
+    replay = inputs.replay.copy()
+    replay["roster_strength_replayed"] = pit_replay.ROSTER_REPLAY_VARIANT
+    _, ev = _build(syn.replace_replay(inputs, replay))
+    assert ev["serving_stages"]["roster_strength"].startswith("REPRODUCED_KEY_PLAYERS")
+    assert not any("roster_strength" in r for r in ev["gate"]["reasons"])
+    assert ev["gate"]["promotable"] is True
+    holdout_row = replay.index[replay["season"] == replay["season"].max()][0]
+    replay.loc[holdout_row, "roster_strength_replayed"] = False
+    _, partial = _build(syn.replace_replay(inputs, replay))
+    assert partial["serving_stages"]["roster_strength"].startswith("NOT_REPRODUCIBLE")
+    assert partial["gate"]["promotable"] is False
 
 
 # --- finding 3: each set's own SDs ---------------------------------------------------------
