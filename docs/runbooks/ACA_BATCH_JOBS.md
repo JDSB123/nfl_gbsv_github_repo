@@ -22,6 +22,22 @@ in-process and job runs can never overlap. A running execution is never doubled.
 the previous execution failed, the timer raises after starting the next one, so the
 existing `nfl-gbsv-timer-failures` alert still fires.
 
+**Platform-failed but completed.** Sometimes the platform marks an execution `Failed`
+(`BackoffLimitExceeded` about 60 s after start) even though its container then ran the body
+and exited 0. Between 11-26 and 12-02 this happened 4 times, each paging
+`nfl-gbsv-timer-failures` for a run that had worked.
+
+- **The completion marker.** When the body returns, the job container writes
+  `batch/executions/<job>/last_completed.json`. It holds the execution name (from
+  `CONTAINER_APP_JOB_EXECUTION_NAME`, or failing that the replica hostname), the status and the
+  revision.
+- **Suppression is narrow.** The dispatcher drops the failure only when the marker names exactly
+  the execution the platform marked failed, with status `succeeded`, `lock_held` or `skipped`.
+  It then logs `BATCH_JOB_PLATFORM_FAILED_BUT_COMPLETED` at WARNING instead of raising. A crash
+  or failed body writes no marker and still alerts.
+- **No retries.** Replica retries stay at 0: a retry after a crash would find the dead replica's
+  lease still held (up to 900 s) and exit 0 with `lock_held`, which would hide the crash.
+
 Identity: the jobs use the existing user-assigned identity `azidw4mvyt43ca5us` (Key Vault
 Secrets User, blob access, SQL database user). New grants: `AcrPull` on the registry and
 `Container Apps Jobs Operator` on the two jobs (so the Functions can start them). Secrets
