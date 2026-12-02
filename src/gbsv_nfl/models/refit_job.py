@@ -236,17 +236,48 @@ def served_projection(
     coefficients), then the public score projection (rounding to one decimal)."""
     from gbsv_nfl.pipeline.board_projection import public_projection
 
-    margin, total = project(frame, joint, qb)
-    adj_m = _col(frame, "residual_margin_adj") if "residual_margin_adj" in frame else 0.0
-    adj_t = _col(frame, "rz_total_adj") if "rz_total_adj" in frame else 0.0
-    m = np.round(margin + adj_m, 2)
-    t = np.round(total + adj_t, 2)
+    m, t = pre_public_projection(frame, joint, qb)
     out_m, out_t = np.empty(len(m)), np.empty(len(m))
     for i, (mi, ti) in enumerate(zip(m, t, strict=True)):
         pub = public_projection({"home_margin": float(mi), "total": float(ti)})
         assert pub is not None
         out_m[i], out_t[i] = pub["home_margin"], pub["total"]
     return out_m, out_t
+
+
+def pre_public_projection(
+    frame: pd.DataFrame, joint: reg.JointGroup, qb: reg.QbAdjustGroup
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """The served margin/total before the public rounding (``served_projection``'s input)."""
+    margin, total = project(frame, joint, qb)
+    adj_m = _col(frame, "residual_margin_adj") if "residual_margin_adj" in frame else 0.0
+    adj_t = _col(frame, "rz_total_adj") if "rz_total_adj" in frame else 0.0
+    return np.round(margin + adj_m, 2), np.round(total + adj_t, 2)
+
+
+# A served mismatch beyond one rounding step counts as reproduced only when nudging the
+# unrounded projection by at most CONSISTENCY_TOLERANCE reproduces the replay's published
+# pair exactly: public_projection rounds margin and total, then home, away and the margin
+# again, so a 0.01-point difference at a boundary can move the published margin by 0.2.
+ROUNDING_SEARCH_STEPS = 21
+
+
+def rounding_explained(m0: float, t0: float, served_m: float, served_t: float) -> bool:
+    """True when some (dm, dt) within +-CONSISTENCY_TOLERANCE maps (m0+dm, t0+dt) through
+    ``public_projection`` onto exactly the replay's published (served_m, served_t)."""
+    from gbsv_nfl.pipeline.board_projection import public_projection
+
+    grid = np.linspace(-CONSISTENCY_TOLERANCE, CONSISTENCY_TOLERANCE, ROUNDING_SEARCH_STEPS)
+    for dm in grid:
+        for dt in grid:
+            pub = public_projection({"home_margin": m0 + float(dm), "total": t0 + float(dt)})
+            if (
+                pub is not None
+                and abs(pub["home_margin"] - served_m) <= 1e-9
+                and abs(pub["total"] - served_t) <= 1e-9
+            ):
+                return True
+    return False
 
 
 def _clusters(seasons: Any, weeks: Any) -> list[tuple[int, int]]:
@@ -820,17 +851,47 @@ def score_holdout(
         dt = float(np.max(np.abs(base_t - hold["pred_total"].to_numpy(dtype=float))))
         sm = float(np.max(np.abs(am - hold["served_margin"].to_numpy(dtype=float))))
         st = float(np.max(np.abs(at - hold["served_total"].to_numpy(dtype=float))))
+        served_m = hold["served_margin"].to_numpy(dtype=float)
+        served_t = hold["served_total"].to_numpy(dtype=float)
+        pm, pt = pre_public_projection(hold, act.joint, act.qb_adjust)
+        # A missing or non-finite value is never reproduced (NaN compares false, so it must be
+        # caught explicitly rather than fall through the tolerance comparisons).
+        non_finite = ~(
+            np.isfinite(served_m)
+            & np.isfinite(served_t)
+            & np.isfinite(am)
+            & np.isfinite(at)
+            & np.isfinite(pm)
+            & np.isfinite(pt)
+        )
+        beyond = np.flatnonzero(
+            non_finite
+            | (np.abs(am - served_m) > SERVED_TOLERANCE)
+            | (np.abs(at - served_t) > SERVED_TOLERANCE)
+        )
+        unexplained = [
+            int(i)
+            for i in beyond
+            if non_finite[i]
+            or not rounding_explained(
+                float(pm[i]), float(pt[i]), float(served_m[i]), float(served_t[i])
+            )
+        ]
         consistency.update(
             max_abs_margin_diff=dm,
             max_abs_total_diff=dt,
             max_abs_served_margin_diff=sm,
             max_abs_served_total_diff=st,
+            served_rows_beyond_one_step=len(beyond),
+            served_rows_rounding_explained=len(beyond) - len(unexplained),
+            served_rows_unexplained=len(unexplained),
+            served_rows_non_finite=int(non_finite.sum()),
+            served_rule="a published margin/total more than one rounding step from the replay "
+            "counts as reproduced only when a nudge of at most tolerance_points to the unrounded "
+            "projection reproduces the replay's published pair exactly",
         )
         consistency["ok"] = bool(
-            dm <= CONSISTENCY_TOLERANCE
-            and dt <= CONSISTENCY_TOLERANCE
-            and sm <= SERVED_TOLERANCE
-            and st <= SERVED_TOLERANCE
+            dm <= CONSISTENCY_TOLERANCE and dt <= CONSISTENCY_TOLERANCE and not unexplained
         )
     else:
         consistency["ok"] = False

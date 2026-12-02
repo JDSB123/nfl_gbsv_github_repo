@@ -272,3 +272,34 @@ def test_load_inputs_plumbing_installs_active_set_for_the_replay(
     assert len(out.replay) == int(
         ((inputs.replay["season"] < 2022) | (inputs.replay["week"] <= 23)).sum()
     )
+
+
+def test_served_mismatch_counts_only_when_rounding_explains_it() -> None:
+    """public_projection rounds margin/total, then home, away and the margin again: a 0.01
+    nudge at (-9.96, 40.0) moves the published margin from -10.0 to -9.8 (two steps). That
+    is reproduced; a published value no nudge within the tolerance can reach is not."""
+    from gbsv_nfl.models import refit_job as rj
+    from gbsv_nfl.pipeline.board_projection import public_projection
+
+    here = public_projection({"home_margin": -9.96, "total": 40.0})
+    nudged = public_projection({"home_margin": -9.95, "total": 40.01})
+    assert here is not None and nudged is not None
+    assert abs(here["home_margin"] - nudged["home_margin"]) > rj.SERVED_TOLERANCE
+    # The replay published the nudged pair; the active set's unrounded value is 0.01 away.
+    assert rj.rounding_explained(-9.96, 40.0, nudged["home_margin"], nudged["total"])
+    assert not rj.rounding_explained(-9.96, 40.0, nudged["home_margin"] + 1.0, nudged["total"])
+    assert not rj.rounding_explained(-9.96, 40.0, here["home_margin"], here["total"] + 0.5)
+
+
+def test_non_finite_served_value_fails_consistency() -> None:
+    """A missing published value is never reproduced (NaN compares false everywhere)."""
+    from dataclasses import replace
+
+    inputs = syn.build()
+    replay = inputs.replay.copy()
+    holdout_row = replay.index[replay["season"] == replay["season"].max()][0]
+    replay.loc[holdout_row, "served_margin"] = float("nan")
+    _, ev = _build(replace(inputs, replay=replay))
+    check = ev["consistency_check"]
+    assert check["ok"] is False
+    assert check["served_rows_non_finite"] == 1 and check["served_rows_unexplained"] == 1
