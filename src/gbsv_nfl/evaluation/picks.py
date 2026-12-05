@@ -1914,6 +1914,8 @@ def _score_row(
         "block_reasons": block_reasons,
         "stake_type": _live.STAKE_TYPE if live_bet else None,
         "stake_units": _live.STAKE_UNITS if live_bet else None,
+        # The rating that admitted the pick, from the unrounded edge (logs never recompute it).
+        "fire_rating": (fire(edge) if edge > 0 else None) if live_bet else None,
         "pick": pick_text,
         "pick_team_id": pick_team,
         "side": side,
@@ -2476,20 +2478,48 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def _log_safe(value: Any) -> str:
+    """A feed-sourced value made safe for a single log line (no control characters)."""
+    return "".join(ch if ch.isprintable() else " " for ch in str(value))
+
+
+def live_pick_entries(card: dict[str, Any]) -> list[dict[str, Any]]:
+    """The card's official picks as plain log/telemetry fields (rating as admitted)."""
+    out = []
+    for bet in card.get("official_bets") or []:
+        if not isinstance(bet, dict):
+            continue
+        edge = _as_float(bet.get("edge"))
+        rating = bet.get("fire_rating")
+        if not isinstance(rating, int):
+            rating = fire(edge) if edge is not None and edge > 0 else None
+        out.append(
+            {
+                "game_id": _log_safe(bet.get("game_id")),
+                "segment": _log_safe(bet.get("segment")),
+                "market": _log_safe(bet.get("market")),
+                "pick": _log_safe(bet.get("pick")),
+                "fire": rating,
+                "edge": edge if edge is None else round(edge, 4),
+                "stake_units": bet.get("stake_units"),
+                "stake_type": _log_safe(bet.get("stake_type")),
+            }
+        )
+    return out
+
+
 def live_pick_summary(card: dict[str, Any]) -> str:
     """One compact log line of the card's official picks (live mode: paper picks).
 
     ``LIVE_PICKS: count=N picks=game segment market "pick" fire=F edge=E; ...`` so the
-    day's live picks are visible in App Insights without reading the card blob.
+    day's live picks are visible in App Insights without reading the card blob. Every
+    feed-sourced value has its control characters removed (one line per summary).
     """
-    bets = [b for b in card.get("official_bets") or [] if isinstance(b, dict)]
-    parts = []
-    for bet in bets:
-        edge = _as_float(bet.get("edge"))
-        parts.append(
-            f"{bet.get('game_id')} {bet.get('segment')} {bet.get('market')} "
-            f'"{bet.get("pick")}" fire={fire(edge) if edge is not None and edge > 0 else "na"} '
-            f"edge={edge if edge is None else round(edge, 4)} "
-            f"stake={bet.get('stake_units')}u {bet.get('stake_type')}"
-        )
-    return f"LIVE_PICKS: count={len(bets)} picks={'; '.join(parts) or 'none'}"
+    entries = live_pick_entries(card)
+    parts = [
+        f"{e['game_id']} {e['segment']} {e['market']} \"{e['pick']}\" "
+        f"fire={e['fire'] if e['fire'] is not None else 'na'} edge={e['edge']} "
+        f"stake={e['stake_units']}u {e['stake_type']}"
+        for e in entries
+    ]
+    return f"LIVE_PICKS: count={len(entries)} picks={'; '.join(parts) or 'none'}"

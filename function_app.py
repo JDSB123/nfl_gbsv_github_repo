@@ -34,6 +34,7 @@ from gbsv_nfl.domain.models import (
 from gbsv_nfl.evaluation.picks import (
     DEFAULT_LOOKAHEAD_HOURS,
     build_today_pick_card,
+    live_pick_entries,
     live_pick_summary,
 )
 from gbsv_nfl.evaluation.quote_history import SharedLatestQuoteReads
@@ -487,6 +488,23 @@ def api_nfl_fetch(req: func.HttpRequest) -> func.HttpResponse:
     return _picks_response(req, dashboard_safe=True)
 
 
+def _log_live_picks(card: dict[str, Any]) -> None:
+    """``LIVE_PICKS:`` line plus queryable dimensions (``live_pick_count``, ``live_picks``)
+    for a card that is being served."""
+    entries = live_pick_entries(card)
+    logger.info(
+        "%s",
+        live_pick_summary(card),
+        extra={
+            "custom_dimensions": {
+                "event": "live_picks",
+                "live_pick_count": len(entries),
+                "live_picks": json.dumps(entries, separators=(",", ":")),
+            }
+        },
+    )
+
+
 def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
     """Refresh the board and return capture plus pick-card payload."""
     settings = Settings()
@@ -607,7 +625,7 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
                 official_bets=[],
             )
         if pick_card.get("ready"):
-            logger.info("%s", live_pick_summary(pick_card))
+            _log_live_picks(pick_card)
     except Exception as error:
         logger.exception(
             "Fetch succeeded but pick-card generation failed: %s: %s",
@@ -1258,7 +1276,7 @@ def _picks_response_uncached(
         )
     # Logged only once the card is the one that will be served (board identity verified),
     # for every request mode.
-    logger.info("%s", live_pick_summary(card))
+    _log_live_picks(card)
     # Readiness passed (unvalidated optional targets excluded). Staking is still PASS:
     # no CLV promotion and no sizing/exposure/kill-switch policy, so staking stays not
     # ready and official_bets stay empty. Same dashboard fields as the degraded path.

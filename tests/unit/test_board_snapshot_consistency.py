@@ -612,8 +612,11 @@ def test_live_picks_logged_for_every_served_card_mode(
             _request(), dashboard_safe=dashboard_safe, season=2026
         )
     assert response.status_code == 200
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("LIVE_PICKS:")]
-    assert len(lines) == 1
+    records = [r for r in caplog.records if r.getMessage().startswith("LIVE_PICKS:")]
+    assert len(records) == 1
+    dims = records[0].custom_dimensions  # type: ignore[attr-defined]
+    assert dims["event"] == "live_picks" and isinstance(dims["live_pick_count"], int)
+    assert len(json.loads(dims["live_picks"])) == dims["live_pick_count"]
 
 
 @pytest.mark.parametrize("dashboard_safe", [False, True])
