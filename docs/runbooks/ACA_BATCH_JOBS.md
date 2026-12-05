@@ -27,7 +27,8 @@ existing `nfl-gbsv-timer-failures` alert still fires.
 and exited 0. Between 11-26 and 12-02 this happened 4 times, each paging
 `nfl-gbsv-timer-failures` for a run that had worked.
 
-- **The completion marker.** When the body returns, the job container writes
+- **The completion marker.** When the body returns, the job container writes an immutable
+  `batch/executions/<job>/completed/<execution>.json` and updates
   `batch/executions/<job>/last_completed.json`. It holds the execution name (from
   `CONTAINER_APP_JOB_EXECUTION_NAME`, or failing that the replica hostname), the status and the
   revision.

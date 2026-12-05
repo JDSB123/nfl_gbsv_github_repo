@@ -404,13 +404,17 @@ def test_completion_marker_shape_and_execution_name(monkeypatch: pytest.MonkeyPa
     assert aca_runner.record_completion(
         store, "refit", "succeeded", revision="abc", finished_at_utc="t"
     )
-    (name,) = store.blobs
-    assert name == "batch/executions/train/last_completed.json"  # refit runs on the train job
+    name = "batch/executions/train/last_completed.json"  # refit runs on the train job
+    assert set(store.blobs) == {
+        name,
+        "batch/executions/train/completed/azcaj-train-w4mvyt43ca5us-yitddxe.json",
+    }
     marker = json.loads(store.blobs[name])
     assert marker["execution"] == "azcaj-train-w4mvyt43ca5us-yitddxe"
     assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) == marker
     # A body that failed never counts, and outside a job nothing is written.
-    store.blobs[name] = json.dumps(dict(marker, status="failed")).encode()
+    failed_body = json.dumps(dict(marker, status="failed")).encode()
+    store.blobs = {k: failed_body for k in store.blobs}
     assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) is None
     monkeypatch.setenv("HOSTNAME", "laptop")
     assert aca_runner.current_execution_name() is None
@@ -520,3 +524,32 @@ def test_dispatch_reports_the_two_newest_finished_executions() -> None:
     out = aca_runner.dispatch_batch_job("model", client=Client(), target=target)  # type: ignore[arg-type]
     assert out["previous_execution"] == "c" and out["previous_status"] == "Failed"
     assert out["earlier_execution"] == "b" and out["earlier_status"] == "Succeeded"
+
+
+def test_newer_execution_cannot_hide_an_older_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed (platform-marked Failed), B failed, C starts and overwrites
+    last_completed.json before A is checked: A's own marker still proves it completed, so B is
+    an isolated failure and nothing pages."""
+    import function_app as fa
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    for execution in ("azcaj-model-tok-a", "azcaj-model-tok-c"):
+        monkeypatch.setenv("CONTAINER_APP_JOB_EXECUTION_NAME", execution)
+        assert aca_runner.record_completion(
+            store, "model", "succeeded", revision="r", finished_at_utc="t"
+        )
+    last = json.loads(store.blobs["batch/executions/model/last_completed.json"])
+    assert last["execution"] == "azcaj-model-tok-c"  # C overwrote the shared marker
+    result = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-b",
+        "earlier_status": "Failed",
+        "earlier_execution": "azcaj-model-tok-a",
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(result))
+    fa._dispatch_batch_job("model", "Model pipeline timer")  # B alone: no page
+    assert aca_runner.completed_despite_failure(store, "model", "azcaj-model-tok-b") is None

@@ -40,6 +40,9 @@ TERMINAL_STATES = frozenset({"Succeeded", "Failed", "Stopped", "Degraded"})
 # ``BackoffLimitExceeded`` ~60 s after start); the dispatcher trusts the marker only when it
 # names that exact execution. A crash writes no marker, so it still alerts.
 COMPLETION_BLOB = "batch/executions/{job}/last_completed.json"
+# One immutable marker per execution (``completed_despite_failure`` reads it first), so a newer
+# execution overwriting ``last_completed.json`` can never hide an older one's completion.
+EXECUTION_MARKER_BLOB = "batch/executions/{job}/completed/{execution}.json"
 COMPLETED_STATUSES = frozenset({"succeeded", "lock_held", "skipped"})
 # Consecutive failed executions before the timer raises (and pages nfl-gbsv-timer-failures).
 # The 15-minute model job tolerates one isolated failure (e.g. the platform never started the
@@ -291,7 +294,9 @@ def record_completion(
         "finished_at_utc": finished_at_utc,
     }
     try:
-        container.upload_blob(COMPLETION_BLOB.format(job=job), json.dumps(body).encode())
+        payload = json.dumps(body).encode()
+        container.upload_blob(EXECUTION_MARKER_BLOB.format(job=job, execution=execution), payload)
+        container.upload_blob(COMPLETION_BLOB.format(job=job), payload)
     except Exception as error:  # the marker is evidence, never a reason to fail the job
         logger.warning("BATCH_JOB_MARKER_FAILED kind=%s: %s", kind, type(error).__name__)
         return False
@@ -303,15 +308,22 @@ def completed_despite_failure(container: Any, kind: str, execution: str | None) 
     its body (marker names that exact execution); otherwise None."""
     if container is None or not execution:
         return None
-    try:
-        raw = container.download_blob(COMPLETION_BLOB.format(job=JOB_OF_KIND.get(kind, kind)))
-        data = json.loads(raw) if raw else None
-    except Exception:
-        return None
-    if (
-        isinstance(data, dict)
-        and data.get("execution") == execution
-        and data.get("status") in COMPLETED_STATUSES
+    job = JOB_OF_KIND.get(kind, kind)
+    # The execution's own immutable marker first; ``last_completed.json`` only covers
+    # executions that finished before per-execution markers existed.
+    for name in (
+        EXECUTION_MARKER_BLOB.format(job=job, execution=execution),
+        COMPLETION_BLOB.format(job=job),
     ):
-        return data
+        try:
+            raw = container.download_blob(name)
+            data = json.loads(raw) if raw else None
+        except Exception:
+            continue
+        if (
+            isinstance(data, dict)
+            and data.get("execution") == execution
+            and data.get("status") in COMPLETED_STATUSES
+        ):
+            return data
     return None
