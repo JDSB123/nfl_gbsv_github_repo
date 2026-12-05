@@ -2474,3 +2474,22 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, tuple):
         return [_json_safe(inner) for inner in value]
     return value
+
+
+def live_pick_summary(card: dict[str, Any]) -> str:
+    """One compact log line of the card's official picks (live mode: paper picks).
+
+    ``LIVE_PICKS: count=N picks=game segment market "pick" fire=F edge=E; ...`` so the
+    day's live picks are visible in App Insights without reading the card blob.
+    """
+    bets = [b for b in card.get("official_bets") or [] if isinstance(b, dict)]
+    parts = []
+    for bet in bets:
+        edge = _as_float(bet.get("edge"))
+        parts.append(
+            f"{bet.get('game_id')} {bet.get('segment')} {bet.get('market')} "
+            f'"{bet.get("pick")}" fire={fire(edge) if edge is not None and edge > 0 else "na"} '
+            f"edge={edge if edge is None else round(edge, 4)} "
+            f"stake={bet.get('stake_units')}u {bet.get('stake_type')}"
+        )
+    return f"LIVE_PICKS: count={len(bets)} picks={'; '.join(parts) or 'none'}"

@@ -31,7 +31,11 @@ from gbsv_nfl.domain.models import (
     MarketState,
     complete_market_states,
 )
-from gbsv_nfl.evaluation.picks import DEFAULT_LOOKAHEAD_HOURS, build_today_pick_card
+from gbsv_nfl.evaluation.picks import (
+    DEFAULT_LOOKAHEAD_HOURS,
+    build_today_pick_card,
+    live_pick_summary,
+)
 from gbsv_nfl.evaluation.quote_history import SharedLatestQuoteReads
 from gbsv_nfl.evaluation.readiness_strict import (
     DEFAULT_REQUIRED_1H_TARGETS,
@@ -1199,6 +1203,7 @@ def _picks_response_uncached(
         ).payload
         if dashboard_safe:
             logger.info("Card build (ready) elapsed: %.1fs", time.monotonic() - card_start)
+            logger.info("%s", live_pick_summary(card))
     except Exception as error:
         logger.exception(
             "Pick-card generation failed: %s: %s",

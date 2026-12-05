@@ -696,3 +696,15 @@ def test_live_card_serves_paper_picks_without_research_wording(
         if row["segment"] in {"1H", "1Q"}:
             assert row["decision"] != "BET"
     assert "research" not in card["policy_notes"].lower()
+
+
+@pytest.mark.usefixtures("live_fires")
+def test_live_pick_summary_logs_every_official_pick(dashboard_inputs: DashboardInputs) -> None:
+    from gbsv_nfl.evaluation.picks import live_pick_summary
+
+    card = dashboard_inputs.build()
+    line = live_pick_summary(card)
+    n = len(card["official_bets"])
+    assert line.startswith(f"LIVE_PICKS: count={n} picks=") and n >= 1
+    assert line.count(" fire=") == n and "stake=1.0u paper" in line
+    assert live_pick_summary({"official_bets": []}) == "LIVE_PICKS: count=0 picks=none"
