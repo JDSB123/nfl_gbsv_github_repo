@@ -2765,7 +2765,10 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
     if result.get("action") == "started" and result.get("previous_status") == "Failed":
         from gbsv_nfl.batch.aca_runner import (
             CONSECUTIVE_FAILURES_TO_ALERT,
+            MARKER_ABSENT,
+            MARKER_COMPLETED,
             completed_despite_failure,
+            completion_state,
         )
 
         previous = result.get("previous_execution")
@@ -2786,10 +2789,26 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
             return
         if CONSECUTIVE_FAILURES_TO_ALERT.get(kind, 1) >= 2:
             earlier = result.get("earlier_execution")
-            earlier_failed = (
-                result.get("earlier_status") == "Failed"
-                and completed_despite_failure(container, kind, earlier) is None
+            state = (
+                completion_state(container, kind, earlier)[0]
+                if result.get("earlier_status") == "Failed"
+                else MARKER_COMPLETED
             )
+            if result.get("history_ambiguous") or state not in (MARKER_ABSENT, MARKER_COMPLETED):
+                # Unknown history (tied start times, unreadable marker): no page on this tick.
+                # A broken job fails again next tick and is evaluated afresh.
+                logger.warning(
+                    "BATCH_JOB_FAILURE_HISTORY_UNKNOWN: %s previous %s execution %s failed; "
+                    "the one before it (%s) could not be classified (ambiguous=%s, marker=%s)",
+                    label,
+                    kind,
+                    previous,
+                    earlier,
+                    result.get("history_ambiguous"),
+                    state,
+                )
+                return
+            earlier_failed = state == MARKER_ABSENT
             if not earlier_failed:
                 logger.warning(
                     "BATCH_JOB_SINGLE_FAILURE: %s previous %s execution %s failed; the one "

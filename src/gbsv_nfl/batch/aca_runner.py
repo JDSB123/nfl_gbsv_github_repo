@@ -213,12 +213,19 @@ def dispatch_batch_job(
     finished = [item for item in executions if _status(item) in TERMINAL_STATES]
     previous = finished[0] if finished else None
     earlier = finished[1] if len(finished) > 1 else None
+    # Equal start times cannot say which came first: the failure history is ambiguous.
+    ambiguous = (
+        previous is not None
+        and earlier is not None
+        and _start_time(previous) == _start_time(earlier)
+    )
     result: dict[str, Any] = {
         "job": target.job_name,
         "previous_status": _status(previous) if previous else None,
         "previous_execution": previous.get("name") if previous else None,
         "earlier_status": _status(earlier) if earlier else None,
         "earlier_execution": earlier.get("name") if earlier else None,
+        "history_ambiguous": ambiguous,
     }
     if active:
         result.update(action="skipped_running", execution=active[0].get("name"))
@@ -303,14 +310,22 @@ def record_completion(
     return True
 
 
-def completed_despite_failure(container: Any, kind: str, execution: str | None) -> Any:
-    """The completion marker when the execution the platform marked Failed in fact finished
-    its body (marker names that exact execution); otherwise None."""
+MARKER_COMPLETED = "completed"
+MARKER_ABSENT = "absent"
+MARKER_UNKNOWN = "unknown"
+
+
+def completion_state(container: Any, kind: str, execution: str | None) -> tuple[str, Any]:
+    """(state, marker) for one execution: ``completed`` (a marker names it with a completed
+    status), ``absent`` (no marker names it; also without blob storage or an execution name,
+    where no marker can exist) or ``unknown`` (a marker read failed): never guess a failure
+    from a read error."""
     if container is None or not execution:
-        return None
+        return MARKER_ABSENT, None
     job = JOB_OF_KIND.get(kind, kind)
     # The execution's own immutable marker first; ``last_completed.json`` only covers
     # executions that finished before per-execution markers existed.
+    read_error = False
     for name in (
         EXECUTION_MARKER_BLOB.format(job=job, execution=execution),
         COMPLETION_BLOB.format(job=job),
@@ -319,11 +334,19 @@ def completed_despite_failure(container: Any, kind: str, execution: str | None) 
             raw = container.download_blob(name)
             data = json.loads(raw) if raw else None
         except Exception:
+            read_error = True
             continue
         if (
             isinstance(data, dict)
             and data.get("execution") == execution
             and data.get("status") in COMPLETED_STATUSES
         ):
-            return data
-    return None
+            return MARKER_COMPLETED, data
+    return (MARKER_UNKNOWN if read_error else MARKER_ABSENT), None
+
+
+def completed_despite_failure(container: Any, kind: str, execution: str | None) -> Any:
+    """The completion marker when the execution the platform marked Failed in fact finished
+    its body (marker names that exact execution); otherwise None."""
+    state, marker = completion_state(container, kind, execution)
+    return marker if state == MARKER_COMPLETED else None

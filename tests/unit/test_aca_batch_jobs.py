@@ -553,3 +553,62 @@ def test_newer_execution_cannot_hide_an_older_completion(
     monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(result))
     fa._dispatch_batch_job("model", "Model pipeline timer")  # B alone: no page
     assert aca_runner.completed_despite_failure(store, "model", "azcaj-model-tok-b") is None
+
+
+def test_unknown_failure_history_never_pages(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An unreadable predecessor marker or tied start times are unknown history, not a second
+    failure: no page on that tick (a broken job fails again and is evaluated afresh)."""
+    import logging
+
+    import function_app as fa
+
+    class Broken(_Blobs):
+        def download_blob(self, name: str) -> bytes | None:
+            raise OSError("transient blob read failure")
+
+    monkeypatch.setattr(fa, "open_container", lambda: Broken())
+    two = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-b",
+        "earlier_status": "Failed",
+        "earlier_execution": "azcaj-model-tok-a",
+        "history_ambiguous": False,
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(two))
+    with caplog.at_level(logging.WARNING, logger="function_app"):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    assert any("BATCH_JOB_FAILURE_HISTORY_UNKNOWN" in r.getMessage() for r in caplog.records)
+    assert aca_runner.completion_state(Broken(), "model", "x")[0] == aca_runner.MARKER_UNKNOWN
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    tied = dict(two, history_ambiguous=True)
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(tied))
+    fa._dispatch_batch_job("model", "Model pipeline timer")  # ambiguous order: no page
+    # Readable, both failed, unambiguous: pages.
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(two))
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    assert aca_runner.completion_state(store, "model", "x")[0] == aca_runner.MARKER_ABSENT
+
+
+def test_tied_start_times_are_reported_ambiguous() -> None:
+    class Client:
+        def list_executions(self, target: Any) -> list[dict[str, Any]]:
+            t = "2026-12-03T02:45:00Z"
+            return [
+                {"name": "x", "properties": {"status": "Failed", "startTime": t}},
+                {"name": "y", "properties": {"status": "Failed", "startTime": t}},
+            ]
+
+        def start(self, target: Any) -> dict[str, Any]:
+            return {"name": "z"}
+
+    target = aca_runner.AcaJobTarget(
+        subscription_id="s", resource_group="rg", job_name="azcaj-model-tok"
+    )
+    out = aca_runner.dispatch_batch_job("model", client=Client(), target=target)  # type: ignore[arg-type]
+    assert out["history_ambiguous"] is True

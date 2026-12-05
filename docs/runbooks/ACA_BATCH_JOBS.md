@@ -20,7 +20,9 @@ bodies in-process exactly as before. `aca` makes `model_pipeline_timer` /
 leases (`model-pipeline`, `model-train`) and writes the same blobs and status files, so
 in-process and job runs can never overlap. A running execution is never doubled. When
 the previous execution failed, the timer raises after starting the next one, so the
-existing `nfl-gbsv-timer-failures` alert still fires.
+existing `nfl-gbsv-timer-failures` alert still fires. The train/refit job does this on its
+first failure. The model job does it only on two consecutive failures; see "Consecutive
+failures" below.
 
 **Platform-failed but completed.** Sometimes the platform marks an execution `Failed`
 (`BackoffLimitExceeded` about 60 s after start) even though its container then ran the body
