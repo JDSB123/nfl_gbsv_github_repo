@@ -62,6 +62,7 @@ from gbsv_nfl.models.quality import CLV_CANDIDATE_QUALITY
 from gbsv_nfl.pipeline.board_pricing import (
     NO_SIGNAL_BEYOND_MARKET,
     NO_SIGNAL_REASON,
+    fire,
     has_market_signal,
     market_anchored_prob,
     market_relative_prob,
@@ -371,10 +372,7 @@ def build_today_pick_card(
                 "observations": _store_label(store),
                 "pipeline_manifest_validated": artifacts.manifest_validated,
             },
-            "policy_notes": (
-                "Research card only. A configuration flag cannot bypass CLV promotion, "
-                "book-completeness, sizing, exposure, and kill-switch evidence."
-            ),
+            "policy_notes": _policy_notes(),
         }
     )
     return PickCardResult(payload=payload)
@@ -412,9 +410,24 @@ def _latest_quotes(
     return tuple(obs for group in latest.values() for obs in group)
 
 
+def _policy_notes() -> str:
+    from gbsv_nfl.tracking import live_mode
+
+    if live_mode.enabled():
+        return (
+            "Live card (owner decision 2026-12-05): full-game fires rated 2+ are official "
+            "picks, 1 unit paper stake. A market whose settled picks lose to the closing line "
+            "is pulled automatically; validation against the line is still tracked."
+        )
+    return (
+        "Research card only. A configuration flag cannot bypass CLV promotion, "
+        "book-completeness, sizing, exposure, and kill-switch evidence."
+    )
+
+
 def _card_fire_status(board: dict[str, Any]) -> dict[str, Any]:
-    """The board's evidence-driven fire status per segment x market (label only; staking is
-    unchanged). FIRE_RESEARCH everywhere when the board carries none."""
+    """The board's evidence-driven fire status per segment x market. FIRE_LIVE everywhere
+    (FIRE_RESEARCH with the kill switch) when the board carries none."""
     from gbsv_nfl.tracking.fire_status import board_block, default_statuses
 
     block = board.get("fire_status")
@@ -1845,10 +1858,26 @@ def _score_row(
             else "model quality is not promotable"
         )
     elif prediction.get("projection_validation_status") == STATS_DERIVED_STATUS:
-        # Accuracy-validated stats derivation, unproven against the line: show the
-        # probability and edge, never a lean or a stake.
-        decision = "PASS"
-        reason = STATS_DERIVED_REASON
+        # Accuracy-validated stats derivation, unproven against the line. Owner decision
+        # 2026-12-05 (tracking.live_mode): a full-game edge rated fire >= 2 is a live pick,
+        # 1 unit paper stake; anything below stays PASS. Kill switch restores PASS.
+        from gbsv_nfl.tracking import live_mode
+
+        live_fire = fire(edge) if edge > 0 else None
+        if (
+            live_mode.enabled()
+            and config.segment not in NO_SKILL_SEGMENTS
+            and live_fire is not None
+            and live_fire >= live_mode.MIN_LIVE_RATING
+        ):
+            decision = "BET"
+            reason = (
+                f"live pick (owner decision {live_mode.OWNER_DECISION}): fire {live_fire}, "
+                f"{live_mode.STAKE_UNITS:g} unit {live_mode.STAKE_TYPE} stake"
+            )
+        else:
+            decision = "PASS"
+            reason = STATS_DERIVED_REASON
     elif is_regression and not clv_validated and edge >= MIN_TRACKING_EDGE:
         decision = "DATA_QUALITY_BLOCK"
         reason = "regression model lacks market-relative validation; research lean disabled"
@@ -1875,11 +1904,16 @@ def _score_row(
     # Dashboard expects block_reasons as an array; include for all decisions
     block_reasons = [reason] if decision == "DATA_QUALITY_BLOCK" else []
 
+    from gbsv_nfl.tracking import live_mode as _live
+
+    live_bet = decision == "BET" and _live.enabled()
     return {
         **base,
         "decision": decision,
         "reason": reason,
         "block_reasons": block_reasons,
+        "stake_type": _live.STAKE_TYPE if live_bet else None,
+        "stake_units": _live.STAKE_UNITS if live_bet else None,
         "pick": pick_text,
         "pick_team_id": pick_team,
         "side": side,
@@ -2167,6 +2201,12 @@ def _cell_projection_text(
     return None
 
 
+def _unvalidated_status() -> str:
+    from gbsv_nfl.tracking import live_mode
+
+    return "LIVE" if live_mode.enabled() else "RESEARCH_ONLY"
+
+
 def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
     """A plain-English view of what the prediction engine actually projected.
 
@@ -2231,7 +2271,7 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
                     "segment": seg,
                     "market": mkt,
                     "available": True,
-                    "status": "ACTIONABLE" if validated else "RESEARCH_ONLY",
+                    "status": "ACTIONABLE" if validated else _unvalidated_status(),
                     "projection": text,
                     "model_probability": _as_float(model.get("p_calibrated_at_artifact_line")),
                     "model_value": _as_float(model.get("mu")),
@@ -2283,20 +2323,34 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
         )
 
     game_count = len(games)
-    headline = (
-        f"The prediction engine ran and projected all 15 markets on {game_count} game(s). "
-        f"{validated_total} market(s) are validated as actionable; the rest are "
-        "research-only projections."
-    )
-    return {
-        "headline": headline,
-        "validated_actionable_count": validated_total,
-        "validation_rule": (
+    from gbsv_nfl.tracking import live_mode
+
+    if live_mode.enabled():
+        headline = (
+            f"The prediction engine ran and projected all 15 markets on {game_count} "
+            "game(s). Full-game fires rated 2+ are live picks (1 unit paper stake)."
+        )
+        rule = (
+            "Live picks (owner decision 2026-12-05): full-game fires rated 2+ are official "
+            "picks. Validation against the sportsbook closing line is tracked on every "
+            "settled pick; a market that loses to the close is pulled automatically."
+        )
+    else:
+        headline = (
+            f"The prediction engine ran and projected all 15 markets on {game_count} "
+            f"game(s). {validated_total} market(s) are validated as actionable; the rest are "
+            "research-only projections."
+        )
+        rule = (
             "A projection becomes an actionable pick only after the model has beaten the "
             "sportsbook closing line over >=200 games (forward closing-line-value gate). "
             "Research-only projections are the engine's honest estimate but have not "
             "proven an edge over the market."
-        ),
+        )
+    return {
+        "headline": headline,
+        "validated_actionable_count": validated_total,
+        "validation_rule": rule,
         "games": games,
     }
 

@@ -219,7 +219,39 @@ Per segment × market:
     holdout games.
 - **FIRE_SUSPENDED** iff at least 100 settled fires have a CI entirely below 0. The rating is
   hidden and the reason shown.
-- **FIRE_RESEARCH** otherwise.
+- **FIRE_RESEARCH** otherwise. Superseded by `FIRE_LIVE`; see the amendment below.
+
+**Owner amendment: live fires (2026-12-05, `owner_live_fires_2026_12_05`).** The owner asked for
+live production instead of research. Live picks on paper was chosen over real stakes and over
+changing labels only. The evidence against these ratings is recorded above and in
+ADR_CALIBRATION_SHRINK, and was shown to the owner before the decision. On the 2023-25 test
+seasons, cover fires rated 2+ returned −8.7% flat at the close and FG moneyline edges with an
+edge of at least 0.02 returned −6.8%.
+
+What changes:
+- **Fire status.** `FIRE_LIVE` replaces `FIRE_RESEARCH` as the status without decisive evidence.
+- **Board.** A rated market withheld only for model validation
+  (`VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`) has status `LIVE`. At rating 2
+  or more it is labelled "Live pick" with `live_pick=true`, `stake_type=paper` and
+  `stake_units=1`.
+- **Card.** A full-game stats row whose edge rates fire 2+ is decision `BET`: an official pick, 1
+  unit, paper.
+- **No validation claim.** `validated_vs_market=false` stays on every live block until the
+  evidence rule says `FIRE_VALIDATED`.
+
+What does not change:
+- **Data blocks.** Data-quality blocks (QB, weather, stale quote, no line or price,
+  `MODEL_QUALITY_STUB`) stay unrated.
+- **1H/1Q.** No validated segment skill, so never picks.
+- **The evidence rule.** It still runs daily: a market with at least 100 settled fires and a CLV
+  CI below 0 becomes `FIRE_SUSPENDED`, which hides its ratings and pulls its picks.
+- **Ledger and health.** The ledger and model health still record every fire's closing-line
+  value, hit rate and flat ROI at the no-vig close (`models/health/latest.json`, `cells[*].fires`).
+  That is the paper record of the live picks.
+
+Kill switch: `GBSV_NFL_FIRES_LIVE=false` on the Function App and the model job restores
+`FIRE_RESEARCH`, `RESEARCH_ONLY` and PASS. The rule JSON records the amendment
+(`live_owner_amendment`).
 
 Staking is unchanged (PASS) in every state.
 

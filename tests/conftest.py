@@ -35,6 +35,20 @@ def _isolate_blob_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _research_mode_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production serves live fires (owner decision 2026-12-05, ``tracking.live_mode``).
+    The existing suite pins the research behaviour, which the kill switch restores, so it
+    runs with the switch off; live-mode tests opt in with the ``live_fires`` fixture."""
+    monkeypatch.setenv("GBSV_NFL_FIRES_LIVE", "false")
+
+
+@pytest.fixture
+def live_fires(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production default: live fires on (``GBSV_NFL_FIRES_LIVE`` unset)."""
+    monkeypatch.delenv("GBSV_NFL_FIRES_LIVE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_function_app_caches() -> None:
     import sys
 

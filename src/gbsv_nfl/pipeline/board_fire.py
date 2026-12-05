@@ -18,10 +18,11 @@ and segment:
   edge withheld for no validated skill); ``reason`` names which. ``edge_prob`` is
   still published for a non-positive edge.
 * ``status``: gating is a flag, not a second rating. ``OFFICIAL_ELIGIBLE`` when the
-  pick path's eligibility gate (``fire_eligibility.fire_gate``) passes,
-  ``RESEARCH_ONLY`` when it withholds the market (``reason`` says why), ``UNRATED``
-  when ``rating`` is None. Eligibility never makes a bet: staking stays PASS and
-  official bets come only from the pick card.
+  pick path's eligibility gate (``fire_eligibility.fire_gate``) passes, ``LIVE`` when
+  it withholds the market only for model validation and live fires are on (owner
+  decision 2026-12-05, ``tracking.live_mode``: a live pick at rating >= 2, paper stake),
+  ``RESEARCH_ONLY`` for that case with the kill switch, ``UNRATED`` when ``rating`` is
+  None. Official bets come from the pick card.
 
 The legacy flat fields are unchanged and deprecated (see MODEL_OUTPUTS.md).
 """
@@ -45,6 +46,9 @@ FIRE_RATING_METHOD = (
 OFFICIAL_ELIGIBLE = "OFFICIAL_ELIGIBLE"
 RESEARCH_ONLY = "RESEARCH_ONLY"
 UNRATED = "UNRATED"
+# Owner decision 2026-12-05 (tracking.live_mode): a rating withheld only because the model is
+# not proven against the line is served LIVE (official pick at rating >= 2, paper stake).
+LIVE = "LIVE"
 
 _OVER_UNDER = frozenset({"over", "under"})
 
@@ -67,9 +71,13 @@ REASON_LABELS: dict[str, str] = {
 }
 
 
-def _label(status: str, reason: str | None) -> str:
+def _label(status: str, reason: str | None, rating: int | None = None) -> str:
     if status == OFFICIAL_ELIGIBLE:
         return "Official-eligible"
+    if status == LIVE:
+        from gbsv_nfl.tracking import live_mode
+
+        return "Live pick" if (rating or 0) >= live_mode.MIN_LIVE_RATING else "Live"
     if reason in REASON_LABELS:
         return REASON_LABELS[reason]
     return "Research only" if status == RESEARCH_ONLY else "Not rated"
@@ -170,18 +178,38 @@ def market_fire(row: dict[str, Any], market: str, *, segment: str) -> dict[str, 
             "reason": reason,
             "label": _label(UNRATED, reason),
         }
+    from gbsv_nfl.tracking import live_mode
+
     eligible, gate_reason = fire_gate(row, segment=segment, target=target)
     status = OFFICIAL_ELIGIBLE if eligible else RESEARCH_ONLY
     gate_reason = None if eligible else gate_reason
-    return {
+    live = (
+        not eligible
+        and live_mode.enabled()
+        and gate_reason in live_mode.MODEL_VALIDATION_REASONS
+    )
+    if live:
+        status = LIVE
+    block: dict[str, Any] = {
         "rating": rating,
         "side": picked,
         "edge_prob": round(edge, 4) if edge is not None else None,
         "status": status,
         "official_eligible": bool(eligible),
-        "reason": gate_reason,
-        "label": _label(status, gate_reason),
+        "reason": None if live else gate_reason,
+        "label": _label(status, gate_reason, rating),
     }
+    if live:
+        pick = rating >= live_mode.MIN_LIVE_RATING
+        block.update(
+            live_pick=pick,
+            stake_type=live_mode.STAKE_TYPE if pick else None,
+            stake_units=live_mode.STAKE_UNITS if pick else None,
+            live_decision=live_mode.OWNER_DECISION,
+            validated_vs_market=False,
+            validation_status=gate_reason,
+        )
+    return block
 
 
 def row_fire_ratings(row: dict[str, Any], *, segment: str) -> dict[str, dict[str, Any]]:
