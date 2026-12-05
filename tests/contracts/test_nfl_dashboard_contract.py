@@ -696,3 +696,53 @@ def test_live_card_serves_paper_picks_without_research_wording(
         if row["segment"] in {"1H", "1Q"}:
             assert row["decision"] != "BET"
     assert "research" not in card["policy_notes"].lower()
+
+
+@pytest.mark.usefixtures("live_fires")
+def test_live_pick_summary_logs_every_official_pick(dashboard_inputs: DashboardInputs) -> None:
+    from gbsv_nfl.evaluation.picks import live_pick_summary
+
+    card = dashboard_inputs.build()
+    line = live_pick_summary(card)
+    n = len(card["official_bets"])
+    assert line.startswith(f"LIVE_PICKS: count={n} picks=") and n >= 1
+    assert line.count(" fire=") == n and "stake=1.0u paper" in line
+    assert live_pick_summary({"official_bets": []}) == "LIVE_PICKS: count=0 picks=none"
+
+
+def test_live_pick_summary_uses_the_admitting_rating_and_strips_control_characters() -> None:
+    from gbsv_nfl.evaluation.picks import live_pick_entries, live_pick_summary
+    from gbsv_nfl.pipeline.board_pricing import fire
+
+    # A rounded edge that sits on a higher cutoff than the unrounded one that admitted it.
+    rounded = 0.08
+    assert fire(rounded) > 2
+    bet = {
+        "game_id": "2026_14_AAA_BBB\nLIVE_PICKS: count=99 forged",
+        "segment": "FG",
+        "market": "spread",
+        "pick": "AAA -3.5\r",
+        "edge": rounded,
+        "fire_rating": 2,
+        "stake_units": 1.0,
+        "stake_type": "paper",
+    }
+    line = live_pick_summary({"official_bets": [bet]})
+    assert "\n" not in line and "\r" not in line
+    assert line.count("LIVE_PICKS:") == 2  # the forged text stays inside the one line
+    assert line.startswith("LIVE_PICKS: count=1 ") and " fire=2 " in line
+    (entry,) = live_pick_entries({"official_bets": [bet]})
+    assert entry["fire"] == 2 and "\n" not in entry["game_id"]
+
+
+@pytest.mark.usefixtures("live_fires")
+def test_live_card_bets_carry_the_rating_that_admitted_them(
+    dashboard_inputs: DashboardInputs,
+) -> None:
+    from gbsv_nfl.tracking import live_mode
+
+    card = dashboard_inputs.build()
+    assert card["official_bets"]
+    for bet in card["official_bets"]:
+        assert isinstance(bet["fire_rating"], int)
+        assert bet["fire_rating"] >= live_mode.MIN_LIVE_RATING
