@@ -606,6 +606,8 @@ def _fetch_nfl_response(req: func.HttpRequest) -> func.HttpResponse:
                 official_bet_count=0,
                 official_bets=[],
             )
+        if pick_card.get("ready"):
+            logger.info("%s", live_pick_summary(pick_card))
     except Exception as error:
         logger.exception(
             "Fetch succeeded but pick-card generation failed: %s: %s",
@@ -1203,7 +1205,6 @@ def _picks_response_uncached(
         ).payload
         if dashboard_safe:
             logger.info("Card build (ready) elapsed: %.1fs", time.monotonic() - card_start)
-            logger.info("%s", live_pick_summary(card))
     except Exception as error:
         logger.exception(
             "Pick-card generation failed: %s: %s",
@@ -1255,6 +1256,9 @@ def _picks_response_uncached(
             },
             status_code=503,
         )
+    # Logged only once the card is the one that will be served (board identity verified),
+    # for every request mode.
+    logger.info("%s", live_pick_summary(card))
     # Readiness passed (unvalidated optional targets excluded). Staking is still PASS:
     # no CLV promotion and no sizing/exposure/kill-switch policy, so staking stays not
     # ready and official_bets stay empty. Same dashboard fields as the degraded path.

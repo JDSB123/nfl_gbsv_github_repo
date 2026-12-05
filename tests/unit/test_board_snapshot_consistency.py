@@ -599,3 +599,69 @@ def test_feature_summary_unavailable_when_board_is_blocked(
     summary = _diagnostics_game(payload)["feature_summary"]
     assert summary["available"] is False
     assert summary["board_joint"]["reason"].startswith("board not served:")
+
+
+@pytest.mark.parametrize("dashboard_safe", [False, True])
+def test_live_picks_logged_for_every_served_card_mode(
+    hosted: Path, dashboard_safe: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="function_app"):
+        response = fa._picks_response_uncached(
+            _request(), dashboard_safe=dashboard_safe, season=2026
+        )
+    assert response.status_code == 200
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("LIVE_PICKS:")]
+    assert len(lines) == 1
+
+
+@pytest.mark.parametrize("dashboard_safe", [False, True])
+def test_live_picks_not_logged_when_board_identity_fails(
+    hosted: Path, dashboard_safe: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    readiness = evaluate_readiness(hosted, thresholds=_thresholds())
+    _write(hosted, _board("Y", datetime.now(UTC)))
+    with caplog.at_level(logging.INFO, logger="function_app"):
+        fa._picks_response_uncached(
+            _request(), dashboard_safe=dashboard_safe, season=2026, readiness=readiness
+        )
+    assert not any(r.getMessage().startswith("LIVE_PICKS:") for r in caplog.records)
+
+
+def test_fetch_path_logs_live_picks_only_for_a_ready_card(
+    hosted: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    readiness = evaluate_readiness(hosted, thresholds=_thresholds())
+    monkeypatch.setattr(fa, "evaluate_readiness", lambda *a, **k: readiness)
+    monkeypatch.setattr(fa, "run_prediction_board", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(fa, "persist_data_dir", lambda *a, **k: 0)
+    monkeypatch.setattr(fa, "asdict", lambda _result: {})
+    monkeypatch.setenv("THE_ODDS_API_KEY", "test-only-key")
+    same = readiness.evidence["board"]["identity"]
+    request = func.HttpRequest(method="POST", url="/fetch/nfl", body=b"", params={"season": "2026"})
+
+    def card_with(identity: dict[str, Any]) -> SimpleNamespace:
+        return SimpleNamespace(
+            payload={
+                "picks": [],
+                "official_bets": [],
+                "source_artifacts": {"board_identity": identity},
+            }
+        )
+
+    monkeypatch.setattr(fa, "build_today_pick_card", lambda *a, **k: card_with(same))
+    with caplog.at_level(logging.INFO, logger="function_app"):
+        fa._fetch_nfl_response(request)
+    assert sum(r.getMessage().startswith("LIVE_PICKS:") for r in caplog.records) == 1
+
+    caplog.clear()
+    other = {"run_id": "Y", "generated_at_utc": None, "board_sha256": None}
+    monkeypatch.setattr(fa, "build_today_pick_card", lambda *a, **k: card_with(other))
+    with caplog.at_level(logging.INFO, logger="function_app"):
+        fa._fetch_nfl_response(request)
+    assert not any(r.getMessage().startswith("LIVE_PICKS:") for r in caplog.records)
