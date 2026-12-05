@@ -41,6 +41,11 @@ TERMINAL_STATES = frozenset({"Succeeded", "Failed", "Stopped", "Degraded"})
 # names that exact execution. A crash writes no marker, so it still alerts.
 COMPLETION_BLOB = "batch/executions/{job}/last_completed.json"
 COMPLETED_STATUSES = frozenset({"succeeded", "lock_held", "skipped"})
+# Consecutive failed executions before the timer raises (and pages nfl-gbsv-timer-failures).
+# The 15-minute model job tolerates one isolated failure (e.g. the platform never started the
+# container) that the next tick recovers from; a broken job fails every tick, so it still
+# pages one tick later. The weekly train/refit job pages on its first failure.
+CONSECUTIVE_FAILURES_TO_ALERT: dict[str, int] = {"model": 2}
 
 
 class BatchJobFailedError(RuntimeError):
@@ -194,8 +199,9 @@ def dispatch_batch_job(
 ) -> dict[str, Any]:
     """Start one ``kind`` execution unless one is still active.
 
-    Returns ``action`` (``started`` / ``skipped_running``), ``job``, ``execution``
-    and the newest finished execution's ``previous_status`` / ``previous_execution``.
+    Returns ``action`` (``started`` / ``skipped_running``), ``job``, ``execution``,
+    the newest finished execution's ``previous_status`` / ``previous_execution`` and the one
+    before it (``earlier_status`` / ``earlier_execution``).
     """
     target = target or resolve_job_target(kind)
     client = client or AcaJobsClient()
@@ -203,10 +209,13 @@ def dispatch_batch_job(
     active = [item for item in executions if _status(item) in ACTIVE_STATES]
     finished = [item for item in executions if _status(item) in TERMINAL_STATES]
     previous = finished[0] if finished else None
+    earlier = finished[1] if len(finished) > 1 else None
     result: dict[str, Any] = {
         "job": target.job_name,
         "previous_status": _status(previous) if previous else None,
         "previous_execution": previous.get("name") if previous else None,
+        "earlier_status": _status(earlier) if earlier else None,
+        "earlier_execution": earlier.get("name") if earlier else None,
     }
     if active:
         result.update(action="skipped_running", execution=active[0].get("name"))
