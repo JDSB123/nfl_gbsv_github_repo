@@ -20,14 +20,17 @@ bodies in-process exactly as before. `aca` makes `model_pipeline_timer` /
 leases (`model-pipeline`, `model-train`) and writes the same blobs and status files, so
 in-process and job runs can never overlap. A running execution is never doubled. When
 the previous execution failed, the timer raises after starting the next one, so the
-existing `nfl-gbsv-timer-failures` alert still fires.
+existing `nfl-gbsv-timer-failures` alert still fires. The train/refit job does this on its
+first failure. The model job does it only on two consecutive failures; see "Consecutive
+failures" below.
 
 **Platform-failed but completed.** Sometimes the platform marks an execution `Failed`
 (`BackoffLimitExceeded` about 60 s after start) even though its container then ran the body
 and exited 0. Between 11-26 and 12-02 this happened 4 times, each paging
 `nfl-gbsv-timer-failures` for a run that had worked.
 
-- **The completion marker.** When the body returns, the job container writes
+- **The completion marker.** When the body returns, the job container writes an immutable
+  `batch/executions/<job>/completed/<execution>.json` and updates
   `batch/executions/<job>/last_completed.json`. It holds the execution name (from
   `CONTAINER_APP_JOB_EXECUTION_NAME`, or failing that the replica hostname), the status and the
   revision.
@@ -35,6 +38,13 @@ and exited 0. Between 11-26 and 12-02 this happened 4 times, each paging
   the execution the platform marked failed, with status `succeeded`, `lock_held` or `skipped`.
   It then logs `BATCH_JOB_PLATFORM_FAILED_BUT_COMPLETED` at WARNING instead of raising. A crash
   or failed body writes no marker and still alerts.
+- **Consecutive failures for the model job.** A single failed execution without a marker logs
+  `BATCH_JOB_SINGLE_FAILURE` at WARNING and doesn't page. On 12-03 02:45, for example, the
+  platform never started the container and the 03:00 tick recovered. The model job pages only
+  when the execution before the failed one also failed and has no completion marker, i.e. two
+  in a row (`aca_runner.CONSECUTIVE_FAILURES_TO_ALERT`). A broken job fails every tick, so it
+  still pages about 30 minutes after it breaks. The weekly train/refit job pages on its first
+  failure.
 - **No retries.** Replica retries stay at 0: a retry after a crash would find the dead replica's
   lease still held (up to 900 s) and exit 0 with `lock_held`, which would hide the crash.
 

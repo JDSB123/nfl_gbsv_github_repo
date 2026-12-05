@@ -2746,7 +2746,10 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
     Skips when an execution is still running (the job's blob lease is the real
     guard). Raises after starting when the previous execution failed, so the
     existing ``nfl-gbsv-timer-failures`` alert (failed ``*_timer`` requests) fires
-    for job failures exactly as it does for in-process failures.
+    for job failures exactly as it does for in-process failures. An execution whose
+    container finished its body (completion marker) is not a failure; the model job
+    raises only on ``CONSECUTIVE_FAILURES_TO_ALERT`` consecutive failures and logs a
+    single one as ``BATCH_JOB_SINGLE_FAILURE`` (WARNING).
     """
     from gbsv_nfl.batch.aca_runner import BatchJobFailedError, dispatch_batch_job
 
@@ -2760,10 +2763,17 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
         result.get("previous_status"),
     )
     if result.get("action") == "started" and result.get("previous_status") == "Failed":
-        from gbsv_nfl.batch.aca_runner import completed_despite_failure
+        from gbsv_nfl.batch.aca_runner import (
+            CONSECUTIVE_FAILURES_TO_ALERT,
+            MARKER_ABSENT,
+            MARKER_COMPLETED,
+            completed_despite_failure,
+            completion_state,
+        )
 
         previous = result.get("previous_execution")
-        marker = completed_despite_failure(open_container(), kind, previous)
+        container = open_container()
+        marker = completed_despite_failure(container, kind, previous)
         if marker is not None:
             # The platform marked it Failed, but its container finished the body (it wrote
             # the completion marker naming that execution): not a job failure.
@@ -2777,6 +2787,40 @@ def _dispatch_batch_job(kind: str, label: str) -> None:
                 marker.get("finished_at_utc"),
             )
             return
+        if CONSECUTIVE_FAILURES_TO_ALERT.get(kind, 1) >= 2:
+            earlier = result.get("earlier_execution")
+            state = (
+                completion_state(container, kind, earlier)[0]
+                if result.get("earlier_status") == "Failed"
+                else MARKER_COMPLETED
+            )
+            if result.get("history_ambiguous") or state not in (MARKER_ABSENT, MARKER_COMPLETED):
+                # Unknown history (tied start times, unreadable marker): no page on this tick.
+                # A broken job fails again next tick and is evaluated afresh.
+                logger.warning(
+                    "BATCH_JOB_FAILURE_HISTORY_UNKNOWN: %s previous %s execution %s failed; "
+                    "the one before it (%s) could not be classified (ambiguous=%s, marker=%s)",
+                    label,
+                    kind,
+                    previous,
+                    earlier,
+                    result.get("history_ambiguous"),
+                    state,
+                )
+                return
+            earlier_failed = state == MARKER_ABSENT
+            if not earlier_failed:
+                logger.warning(
+                    "BATCH_JOB_SINGLE_FAILURE: %s previous %s execution %s failed; the one "
+                    "before it (%s, %s) did not, so no alert until %d in a row",
+                    label,
+                    kind,
+                    previous,
+                    earlier,
+                    result.get("earlier_status"),
+                    CONSECUTIVE_FAILURES_TO_ALERT[kind],
+                )
+                return
         raise BatchJobFailedError(
             f"{label}: previous {kind} job execution "
             f"{result.get('previous_execution')} failed (new execution started)"

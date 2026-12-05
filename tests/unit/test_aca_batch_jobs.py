@@ -238,7 +238,13 @@ def test_dispatch_raises_after_start_when_previous_failed(
 
     results = iter(
         [
-            {"action": "started", "previous_status": "Failed", "previous_execution": "x"},
+            {
+                "action": "started",
+                "previous_status": "Failed",
+                "previous_execution": "x",
+                "earlier_status": "Failed",
+                "earlier_execution": "w",
+            },
             {"action": "skipped_running", "previous_status": "Failed"},
             {"action": "started", "previous_status": "Succeeded"},
         ]
@@ -344,7 +350,6 @@ def test_bicep_jobs_sizes_identity_and_least_privilege() -> None:
     assert "scripts/ado/deploy_batch_jobs.sh" in pipeline
 
 
-
 class _Blobs:
     def __init__(self) -> None:
         self.blobs: dict[str, bytes] = {}
@@ -374,6 +379,8 @@ def test_platform_failed_execution_that_completed_does_not_alert(
         "action": "started",
         "previous_status": "Failed",
         "previous_execution": "azcaj-model-tok-ik3enlf",
+        "earlier_status": "Failed",  # two in a row: the consecutive-failure rule would page
+        "earlier_execution": "azcaj-model-tok-earlier",
     }
     monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(failed))
     fa._dispatch_batch_job("model", "Model pipeline timer")  # suppressed: it completed
@@ -397,13 +404,17 @@ def test_completion_marker_shape_and_execution_name(monkeypatch: pytest.MonkeyPa
     assert aca_runner.record_completion(
         store, "refit", "succeeded", revision="abc", finished_at_utc="t"
     )
-    (name,) = store.blobs
-    assert name == "batch/executions/train/last_completed.json"  # refit runs on the train job
+    name = "batch/executions/train/last_completed.json"  # refit runs on the train job
+    assert set(store.blobs) == {
+        name,
+        "batch/executions/train/completed/azcaj-train-w4mvyt43ca5us-yitddxe.json",
+    }
     marker = json.loads(store.blobs[name])
     assert marker["execution"] == "azcaj-train-w4mvyt43ca5us-yitddxe"
     assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) == marker
     # A body that failed never counts, and outside a job nothing is written.
-    store.blobs[name] = json.dumps(dict(marker, status="failed")).encode()
+    failed_body = json.dumps(dict(marker, status="failed")).encode()
+    store.blobs = {k: failed_body for k in store.blobs}
     assert aca_runner.completed_despite_failure(store, "train", marker["execution"]) is None
     monkeypatch.setenv("HOSTNAME", "laptop")
     assert aca_runner.current_execution_name() is None
@@ -436,3 +447,168 @@ def test_batch_job_writes_marker_only_after_the_body_returns(
     monkeypatch.setattr(fa, "run_model_pipeline_once", boom)
     assert batch_job.main(["model"]) == 1
     assert store.blobs == {}
+
+
+def test_single_model_failure_warns_two_in_a_row_pages(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One isolated failed model execution (e.g. the platform never started the container;
+    the next tick recovers) only warns; two consecutive failures page. The weekly train job
+    pages on its first failure."""
+    import logging
+
+    import function_app as fa
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    single = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-b",
+        "earlier_status": "Succeeded",
+        "earlier_execution": "azcaj-model-tok-a",
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(single))
+    with caplog.at_level(logging.WARNING, logger="function_app"):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    assert any("BATCH_JOB_SINGLE_FAILURE" in r.getMessage() for r in caplog.records)
+
+    twice = dict(single, earlier_status="Failed")
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(twice))
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+
+    # The earlier one was marked Failed by the platform but completed its body: not two in a row.
+    monkeypatch.setenv("CONTAINER_APP_JOB_EXECUTION_NAME", "azcaj-model-tok-a")
+    assert aca_runner.record_completion(
+        store, "model", "succeeded", revision="r", finished_at_utc="t"
+    )
+    fa._dispatch_batch_job("model", "Model pipeline timer")
+
+    # First-ever execution failed (nothing before it): single failure, warns.
+    first = dict(single, earlier_status=None, earlier_execution=None)
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(first))
+    fa._dispatch_batch_job("model", "Model pipeline timer")
+
+    # The weekly train/refit job pages on its first failure.
+    train = dict(single, previous_execution="azcaj-train-tok-b")
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(train))
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_batch_job("train", "Model train timer")
+
+
+def test_dispatch_reports_the_two_newest_finished_executions() -> None:
+    class Client:
+        def list_executions(self, target: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "name": "c",
+                    "properties": {"status": "Failed", "startTime": "2026-12-03T02:45:00Z"},
+                },
+                {
+                    "name": "a",
+                    "properties": {"status": "Succeeded", "startTime": "2026-12-03T02:15:00Z"},
+                },
+                {
+                    "name": "b",
+                    "properties": {"status": "Succeeded", "startTime": "2026-12-03T02:30:00Z"},
+                },
+            ]
+
+        def start(self, target: Any) -> dict[str, Any]:
+            return {"name": "d"}
+
+    target = aca_runner.AcaJobTarget(
+        subscription_id="s", resource_group="rg", job_name="azcaj-model-tok"
+    )
+    out = aca_runner.dispatch_batch_job("model", client=Client(), target=target)  # type: ignore[arg-type]
+    assert out["previous_execution"] == "c" and out["previous_status"] == "Failed"
+    assert out["earlier_execution"] == "b" and out["earlier_status"] == "Succeeded"
+
+
+def test_newer_execution_cannot_hide_an_older_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed (platform-marked Failed), B failed, C starts and overwrites
+    last_completed.json before A is checked: A's own marker still proves it completed, so B is
+    an isolated failure and nothing pages."""
+    import function_app as fa
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    for execution in ("azcaj-model-tok-a", "azcaj-model-tok-c"):
+        monkeypatch.setenv("CONTAINER_APP_JOB_EXECUTION_NAME", execution)
+        assert aca_runner.record_completion(
+            store, "model", "succeeded", revision="r", finished_at_utc="t"
+        )
+    last = json.loads(store.blobs["batch/executions/model/last_completed.json"])
+    assert last["execution"] == "azcaj-model-tok-c"  # C overwrote the shared marker
+    result = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-b",
+        "earlier_status": "Failed",
+        "earlier_execution": "azcaj-model-tok-a",
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(result))
+    fa._dispatch_batch_job("model", "Model pipeline timer")  # B alone: no page
+    assert aca_runner.completed_despite_failure(store, "model", "azcaj-model-tok-b") is None
+
+
+def test_unknown_failure_history_never_pages(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An unreadable predecessor marker or tied start times are unknown history, not a second
+    failure: no page on that tick (a broken job fails again and is evaluated afresh)."""
+    import logging
+
+    import function_app as fa
+
+    class Broken(_Blobs):
+        def download_blob(self, name: str) -> bytes | None:
+            raise OSError("transient blob read failure")
+
+    monkeypatch.setattr(fa, "open_container", lambda: Broken())
+    two = {
+        "action": "started",
+        "previous_status": "Failed",
+        "previous_execution": "azcaj-model-tok-b",
+        "earlier_status": "Failed",
+        "earlier_execution": "azcaj-model-tok-a",
+        "history_ambiguous": False,
+    }
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(two))
+    with caplog.at_level(logging.WARNING, logger="function_app"):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    assert any("BATCH_JOB_FAILURE_HISTORY_UNKNOWN" in r.getMessage() for r in caplog.records)
+    assert aca_runner.completion_state(Broken(), "model", "x")[0] == aca_runner.MARKER_UNKNOWN
+
+    store = _Blobs()
+    monkeypatch.setattr(fa, "open_container", lambda: store)
+    tied = dict(two, history_ambiguous=True)
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(tied))
+    fa._dispatch_batch_job("model", "Model pipeline timer")  # ambiguous order: no page
+    # Readable, both failed, unambiguous: pages.
+    monkeypatch.setattr(aca_runner, "dispatch_batch_job", lambda kind: dict(two))
+    with pytest.raises(aca_runner.BatchJobFailedError):
+        fa._dispatch_batch_job("model", "Model pipeline timer")
+    assert aca_runner.completion_state(store, "model", "x")[0] == aca_runner.MARKER_ABSENT
+
+
+def test_tied_start_times_are_reported_ambiguous() -> None:
+    class Client:
+        def list_executions(self, target: Any) -> list[dict[str, Any]]:
+            t = "2026-12-03T02:45:00Z"
+            return [
+                {"name": "x", "properties": {"status": "Failed", "startTime": t}},
+                {"name": "y", "properties": {"status": "Failed", "startTime": t}},
+            ]
+
+        def start(self, target: Any) -> dict[str, Any]:
+            return {"name": "z"}
+
+    target = aca_runner.AcaJobTarget(
+        subscription_id="s", resource_group="rg", job_name="azcaj-model-tok"
+    )
+    out = aca_runner.dispatch_batch_job("model", client=Client(), target=target)  # type: ignore[arg-type]
+    assert out["history_ambiguous"] is True
