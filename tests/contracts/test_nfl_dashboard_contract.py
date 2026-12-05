@@ -672,3 +672,27 @@ def test_newer_one_sided_quote_cannot_reuse_previous_opposite(
     assert "no bookmaker quotes both sides" in row["reason"]
     assert row.get("selected_price") is None and row.get("edge") is None
     assert _diagnostics(card)[("FG", "total")]["quote_context"]["available"] is False
+
+
+@pytest.mark.usefixtures("live_fires")
+def test_live_card_serves_paper_picks_without_research_wording(
+    dashboard_inputs: DashboardInputs,
+) -> None:
+    """Owner decision 2026-12-05: full-game fires rated 2+ are official picks (1 unit paper),
+    1H/1Q never are, and the card says live, not research."""
+    from gbsv_nfl.pipeline.board_pricing import fire
+    from gbsv_nfl.tracking import live_mode
+
+    card = dashboard_inputs.build()
+    bets = card["official_bets"]
+    assert card["official_bet_count"] == len(bets) >= 1
+    for bet in bets:
+        assert bet["decision"] == "BET" and bet["segment"] == "FG"
+        assert bet["stake_type"] == "paper" and bet["stake_units"] == 1.0
+        assert live_mode.OWNER_DECISION in bet["reason"]
+        edge = float(bet["p_model_pick"]) - float(bet["p_market_pick_no_vig"])
+        assert fire(edge) >= live_mode.MIN_LIVE_RATING
+    for row in card["games"]:
+        if row["segment"] in {"1H", "1Q"}:
+            assert row["decision"] != "BET"
+    assert "research" not in card["policy_notes"].lower()

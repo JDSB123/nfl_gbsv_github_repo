@@ -13,10 +13,11 @@ committed before any live evaluation with it. For each of the 15 segment x marke
   validated.
 * ``FIRE_SUSPENDED`` iff ``n >= min_settled`` and ``ci_high < 0`` (live CLV entirely below 0):
   ratings are hidden on the board with the reason, never re-labelled.
-* ``FIRE_RESEARCH`` otherwise: fires are shown, labelled research (today's owner-chosen
-  behaviour).
+* Otherwise ``FIRE_LIVE`` (owner decision 2026-12-05, ``tracking.live_mode``): fires are
+  served as live picks (rating >= 2, 1 unit paper stake). With the kill switch
+  (``GBSV_NFL_FIRES_LIVE=false``) this is ``FIRE_RESEARCH`` again (labelled research, PASS).
 
-The status never changes staking (always PASS) and never changes a rating unless SUSPENDED.
+The status never changes a rating unless SUSPENDED (which also pulls the market's live picks).
 """
 
 from __future__ import annotations
@@ -34,7 +35,9 @@ from gbsv_nfl.domain.markets import MARKETS, SEGMENTS
 RULE_ID = "fire_status_rule_v1_2026_11_29"
 VALIDATED = "FIRE_VALIDATED"
 RESEARCH = "FIRE_RESEARCH"
+LIVE = "FIRE_LIVE"
 SUSPENDED = "FIRE_SUSPENDED"
+STATUSES = frozenset({VALIDATED, RESEARCH, LIVE, SUSPENDED})
 SUPPORTS = "SUPPORTS"
 STATUS_BLOB = "models/health/fire_status.json"
 RULE_JSON = Path(__file__).with_name("fire_status_rule.json")
@@ -59,6 +62,14 @@ FIRE_STATUS_RULE: dict[str, Any] = {
     "suspended": "n >= min_settled and ci_high < 0",
     "research": "otherwise",
     "staking": "unchanged (PASS); the status is a label, SUSPENDED also hides the rating",
+    "live_owner_amendment": {
+        "decision": "owner_live_fires_2026_12_05",
+        "status": "FIRE_LIVE replaces FIRE_RESEARCH (the 'otherwise' case); VALIDATED and "
+        "SUSPENDED are unchanged",
+        "staking": "a fire rated >= min_fire_rating on a market withheld only for model "
+        "validation is an official live pick, 1 unit paper stake; SUSPENDED hides it",
+        "kill_switch": "GBSV_NFL_FIRES_LIVE=false restores FIRE_RESEARCH and PASS",
+    },
 }
 
 CELLS: tuple[str, ...] = tuple(f"{s.value}/{m.value}" for s in SEGMENTS for m in MARKETS)
@@ -120,7 +131,7 @@ def decide(
         confidence=float(rule["confidence"]),
     )
     enough = n >= int(rule["min_settled"])
-    status, reason = RESEARCH, "fewer than min_settled settled fires" if not enough else None
+    status, reason = _otherwise(), "fewer than min_settled settled fires" if not enough else None
     if enough and ci is None:
         reason = "no cluster CI (fewer than two weeks)"
     elif enough and ci is not None:
@@ -146,13 +157,22 @@ def decide(
     }
 
 
+def _otherwise() -> str:
+    """The status without decisive evidence: FIRE_LIVE (owner decision) unless killed."""
+    from gbsv_nfl.tracking import live_mode
+
+    return LIVE if live_mode.enabled() else RESEARCH
+
+
 def default_statuses(source: str = "NO_HEALTH_REPORT") -> dict[str, Any]:
-    """Every cell FIRE_RESEARCH (what is served without evidence)."""
+    """Every cell FIRE_LIVE (or FIRE_RESEARCH with the kill switch): what is served without
+    evidence."""
+    status = _otherwise()
     return {
         "rule_id": RULE_ID,
         "source": source,
         "cells": {
-            cell: {"status": RESEARCH, "reason": "no live evidence evaluated yet"} for cell in CELLS
+            cell: {"status": status, "reason": "no live evidence evaluated yet"} for cell in CELLS
         },
     }
 
@@ -173,7 +193,7 @@ def load_statuses(store: Any) -> dict[str, Any]:
         if body.get("rule_id") != RULE_ID or set(cells) != set(CELLS):
             return default_statuses("fire status file does not match the rule")
         for cell in cells.values():
-            if cell.get("status") not in (VALIDATED, RESEARCH, SUSPENDED):
+            if cell.get("status") not in STATUSES:
                 return default_statuses("fire status file has an unknown status")
     except (ValueError, KeyError, TypeError, AttributeError):
         return default_statuses("fire status file invalid")
@@ -181,7 +201,15 @@ def load_statuses(store: Any) -> dict[str, Any]:
         "rule_id": RULE_ID,
         "source": "models/health/fire_status.json",
         "generated_at_utc": body.get("generated_at_utc"),
-        "cells": {c: {"status": v["status"], "reason": v.get("reason")} for c, v in cells.items()},
+        # A file written before (or after) the live decision is read in the current mode:
+        # its research/live "otherwise" status follows the switch; evidence statuses stand.
+        "cells": {
+            c: {
+                "status": _otherwise() if v["status"] in (RESEARCH, LIVE) else v["status"],
+                "reason": v.get("reason"),
+            }
+            for c, v in cells.items()
+        },
     }
 
 
@@ -193,7 +221,7 @@ def _apply_row(row: dict[str, Any], segment: str, statuses: Mapping[str, Any]) -
         if not isinstance(block, dict):
             continue
         cell = statuses["cells"].get(f"{segment}/{market}") or {}
-        status = cell.get("status", RESEARCH)
+        status = cell.get("status", _otherwise())
         block["fire_status"] = status
         block["fire_status_reason"] = cell.get("reason")
         if status == SUSPENDED and block.get("rating") is not None:
@@ -219,6 +247,11 @@ def board_block(statuses: Mapping[str, Any]) -> dict[str, Any]:
         "rule_id": statuses.get("rule_id", RULE_ID),
         "source": statuses.get("source"),
         "generated_at_utc": statuses.get("generated_at_utc"),
-        "staking_effect": "none (staking stays PASS)",
+        "staking_effect": (
+            "live picks: fires rated >= 2 are official picks, 1 unit paper stake; "
+            "FIRE_SUSPENDED markets are pulled"
+            if _otherwise() == LIVE
+            else "none (staking stays PASS)"
+        ),
         "cells": {c: dict(v) for c, v in statuses["cells"].items()},
     }

@@ -198,9 +198,13 @@ def serving_stages(frame: pd.DataFrame) -> dict[str, str]:
     """Each downstream stage: REPRODUCED (replayed), NOT_REPRODUCIBLE or DISABLED.
 
     ``total_recal`` is inside ``predict``: the replay's ``pred_total`` already includes it and
-    the consistency check compares against it. ESPN roster strength reads live roster status
-    with no point-in-time history, so the replay cannot reproduce it while it is enabled."""
+    the consistency check compares against it. Roster strength is reproduced for key players
+    (injury-report Out/Doubtful contributors, ``pit_replay.ROSTER_REPLAY_VARIANT``) when every
+    replay row carries that variant; the live board's ESPN reserve/departure component has no
+    point-in-time history and is the documented residual. A replay without it (older replay
+    code) leaves roster strength NOT_REPRODUCIBLE while it is enabled."""
     from gbsv_nfl.models import roster_strength
+    from gbsv_nfl.models.pit_replay import ROSTER_REPLAY_VARIANT
 
     out = {
         "total_recal": "REPRODUCED (inside predict; checked against pred_total)",
@@ -208,9 +212,16 @@ def serving_stages(frame: pd.DataFrame) -> dict[str, str]:
             stage: ("REPRODUCED" if column in frame.columns else "NOT_REPRODUCIBLE")
             for stage, column in STAGE_COLUMNS.items()
         },
-        "roster_strength": "NOT_REPRODUCIBLE (live ESPN roster status, no history)"
-        if roster_strength.enabled()
-        else "DISABLED",
+        "roster_strength": (
+            "DISABLED"
+            if not roster_strength.enabled()
+            else f"REPRODUCED_KEY_PLAYERS ({ROSTER_REPLAY_VARIANT}: injury-report Out/Doubtful "
+            "contributors x snap value; ESPN reserve/departures not replayed)"
+            if "roster_strength_replayed" in frame.columns
+            and len(frame) > 0
+            and bool((frame["roster_strength_replayed"] == ROSTER_REPLAY_VARIANT).all())
+            else "NOT_REPRODUCIBLE (live ESPN roster status, no history)"
+        ),
     }
     return out
 

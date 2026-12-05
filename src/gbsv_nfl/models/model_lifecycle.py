@@ -137,9 +137,13 @@ PROMOTION_RULE: dict[str, Any] = {
     "replayed QB/injury and red-zone residuals and the public one-decimal projection; segment "
     "ridge with each set's raw_means fallback and the zero floor; each set's own margin SDs. "
     "The consistency check compares the active set with the replay's pred_* and served_*. A "
-    "serving stage the replay cannot reproduce (ESPN roster strength while enabled) makes any "
-    "changed FG-projection group (joint, qb_adjust, fg_calibration, segment_params, "
-    "segment_calibration) unpromotable",
+    "serving stage the replay cannot reproduce makes any changed FG-projection group (joint, "
+    "qb_adjust, fg_calibration, segment_params, segment_calibration) unpromotable. Roster "
+    "strength (owner amendment 2026-12-02) counts as reproduced when every holdout replay row "
+    "carries the key-player variant injury_report_key_players_v1: the board path with no ESPN "
+    "roster, i.e. non-QB contributors (snap share over their last 6 games x position weight) "
+    "listed Out/Doubtful on that week's injury report, scored identically for both sets; the "
+    "live ESPN reserve/departure component has no point-in-time history and is not scored",
     "absence_sign": "a set under which the fixed stats_residual absence coefficients exceed "
     "their bounds (own absences would raise a team's margin) is rejected by the schema; a "
     "refit that produces one carries joint and qb_adjust forward and is not promotable",

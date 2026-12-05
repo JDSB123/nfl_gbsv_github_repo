@@ -49,6 +49,14 @@ There are three ways to run it:
 | `market_evidence.active` / `.candidate` | FG spread, total and moneyline value-vs-close verdicts |
 | `refit_notes` | Rule outputs: shrink estimates, QB stack choice, ridge selection, shares |
 
+**`serving_stages.roster_strength` in the evaluation:**
+- `REPRODUCED_KEY_PLAYERS`: injury-report key players were replayed; no refusal.
+- `NOT_REPRODUCIBLE`: refuses changed FG-projection groups.
+- `DISABLED`: roster strength is off.
+
+The ESPN reserve/departure part of roster strength is never scored (no history); see the ADR's
+roster strength amendment.
+
 ## Promote (explicit, gated)
 
 `uv run gbsv-nfl models promote <version> --actor <name> --reason "<why>"`
@@ -153,3 +161,4 @@ The file also holds the action group and the four older rules, all applied on ev
 | Function App | `GBSV_NFL_REFIT_ENABLED=false` |
 | Function App | `GBSV_NFL_COEFFICIENT_REGISTRY=off` |
 | Job | `GBSV_NFL_REFIT_AUTO_PROMOTE=false` (the default) |
+| Function App and model job | `GBSV_NFL_FIRES_LIVE=false`: back to research labels and PASS. Default is on: live fires, an owner decision of 2026-12-05. |

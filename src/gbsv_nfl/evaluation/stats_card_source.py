@@ -99,7 +99,7 @@ STATS_DERIVED_TARGETS = (
 )
 STATS_DERIVED_REASON = (
     "stats-derived probability validated for accuracy (walk-forward 2018-2022, holdouts "
-    "2023-2025 and 2026); not proven against the line, research only"
+    "2023-2025 and 2026); not proven against the line"
 )
 # Stub targets that failed the 2026-10-23 revalidation (listed for the card/report).
 STATS_REVALIDATION_FAILED_20261023 = frozenset(

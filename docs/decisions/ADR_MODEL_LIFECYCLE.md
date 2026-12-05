@@ -103,6 +103,56 @@ published margin by 0.2: at (−9.96, 40.0), the published margin is −10.0 bef
   by rounding and 0 unexplained, and the check passes. The candidate stays unpromotable for two
   reasons: `seg_1h_home_nll` FAIL (+0.0028, SE 0.0012), and roster strength.
 
+**Roster strength amendment (owner decision 2026-12-02: "a rule with at least key players").**
+
+*Before.* While roster strength (`roster_strength_snap_value_prior_week_v1`, enabled live since
+2026-11-19 despite a failed acceptance test) is on, the gate refused every changed FG-projection
+group. The replay could not reproduce the live adjustment, so every full-game refit was blocked.
+
+*What is replayed now.* The key-player part of roster strength, through the board's own code
+path called with no ESPN roster for either team: `rosters={}`, the same fallback the live board
+uses for a team whose ESPN roster is unavailable.
+- **Who counts.** A player counts when both hold:
+  - he is a non-QB contributor with snaps in the team's last 6 games;
+  - he is listed Out or Doubtful on that week's injury report.
+- **His value.** Position weight × mean snap share over his last 6 appearances.
+- **The adjustment.** `COEF × (home value − away value)`, unchanged.
+- **Point-in-time inputs only.** The nflverse injury report and prior-week snap counts. These are
+  the inputs the replay already uses for the QB/injury residual.
+- **Applied equally.** It goes into the served projection of the active and the candidate set
+  alike. The replay records `roster_margin_adj` and `roster_strength_replayed =
+  injury_report_key_players_v1`.
+
+*Rule.* The `roster_strength` serving stage is `REPRODUCED_KEY_PLAYERS` when every holdout
+replay row carries that variant, and the stage then does not refuse. A replay without it, from
+older replay code or with any holdout row missing it, still refuses. Disabled roster strength
+stays `DISABLED`.
+
+*Not scored.* The live board additionally counts ESPN reserve designations (IR, PUP, NFI,
+suspended) and players no longer on the ESPN roster. That has no point-in-time history: roster
+snapshots exist only from 2026-11-19. It is identical for both sets at serving time and is left
+out of the comparison. Once snapshots cover at least one full holdout season, the replay can add
+it from `rosters/snapshots/`.
+
+*Evidence limitation: injury-report timing.*
+- **No timestamps.** `injuries_<season>.csv` has none. Its Out/Doubtful `report_status` is the
+  official game designation, which league rules require before kickoff, but the file itself
+  doesn't prove when each row was published. `ADR_PLAYER_STAT_FEATURES_SCOPE.md` asks for
+  prior-week reports in that case, for model *features*.
+- **Why it's accepted here.** The rule uses same-week reports, because that is what the live
+  board serves. In the gate it is a common serving term, not a fitted feature: it doesn't depend
+  on the coefficients and enters the active and candidate projections identically, so a timing
+  error cannot favor either set. The merged QB/injury residual replay already uses the same
+  same-week reports.
+- **To revisit.** If timestamped reports become available (ESPN injury API), the replay should
+  switch to them.
+- **Only recorded rows count.** A row carries the variant only when its roster component was
+  recorded, a computed zero included. A residual that returned early or failed leaves the row
+  unreplayed, and the gate refuses. On 2025, 285 of 285 rows were recorded.
+
+*Timing.* Committed before any holdout was scored with it. The next scheduled refit (Tuesday
+2026-12-08 12:17 UTC) is the first under this rule.
+
 ### 5. Explicit promotion
 
 - **Commands.** `gbsv-nfl models promote|rollback`, which swap the pointer with an
@@ -169,7 +219,39 @@ Per segment × market:
     holdout games.
 - **FIRE_SUSPENDED** iff at least 100 settled fires have a CI entirely below 0. The rating is
   hidden and the reason shown.
-- **FIRE_RESEARCH** otherwise.
+- **FIRE_RESEARCH** otherwise. Superseded by `FIRE_LIVE`; see the amendment below.
+
+**Owner amendment: live fires (2026-12-05, `owner_live_fires_2026_12_05`).** The owner asked for
+live production instead of research. Live picks on paper was chosen over real stakes and over
+changing labels only. The evidence against these ratings is recorded above and in
+ADR_CALIBRATION_SHRINK, and was shown to the owner before the decision. On the 2023-25 test
+seasons, cover fires rated 2+ returned −8.7% flat at the close and FG moneyline edges with an
+edge of at least 0.02 returned −6.8%.
+
+What changes:
+- **Fire status.** `FIRE_LIVE` replaces `FIRE_RESEARCH` as the status without decisive evidence.
+- **Board.** A rated market withheld only for model validation
+  (`VALIDATED_ACCURACY_UNPROVEN_VS_MARKET`, `REQUIRES_REVALIDATION`) has status `LIVE`. At rating 2
+  or more it is labelled "Live pick" with `live_pick=true`, `stake_type=paper` and
+  `stake_units=1`.
+- **Card.** A full-game stats row whose edge rates fire 2+ is decision `BET`: an official pick, 1
+  unit, paper.
+- **No validation claim.** `validated_vs_market=false` stays on every live block until the
+  evidence rule says `FIRE_VALIDATED`.
+
+What does not change:
+- **Data blocks.** Data-quality blocks (QB, weather, stale quote, no line or price,
+  `MODEL_QUALITY_STUB`) stay unrated.
+- **1H/1Q.** No validated segment skill, so never picks.
+- **The evidence rule.** It still runs daily: a market with at least 100 settled fires and a CLV
+  CI below 0 becomes `FIRE_SUSPENDED`, which hides its ratings and pulls its picks.
+- **Ledger and health.** The ledger and model health still record every fire's closing-line
+  value, hit rate and flat ROI at the no-vig close (`models/health/latest.json`, `cells[*].fires`).
+  That is the paper record of the live picks.
+
+Kill switch: `GBSV_NFL_FIRES_LIVE=false` on the Function App and the model job restores
+`FIRE_RESEARCH`, `RESEARCH_ONLY` and PASS. The rule JSON records the amendment
+(`live_owner_amendment`).
 
 Staking is unchanged (PASS) in every state.
 

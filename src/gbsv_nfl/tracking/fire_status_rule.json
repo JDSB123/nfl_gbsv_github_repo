@@ -10,6 +10,12 @@
   "evidence": "ledger frozen first entry per game x segment x market (dedupe_game_market), clv_probability (same_book_two_sided_v2) signed to the side of the fire rating the board published with that entry; settled = kickoff <= as_of and comparable CLV",
   "holdout_evidence": "market_evidence.active[cell].verdict of the newest refit evaluation made against the active coefficient version (refit_job.MARKET_EVIDENCE_RULE: FG spread, total and moneyline only); other cells have none and cannot be validated",
   "id": "fire_status_rule_v1_2026_11_29",
+  "live_owner_amendment": {
+    "decision": "owner_live_fires_2026_12_05",
+    "kill_switch": "GBSV_NFL_FIRES_LIVE=false restores FIRE_RESEARCH and PASS",
+    "staking": "a fire rated >= min_fire_rating on a market withheld only for model validation is an official live pick, 1 unit paper stake; SUSPENDED hides it",
+    "status": "FIRE_LIVE replaces FIRE_RESEARCH (the 'otherwise' case); VALIDATED and SUSPENDED are unchanged"
+  },
   "min_fire_rating": 2,
   "min_settled": 100,
   "research": "otherwise",
