@@ -346,7 +346,13 @@ def hydrate_latest_board(data_dir: Path, container: BlobContainer | None = None)
 # Never hydrated into the request-serving data dir: backups and the ~9 GB
 # historical store (multi-GB) plus coordination blobs. Pulling these into memory
 # per request OOM'd the 2 GB Flex worker (api/nfl/fetch, exit 137).
-_HYDRATE_SKIP_PREFIXES = ("backups/", "silver/backups/", "locks/", "idempotency/")
+_HYDRATE_SKIP_PREFIXES = (
+    "backups/",
+    "silver/backups/",
+    "locks/",
+    "idempotency/",
+    "archive/",  # odds retention archive: cold storage, never read by the app
+)
 _HYDRATE_SKIP_NAMES = frozenset({"silver/historical_odds_observations.sqlite3"})
 _STREAM_SUFFIXES = (".sqlite3", ".sqlite", ".db", ".parquet")
 _hydrated_etags: dict[tuple[str, str], str] = {}

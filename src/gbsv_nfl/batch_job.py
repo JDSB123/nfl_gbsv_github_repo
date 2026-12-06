@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
             report = run_odds_retention_once(args[1:])
             logger.info("BATCH_JOB_END kind=%s status=%s", kind, report.mode)
-            code = 1 if report.failures else 0
+            code = 0 if report.ok else 1  # failed games or manifest writes
         else:
             import function_app
 

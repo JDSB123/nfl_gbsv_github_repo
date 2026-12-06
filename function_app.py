@@ -1461,12 +1461,17 @@ def admin_sql_migrate(req: func.HttpRequest) -> func.HttpResponse:
         if not flag("dry_run") and not flag("allow_after_retention"):
             # Re-migrating the frozen SQLite snapshot would re-insert rows the odds
             # retention archived and deleted (docs/runbooks/ODDS_RETENTION.md).
+            # Fails closed: an unreadable retention state also refuses.
             from gbsv_nfl.storage.blob_sync import open_container
-            from gbsv_nfl.storage.odds_retention import retention_has_run
+            from gbsv_nfl.storage.odds_retention import migration_blocked_reason
 
-            container = open_container()
-            if container is not None and retention_has_run(container):
-                return _json_response({"error": "odds_retention_has_run"}, 409)
+            try:
+                container = open_container()
+            except Exception:
+                container = None
+            blocked = migration_blocked_reason(container)
+            if blocked:
+                return _json_response({"error": blocked}, 409)
         return _json_response(
             migrate_chunk(
                 sql_store,

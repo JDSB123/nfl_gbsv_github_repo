@@ -12,23 +12,29 @@ more than ``RETENTION_DAYS_AFTER_KICKOFF`` days ago is never read from SQL again
 
 Rules (each one fails closed, keeping the rows):
 
-* Eligible only if the game id is in the nflverse schedule of its season, with a timezone-aware
-  kickoff at least ``RETENTION_DAYS_AFTER_KICKOFF`` days before ``now``. Unknown, unparseable
-  or NULL game ids are kept and reported.
-* Lossless archive: every column of the table except the derived ones (``game_id`` and the
-  typed columns are recomputed from ``observation_json``) is written byte-for-byte, one gzip
-  JSON line per row, to a new blob per game and run (never overwritten):
+* Game ids are canonical (``nfl-<uuid5>``, ``canonical/events.py``), so a game's season and
+  kickoff come only from the nflverse schedule. Eligible only if the id is in a loaded
+  schedule with a timezone-aware kickoff at least ``RETENTION_DAYS_AFTER_KICKOFF`` days before
+  ``now``. Ids not in any loaded schedule (or NULL) are kept and reported.
+* Lossless archive: every stored column except the derived ones (``game_id`` and the typed
+  columns are recomputed from ``observation_json``) is written, ``observation_json``
+  byte-for-byte, one gzip JSON line per row, to a new blob per game and run, created with a
+  conditional "must not exist" write (never overwritten):
   ``archive/odds_observations/v1/season=<S>/<game_id>/<run_id>.jsonl.gz``.
-* The blob is read back and checked (row count, observation-id digest, payload sha256)
-  before any delete; a mismatch stops that game with nothing deleted.
-* Delete only the archived observation ids (chunks, one transaction each), never by game alone,
-  so a row written after the read is never deleted unarchived.
-* Dry run is the default: inventory and plan only, no blob archive, no SQL write.
+* The blob is read back and checked (row count, observation-id set, payload sha256) before
+  any delete; a mismatch stops that game with nothing deleted.
+* Before the first delete of an apply run, a mandatory ``started`` marker is written to the
+  manifest prefix (the SQLite re-migration guard reads it); if it cannot be written, nothing
+  is deleted.
+* Delete only the archived observation ids (1,000 per statement, one commit each, so no table
+  lock escalation blocks odds pulls). A row written after the read is never deleted. If a
+  chunk fails, the game is reported ``partial`` with the exact rows deleted so far; every
+  deleted row is already in the verified archive, and a re-run archives and deletes the rest.
+* Dry run is the default: inventory and plan only, no archive, no SQL write.
 
-Every apply run writes a machine-readable manifest
-(``archive/odds_observations/v1/manifests/<run_id>.json``), updated after each game; a dry run
-writes its plan to ``archive/odds_observations/v1/plans/<run_id>.json``. Both log one
-``ODDS_RETENTION:`` summary line.
+Every apply run writes a manifest (``archive/odds_observations/v1/manifests/<run_id>.json``),
+updated after each game; a failed manifest write fails the run. A dry run writes its plan to
+``archive/odds_observations/v1/plans/<run_id>.json``. Both log one ``ODDS_RETENTION:`` line.
 """
 
 from __future__ import annotations
@@ -37,8 +43,8 @@ import gzip
 import hashlib
 import json
 import logging
-import re
 import time
+import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -49,12 +55,11 @@ logger = logging.getLogger(__name__)
 RULE_ID = "odds_retention_v1_2026_12_06"
 RETENTION_DAYS_AFTER_KICKOFF = 14  # post-game closing reads up to 10 days after kickoff
 ARCHIVE_PREFIX = "archive/odds_observations/v1/"
-MANIFEST_PREFIX = f"{ARCHIVE_PREFIX}manifests/"  # apply runs only
+MANIFEST_PREFIX = f"{ARCHIVE_PREFIX}manifests/"  # apply runs only (and their started markers)
 PLAN_PREFIX = f"{ARCHIVE_PREFIX}plans/"  # dry runs
 DELETE_CHUNK = 1000  # SQL Server allows 2100 parameters per statement
 FETCH_BATCH = 5000
 ARCHIVE_COLUMNS = ("observation_id", "provider_timestamp_date", "created_at", "observation_json")
-_GAME_ID = re.compile(r"^(\d{4})_\d{2}_[A-Z]{2,3}_[A-Z]{2,3}$")
 
 INVENTORY_SQL = (
     "SELECT game_id, COUNT_BIG(*), MIN(provider_timestamp_date), MAX(provider_timestamp_date) "
@@ -72,6 +77,18 @@ class ArchiveContainer(Protocol):
 
     def upload_blob(self, name: str, data: bytes) -> None: ...
 
+    def upload_blob_with_etag(self, name: str, data: bytes, etag: str | None) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledGame:
+    season: int
+    kickoff_utc: datetime
+
+
+# seasons -> (game_id -> scheduled game, seasons whose schedule loaded)
+ScheduleLoader = Callable[[set[int]], tuple[Mapping[str, ScheduledGame], set[int]]]
+
 
 @dataclass(frozen=True, slots=True)
 class GameInventory:
@@ -87,12 +104,14 @@ class GameDecision:
     rows: int
     eligible: bool
     reason: str
+    season: int | None = None
     kickoff_utc: str | None = None
 
 
 @dataclass(slots=True)
 class GameResult:
     game_id: str
+    status: str = "pending"  # done | partial | failed | empty
     rows_read: int = 0
     archive_blob: str | None = None
     archive_bytes: int = 0
@@ -112,6 +131,8 @@ class RetentionReport:
     now_utc: str
     cutoff_kickoff_utc: str
     retention_days_after_kickoff: int
+    seasons_requested: list[int] = field(default_factory=list)
+    seasons_loaded: list[int] = field(default_factory=list)
     games_total: int = 0
     rows_total: int = 0
     games_eligible: int = 0
@@ -121,10 +142,15 @@ class RetentionReport:
     rows_archived: int = 0
     rows_deleted: int = 0
     failures: int = 0
+    manifest_failures: int = 0
     stopped_by_budget: bool = False
     elapsed_s: float = 0.0
     decisions: list[GameDecision] = field(default_factory=list)
     results: list[GameResult] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.failures == 0 and self.manifest_failures == 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -136,23 +162,33 @@ class RetentionReport:
             f"rows={self.rows_total} eligible_games={self.games_eligible} "
             f"eligible_rows={self.rows_eligible} done_games={self.games_done} "
             f"archived={self.rows_archived} deleted={self.rows_deleted} "
-            f"failures={self.failures} budget_stop={self.stopped_by_budget} kept={kept} "
+            f"failures={self.failures} manifest_failures={self.manifest_failures} "
+            f"budget_stop={self.stopped_by_budget} kept={kept} "
+            f"seasons_loaded={','.join(map(str, self.seasons_loaded)) or 'none'} "
             f"elapsed_s={self.elapsed_s:.1f}"
         )
 
 
-def season_of(game_id: str | None) -> int | None:
-    if not game_id:
-        return None
-    match = _GAME_ID.match(game_id)
-    return int(match.group(1)) if match else None
+def new_run_id(now_utc: datetime) -> str:
+    """Collision-resistant: second resolution plus a random suffix."""
+    return f"{now_utc.astimezone(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
 
 
-def _iso(value: Any) -> str | None:
+def _iso_date(value: Any) -> str | None:
     if value is None:
         return None
     if isinstance(value, datetime | date):
         return value.isoformat()
+    return str(value)
+
+
+def _iso_utc(value: Any) -> str | None:
+    """``created_at`` is DATETIME2 DEFAULT GETUTCDATE(): naive, but UTC by construction."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        aware = value.replace(tzinfo=UTC) if value.utcoffset() is None else value
+        return aware.astimezone(UTC).isoformat()
     return str(value)
 
 
@@ -161,21 +197,34 @@ def read_inventory(conn: Any) -> list[GameInventory]:
     cursor.execute(INVENTORY_SQL)
     return [
         GameInventory(
-            game_id=row[0], rows=int(row[1]), first_date=_iso(row[2]), last_date=_iso(row[3])
+            game_id=row[0],
+            rows=int(row[1]),
+            first_date=_iso_date(row[2]),
+            last_date=_iso_date(row[3]),
         )
         for row in cursor.fetchall()
     ]
 
 
+def seasons_to_load(inventory: Iterable[GameInventory]) -> set[int]:
+    """Every NFL season a row's provider date could belong to (season S runs Aug S to Feb S+1)."""
+    seasons: set[int] = set()
+    for item in inventory:
+        for text in (item.first_date, item.last_date):
+            if text and len(text) >= 4 and text[:4].isdigit():
+                year = int(text[:4])
+                seasons.update({year - 1, year})
+    return seasons
+
+
 def decide(
     inventory: Iterable[GameInventory],
-    kickoffs: Mapping[str, datetime],
-    seasons_loaded: Iterable[int],
+    schedule: Mapping[str, ScheduledGame],
     now_utc: datetime,
     *,
     retention_days: int = RETENTION_DAYS_AFTER_KICKOFF,
 ) -> list[GameDecision]:
-    """Eligible only with a known, timezone-aware kickoff older than the retention window."""
+    """Eligible only with a scheduled, timezone-aware kickoff older than the retention window."""
     if now_utc.utcoffset() is None:
         raise ValueError("now_utc must be timezone-aware")
     if retention_days < RETENTION_DAYS_AFTER_KICKOFF:
@@ -184,48 +233,36 @@ def decide(
             "(post-game closing reads 10 days after kickoff)"
         )
     cutoff = now_utc.astimezone(UTC) - timedelta(days=retention_days)
-    loaded = set(seasons_loaded)
     out: list[GameDecision] = []
     for item in inventory:
-        season = season_of(item.game_id)
         if item.game_id is None:
             out.append(GameDecision(None, item.rows, False, "null_game_id"))
             continue
-        if season is None:
-            out.append(GameDecision(item.game_id, item.rows, False, "unparseable_game_id"))
-            continue
-        if season not in loaded:
-            out.append(GameDecision(item.game_id, item.rows, False, "schedule_unavailable"))
-            continue
-        kickoff = kickoffs.get(item.game_id)
-        if kickoff is None:
+        scheduled = schedule.get(item.game_id)
+        if scheduled is None:
             out.append(GameDecision(item.game_id, item.rows, False, "not_in_schedule"))
             continue
-        if kickoff.utcoffset() is None:
-            out.append(GameDecision(item.game_id, item.rows, False, "naive_kickoff"))
-            continue
-        kickoff_utc = kickoff.astimezone(UTC)
-        if kickoff_utc > cutoff:
+        if scheduled.kickoff_utc.utcoffset() is None:
             out.append(
-                GameDecision(
-                    item.game_id, item.rows, False, "within_retention", kickoff_utc.isoformat()
-                )
+                GameDecision(item.game_id, item.rows, False, "naive_kickoff", scheduled.season)
             )
             continue
+        kickoff_utc = scheduled.kickoff_utc.astimezone(UTC)
+        eligible = kickoff_utc <= cutoff
         out.append(
             GameDecision(
                 item.game_id,
                 item.rows,
-                True,
-                "kickoff_older_than_retention",
+                eligible,
+                "kickoff_older_than_retention" if eligible else "within_retention",
+                scheduled.season,
                 kickoff_utc.isoformat(),
             )
         )
     return out
 
 
-def archive_blob_name(game_id: str, run_id: str) -> str:
-    season = season_of(game_id)
+def archive_blob_name(season: int, game_id: str, run_id: str) -> str:
     return f"{ARCHIVE_PREFIX}season={season}/{game_id}/{run_id}.jsonl.gz"
 
 
@@ -239,8 +276,8 @@ def _ids_digest(ids: Iterable[str]) -> str:
 
 def _archive_line(row: Sequence[Any]) -> str:
     record = dict(zip(ARCHIVE_COLUMNS, row, strict=True))
-    record["provider_timestamp_date"] = _iso(record["provider_timestamp_date"])
-    record["created_at"] = _iso(record["created_at"])
+    record["provider_timestamp_date"] = _iso_date(record["provider_timestamp_date"])
+    record["created_at"] = _iso_utc(record["created_at"])
     if not isinstance(record["observation_id"], str) or not record["observation_id"]:
         raise ValueError("archive row without an observation_id")
     if not isinstance(record["observation_json"], str):
@@ -272,82 +309,95 @@ def verify_archive(payload: bytes, expected_ids: set[str], expected_sha256: str)
 def archive_and_purge_game(
     conn: Any,
     container: ArchiveContainer,
-    game_id: str,
+    decision: GameDecision,
     run_id: str,
     *,
-    apply: bool,
     clock: Callable[[], float] = time.monotonic,
 ) -> GameResult:
-    """Archive one game's rows, verify the blob, then delete exactly the archived ids."""
+    """Archive one game's rows, verify the blob, then delete exactly the archived ids.
+
+    Never raises for a per-game problem: the returned result carries ``status`` and the
+    exact ``rows_deleted`` (so a failure after some committed chunks reads ``partial``).
+    """
+    assert decision.game_id is not None and decision.season is not None
+    game_id = decision.game_id
     started = clock()
     result = GameResult(game_id=game_id)
-    cursor = conn.cursor()
-    cursor.execute(SELECT_GAME_SQL, (game_id,))
-    lines: list[str] = []
-    ids: set[str] = set()
-    while True:
-        batch = cursor.fetchmany(FETCH_BATCH)
-        if not batch:
-            break
-        for row in batch:
-            lines.append(_archive_line(row))
-            ids.add(str(row[0]))
-    result.rows_read = len(lines)
-    if len(ids) != len(lines):
-        raise ValueError(f"{game_id}: duplicate observation ids in SQL read")
-    result.ids_sha256 = _ids_digest(ids)
-    if not lines or not apply:
+    try:
+        cursor = conn.cursor()
+        cursor.execute(SELECT_GAME_SQL, (game_id,))
+        lines: list[str] = []
+        ids: set[str] = set()
+        while True:
+            batch = cursor.fetchmany(FETCH_BATCH)
+            if not batch:
+                break
+            for row in batch:
+                lines.append(_archive_line(row))
+                ids.add(str(row[0]))
+        result.rows_read = len(lines)
+        if len(ids) != len(lines):
+            raise ValueError("duplicate observation ids in the SQL read")
+        result.ids_sha256 = _ids_digest(ids)
+        if not lines:
+            result.status = "empty"
+            return result
+        payload = gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=6)
+        name = archive_blob_name(decision.season, game_id, run_id)
+        # Conditional create: fails if the blob exists, so an archive is never replaced.
+        container.upload_blob_with_etag(name, payload, None)
+        result.archive_blob = name
+        result.archive_bytes = len(payload)
+        result.archive_sha256 = hashlib.sha256(payload).hexdigest()
+        downloaded = container.download_blob(name)
+        if downloaded is None:
+            raise ValueError(f"{name} missing right after upload")
+        verify_archive(downloaded, ids, result.archive_sha256)
+        result.verified = True
+        ordered = sorted(ids)
+        for start in range(0, len(ordered), DELETE_CHUNK):
+            chunk = ordered[start : start + DELETE_CHUNK]
+            marks = ",".join("?" for _ in chunk)  # placeholders only; values are bound
+            cursor.execute(
+                f"DELETE FROM odds_observations WHERE game_id = ? AND observation_id IN ({marks})",
+                (game_id, *chunk),
+            )
+            affected = max(int(cursor.rowcount or 0), 0)
+            conn.commit()
+            result.rows_deleted += affected
+        result.status = "done"
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            logger.warning("rollback failed for %s", game_id, exc_info=True)
+        result.error = f"{type(error).__name__}: {error}"
+        result.status = "partial" if result.rows_deleted else "failed"
+    finally:
         result.elapsed_s = round(clock() - started, 1)
-        return result
-    payload = gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=6)
-    name = archive_blob_name(game_id, run_id)
-    if container.download_blob(name) is not None:
-        raise ValueError(f"{name} already exists; archives are never overwritten")
-    container.upload_blob(name, payload)
-    result.archive_blob = name
-    result.archive_bytes = len(payload)
-    result.archive_sha256 = hashlib.sha256(payload).hexdigest()
-    downloaded = container.download_blob(name)
-    if downloaded is None:
-        raise ValueError(f"{name} missing right after upload")
-    verify_archive(downloaded, ids, result.archive_sha256)
-    result.verified = True
-    ordered = sorted(ids)
-    deleted = 0
-    for start in range(0, len(ordered), DELETE_CHUNK):
-        chunk = ordered[start : start + DELETE_CHUNK]
-        marks = ",".join("?" for _ in chunk)
-        cursor.execute(
-            f"DELETE FROM odds_observations WHERE game_id = ? AND observation_id IN ({marks})",
-            (game_id, *chunk),
-        )
-        deleted += max(int(cursor.rowcount or 0), 0)
-        conn.commit()
-    result.rows_deleted = deleted
-    result.elapsed_s = round(clock() - started, 1)
     return result
 
 
-def _write_manifest(container: ArchiveContainer | None, report: RetentionReport) -> None:
+def _write_json(container: ArchiveContainer, name: str, payload: dict[str, Any]) -> None:
+    container.upload_blob(name, json.dumps(payload, indent=2, default=str).encode("utf-8"))
+
+
+def _write_manifest(container: ArchiveContainer | None, report: RetentionReport) -> bool:
     if container is None:
-        return
+        return False
     prefix = MANIFEST_PREFIX if report.mode == "apply" else PLAN_PREFIX
     try:
-        container.upload_blob(
-            f"{prefix}{report.run_id}.json",
-            json.dumps(report.to_dict(), indent=2, default=str).encode("utf-8"),
-        )
+        _write_json(container, f"{prefix}{report.run_id}.json", report.to_dict())
     except Exception:
-        logger.warning("odds retention manifest write failed", exc_info=True)
-
-
-KickoffLoader = Callable[[set[int]], tuple[Mapping[str, datetime], set[int]]]
+        logger.error("ODDS_RETENTION_MANIFEST_FAILED run=%s", report.run_id, exc_info=True)
+        return False
+    return True
 
 
 def run_retention(
     conn: Any,
     container: ArchiveContainer | None,
-    load_kickoffs: KickoffLoader,
+    load_schedule: ScheduleLoader,
     *,
     now_utc: datetime,
     run_id: str,
@@ -370,9 +420,11 @@ def run_retention(
         retention_days_after_kickoff=RETENTION_DAYS_AFTER_KICKOFF,
     )
     inventory = read_inventory(conn)
-    seasons = {s for s in (season_of(item.game_id) for item in inventory) if s is not None}
-    kickoffs, seasons_loaded = load_kickoffs(seasons)
-    decisions = decide(inventory, kickoffs, seasons_loaded, now_utc)
+    requested = seasons_to_load(inventory)
+    schedule, loaded = load_schedule(requested)
+    report.seasons_requested = sorted(requested)
+    report.seasons_loaded = sorted(loaded)
+    decisions = decide(inventory, schedule, now_utc)
     report.decisions = decisions
     report.games_total = len(decisions)
     report.rows_total = sum(d.rows for d in decisions)
@@ -384,33 +436,24 @@ def run_retention(
     for d in decisions:
         if not d.eligible:
             report.kept_by_reason[d.reason] = report.kept_by_reason.get(d.reason, 0) + 1
-    if apply and container is not None:
+    if apply and container is not None and eligible:
+        # Mandatory marker before any delete: the re-migration guard keys on it.
+        _write_json(
+            container,
+            f"{MANIFEST_PREFIX}{run_id}.started.json",
+            {"rule_id": RULE_ID, "run_id": run_id, "started_utc": report.now_utc},
+        )
         budget_s = max_minutes * 60.0
         for index, decision in enumerate(eligible):
-            if max_games is not None and index >= max_games:
+            if (max_games is not None and index >= max_games) or clock() - started > budget_s:
                 report.stopped_by_budget = True
                 break
-            if clock() - started > budget_s:
-                report.stopped_by_budget = True
-                break
-            assert decision.game_id is not None
-            try:
-                result = archive_and_purge_game(
-                    conn, container, decision.game_id, run_id, apply=True, clock=clock
-                )
-            except Exception as error:
-                conn.rollback()
-                result = GameResult(
-                    game_id=decision.game_id, error=f"{type(error).__name__}: {error}"
-                )
-                report.failures += 1
-                logger.error(
-                    "ODDS_RETENTION_GAME_FAILED game=%s %s", decision.game_id, result.error
-                )
-            else:
+            result = archive_and_purge_game(conn, container, decision, run_id, clock=clock)
+            report.results.append(result)
+            report.rows_deleted += result.rows_deleted
+            if result.status in {"done", "empty"}:
                 report.games_done += 1
                 report.rows_archived += result.rows_read
-                report.rows_deleted += result.rows_deleted
                 logger.info(
                     "ODDS_RETENTION_GAME game=%s rows=%d deleted=%d bytes=%d elapsed_s=%.1f",
                     result.game_id,
@@ -419,17 +462,41 @@ def run_retention(
                     result.archive_bytes,
                     result.elapsed_s,
                 )
-            report.results.append(result)
+            else:
+                report.failures += 1
+                if result.verified:
+                    report.rows_archived += result.rows_read
+                logger.error(
+                    "ODDS_RETENTION_GAME_FAILED game=%s status=%s deleted=%d %s",
+                    result.game_id,
+                    result.status,
+                    result.rows_deleted,
+                    result.error,
+                )
             report.elapsed_s = round(clock() - started, 1)
-            _write_manifest(container, report)
+            if not _write_manifest(container, report):
+                report.manifest_failures += 1
     report.elapsed_s = round(clock() - started, 1)
-    _write_manifest(container, report)
+    if container is not None and not _write_manifest(container, report):
+        report.manifest_failures += 1
     return report
 
 
-def retention_has_run(container: Any) -> bool:
-    """True once any apply manifest exists (guards the SQLite re-migration)."""
-    client = getattr(container, "_container", None)
-    if client is not None and hasattr(client, "list_blobs"):
-        return any(True for _ in client.list_blobs(name_starts_with=MANIFEST_PREFIX))
-    return any(name.startswith(MANIFEST_PREFIX) for name in container.list_blobs())
+def migration_blocked_reason(container: Any) -> str | None:
+    """Why a SQLite -> SQL re-migration must not run, or None. Fails closed.
+
+    Any apply run (its ``started`` marker or manifest) means purged rows exist that the frozen
+    SQLite snapshot would re-insert; an unreadable state counts as "has run".
+    """
+    if container is None:
+        return "odds_retention_state_unverifiable"
+    try:
+        client = getattr(container, "_container", None)
+        if client is not None and hasattr(client, "list_blobs"):
+            found = any(True for _ in client.list_blobs(name_starts_with=MANIFEST_PREFIX))
+        else:
+            found = any(name.startswith(MANIFEST_PREFIX) for name in container.list_blobs())
+    except Exception:
+        logger.warning("odds retention state check failed", exc_info=True)
+        return "odds_retention_state_unverifiable"
+    return "odds_retention_has_run" if found else None

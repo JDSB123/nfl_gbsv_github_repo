@@ -77,8 +77,8 @@ and hydrating the current prediction artifact into a temp dir. Publishes nothing
 
 ## Odds retention (operator-started)
 
-`python -m gbsv_nfl.batch_job odds-retention [--apply]`, started on the train job with an args
-override, archives and purges odds rows of games whose kickoff is more than 14 days ago. It is
+`python -m gbsv_nfl.batch_job odds-retention [--apply]`, started on the train job with a full
+template override (copy the job's template, change only command and args), archives and purges odds rows of games whose kickoff is more than 14 days ago. It is
 a dry run unless `--apply` is passed. See `docs/runbooks/ODDS_RETENTION.md`.
 
 ## Job target resolution (Flex Consumption)

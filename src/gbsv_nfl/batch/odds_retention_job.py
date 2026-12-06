@@ -15,7 +15,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gbsv_nfl.storage.odds_retention import RetentionReport, run_retention
+from gbsv_nfl.storage.odds_retention import (
+    RetentionReport,
+    ScheduledGame,
+    new_run_id,
+    run_retention,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +38,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def _load_kickoffs(seasons: set[int]) -> tuple[Mapping[str, datetime], set[int]]:
+def _load_schedule(seasons: set[int]) -> tuple[Mapping[str, ScheduledGame], set[int]]:
+    """Canonical game id -> (season, kickoff) from the nflverse schedules."""
     from gbsv_nfl.providers.nflverse import NflverseSchedules
     from gbsv_nfl.settings import Settings
     from gbsv_nfl.storage.raw import RawObjectStore
@@ -41,19 +47,21 @@ def _load_kickoffs(seasons: set[int]) -> tuple[Mapping[str, datetime], set[int]]
     data_dir = Path(Settings().gbsv_nfl_data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     schedules = NflverseSchedules(RawObjectStore(data_dir))
-    kickoffs: dict[str, datetime] = {}
+    games: dict[str, ScheduledGame] = {}
     loaded: set[int] = set()
     for season in sorted(seasons):
         try:
             ingestion = schedules.fetch(season)
         except Exception:
-            # Unloaded season: its games are kept (reason schedule_unavailable).
+            # Unloaded season: its games are kept (reason not_in_schedule).
             logger.warning("odds retention: schedule %s unavailable", season, exc_info=True)
             continue
         loaded.add(season)
         for record in ingestion.records:
-            kickoffs[record.game.game_id] = record.game.scheduled_start_utc
-    return kickoffs, loaded
+            games[record.game.game_id] = ScheduledGame(
+                season=season, kickoff_utc=record.game.scheduled_start_utc
+            )
+    return games, loaded
 
 
 def run_odds_retention_once(argv: list[str]) -> RetentionReport:
@@ -76,12 +84,12 @@ def run_odds_retention_once(argv: list[str]) -> RetentionReport:
     )
     container: Any = open_container()
     now = datetime.now(UTC)
-    run_id = now.strftime("%Y%m%dT%H%M%SZ")
+    run_id = new_run_id(now)
     try:
         report = run_retention(
             store._get_connection(),
             container,
-            _load_kickoffs,
+            _load_schedule,
             now_utc=now,
             run_id=run_id,
             apply=args.apply,
