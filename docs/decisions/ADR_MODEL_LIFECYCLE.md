@@ -236,6 +236,13 @@ What changes:
   `stake_units=1`.
 - **Card.** A full-game stats row whose edge rates fire 2+ is decision `BET`: an official pick, 1
   unit, paper.
+- **Moneyline needs fire 3+ (owner decision 2026-12-06, `owner_moneyline_fire3_2026_12_06`).**
+  Moneyline made up most of the first live slates (14 of 20 picks on 2026-12-05) and is the market
+  with the weakest backtest above. The owner chose to keep it live but only at fire 3+ (board
+  "Live pick" label and card `BET`); spread, total and team totals stay at 2+. Below 3 a moneyline
+  fire stays on the board as `LIVE` (rated, not a pick). The evidence rule's `min_fire_rating` (2)
+  is unchanged, so moneyline fires rated 2 still count toward its evidence. The rule JSON records
+  this under `live_owner_amendment.min_live_rating`.
 - **No validation claim.** `validated_vs_market=false` stays on every live block until the
   evidence rule says `FIRE_VALIDATED`.
 

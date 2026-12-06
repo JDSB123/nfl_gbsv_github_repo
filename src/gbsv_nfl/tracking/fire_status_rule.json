@@ -13,6 +13,14 @@
   "live_owner_amendment": {
     "decision": "owner_live_fires_2026_12_05",
     "kill_switch": "GBSV_NFL_FIRES_LIVE=false restores FIRE_RESEARCH and PASS",
+    "min_live_rating": {
+      "by_market": {
+        "moneyline": 3
+      },
+      "decision": "owner_moneyline_fire3_2026_12_06",
+      "default": 2,
+      "note": "the rating a live pick needs; min_fire_rating (evidence) is unchanged"
+    },
     "staking": "a fire rated >= min_fire_rating on a market withheld only for model validation is an official live pick, 1 unit paper stake; SUSPENDED hides it",
     "status": "FIRE_LIVE replaces FIRE_RESEARCH (the 'otherwise' case); VALIDATED and SUSPENDED are unchanged"
   },

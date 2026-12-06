@@ -14,7 +14,8 @@ committed before any live evaluation with it. For each of the 15 segment x marke
 * ``FIRE_SUSPENDED`` iff ``n >= min_settled`` and ``ci_high < 0`` (live CLV entirely below 0):
   ratings are hidden on the board with the reason, never re-labelled.
 * Otherwise ``FIRE_LIVE`` (owner decision 2026-12-05, ``tracking.live_mode``): fires are
-  served as live picks (rating >= 2, 1 unit paper stake). With the kill switch
+  served as live picks (rating >= 2, moneyline >= 3 per the owner's 2026-12-06 decision;
+  1 unit paper stake). With the kill switch
   (``GBSV_NFL_FIRES_LIVE=false``) this is ``FIRE_RESEARCH`` again (labelled research, PASS).
 
 The status never changes a rating unless SUSPENDED (which also pulls the market's live picks).
@@ -69,6 +70,12 @@ FIRE_STATUS_RULE: dict[str, Any] = {
         "staking": "a fire rated >= min_fire_rating on a market withheld only for model "
         "validation is an official live pick, 1 unit paper stake; SUSPENDED hides it",
         "kill_switch": "GBSV_NFL_FIRES_LIVE=false restores FIRE_RESEARCH and PASS",
+        "min_live_rating": {
+            "decision": "owner_moneyline_fire3_2026_12_06",
+            "default": 2,
+            "by_market": {"moneyline": 3},
+            "note": "the rating a live pick needs; min_fire_rating (evidence) is unchanged",
+        },
     },
 }
 
@@ -248,7 +255,8 @@ def board_block(statuses: Mapping[str, Any]) -> dict[str, Any]:
         "source": statuses.get("source"),
         "generated_at_utc": statuses.get("generated_at_utc"),
         "staking_effect": (
-            "live picks: fires rated >= 2 are official picks, 1 unit paper stake; "
+            "live picks: fires rated >= 2 (moneyline >= 3) are official picks, "
+            "1 unit paper stake; "
             "FIRE_SUSPENDED markets are pulled"
             if _otherwise() == LIVE
             else "none (staking stays PASS)"

@@ -71,13 +71,16 @@ REASON_LABELS: dict[str, str] = {
 }
 
 
-def _label(status: str, reason: str | None, rating: int | None = None) -> str:
+def _label(
+    status: str, reason: str | None, rating: int | None = None, market: str | None = None
+) -> str:
     if status == OFFICIAL_ELIGIBLE:
         return "Official-eligible"
     if status == LIVE:
         from gbsv_nfl.tracking import live_mode
 
-        return "Live pick" if (rating or 0) >= live_mode.MIN_LIVE_RATING else "Live"
+        needed = live_mode.min_live_rating(market or "")
+        return "Live pick" if (rating or 0) >= needed else "Live"
     if reason in REASON_LABELS:
         return REASON_LABELS[reason]
     return "Research only" if status == RESEARCH_ONLY else "Not rated"
@@ -197,10 +200,10 @@ def market_fire(row: dict[str, Any], market: str, *, segment: str) -> dict[str, 
         "status": status,
         "official_eligible": bool(eligible),
         "reason": None if live else gate_reason,
-        "label": _label(status, gate_reason, rating),
+        "label": _label(status, gate_reason, rating, market),
     }
     if live:
-        pick = rating >= live_mode.MIN_LIVE_RATING
+        pick = rating >= live_mode.min_live_rating(market)
         block.update(
             live_pick=pick,
             stake_type=live_mode.STAKE_TYPE if pick else None,

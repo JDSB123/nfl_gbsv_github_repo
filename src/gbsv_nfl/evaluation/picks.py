@@ -415,9 +415,9 @@ def _policy_notes() -> str:
 
     if live_mode.enabled():
         return (
-            "Live card (owner decision 2026-12-05): full-game fires rated 2+ are official "
-            "picks, 1 unit paper stake. A market whose settled picks lose to the closing line "
-            "is pulled automatically; validation against the line is still tracked."
+            "Live card (owner decision 2026-12-05): full-game fires rated 2+ (moneyline 3+) "
+            "are official picks, 1 unit paper stake. A market whose settled picks lose to the "
+            "closing line is pulled automatically; validation against the line is still tracked."
         )
     return (
         "Research card only. A configuration flag cannot bypass CLV promotion, "
@@ -1859,8 +1859,8 @@ def _score_row(
         )
     elif prediction.get("projection_validation_status") == STATS_DERIVED_STATUS:
         # Accuracy-validated stats derivation, unproven against the line. Owner decision
-        # 2026-12-05 (tracking.live_mode): a full-game edge rated fire >= 2 is a live pick,
-        # 1 unit paper stake; anything below stays PASS. Kill switch restores PASS.
+        # 2026-12-05 (tracking.live_mode): a full-game edge rated fire >= 2 (moneyline >= 3)
+        # is a live pick, 1 unit paper stake; anything below stays PASS. Kill switch restores PASS.
         from gbsv_nfl.tracking import live_mode
 
         live_fire = fire(edge) if edge > 0 else None
@@ -1868,7 +1868,7 @@ def _score_row(
             live_mode.enabled()
             and config.segment not in NO_SKILL_SEGMENTS
             and live_fire is not None
-            and live_fire >= live_mode.MIN_LIVE_RATING
+            and live_fire >= live_mode.min_live_rating(config.market)
         ):
             decision = "BET"
             reason = (
@@ -2330,12 +2330,13 @@ def _model_projection(model_diagnostics: dict[str, Any]) -> dict[str, Any]:
     if live_mode.enabled():
         headline = (
             f"The prediction engine ran and projected all 15 markets on {game_count} "
-            "game(s). Full-game fires rated 2+ are live picks (1 unit paper stake)."
+            "game(s). Full-game fires rated 2+ (moneyline 3+) are live picks "
+            "(1 unit paper stake)."
         )
         rule = (
-            "Live picks (owner decision 2026-12-05): full-game fires rated 2+ are official "
-            "picks. Validation against the sportsbook closing line is tracked on every "
-            "settled pick; a market that loses to the close is pulled automatically."
+            "Live picks (owner decision 2026-12-05): full-game fires rated 2+ (moneyline 3+) "
+            "are official picks. Validation against the sportsbook closing line is tracked on "
+            "every settled pick; a market that loses to the close is pulled automatically."
         )
     else:
         headline = (
@@ -2493,8 +2494,10 @@ def live_pick_entries(card: dict[str, Any]) -> list[dict[str, Any]]:
         rating = bet.get("fire_rating")
         if not isinstance(rating, int):
             rating = fire(edge) if edge is not None and edge > 0 else None
+        away, home = bet.get("away_team_id"), bet.get("home_team_id")
         out.append(
             {
+                "matchup": _log_safe(f"{away}@{home}") if away and home else None,
                 "game_id": _log_safe(bet.get("game_id")),
                 "segment": _log_safe(bet.get("segment")),
                 "market": _log_safe(bet.get("market")),
@@ -2511,13 +2514,14 @@ def live_pick_entries(card: dict[str, Any]) -> list[dict[str, Any]]:
 def live_pick_summary(card: dict[str, Any]) -> str:
     """One compact log line of the card's official picks (live mode: paper picks).
 
-    ``LIVE_PICKS: count=N picks=game segment market "pick" fire=F edge=E; ...`` so the
+    ``LIVE_PICKS: count=N picks=AWAY@HOME segment market "pick" fire=F edge=E; ...`` (the
+    game id when the teams are missing) so the
     day's live picks are visible in App Insights without reading the card blob. Every
     feed-sourced value has its control characters removed (one line per summary).
     """
     entries = live_pick_entries(card)
     parts = [
-        f"{e['game_id']} {e['segment']} {e['market']} \"{e['pick']}\" "
+        f'{e["matchup"] or e["game_id"]} {e["segment"]} {e["market"]} "{e["pick"]}" '
         f"fire={e['fire'] if e['fire'] is not None else 'na'} edge={e['edge']} "
         f"stake={e['stake_units']}u {e['stake_type']}"
         for e in entries
