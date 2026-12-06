@@ -104,3 +104,34 @@ def test_status_file_written_in_research_mode_is_read_live() -> None:
 def test_rule_json_records_the_owner_amendment() -> None:
     assert fs.committed_rule_json() == fs.FIRE_STATUS_RULE
     assert fs.FIRE_STATUS_RULE["live_owner_amendment"]["decision"] == live_mode.OWNER_DECISION
+    thresholds = fs.FIRE_STATUS_RULE["live_owner_amendment"]["min_live_rating"]
+    assert thresholds["default"] == live_mode.MIN_LIVE_RATING
+    assert thresholds["by_market"] == live_mode.MIN_LIVE_RATING_BY_MARKET
+
+
+def test_moneyline_needs_fire_three_other_markets_two() -> None:
+    assert live_mode.min_live_rating("moneyline") == 3
+    for market in ("spread", "total", "away_team_total", "home_team_total"):
+        assert live_mode.min_live_rating(market) == 2
+
+
+@pytest.mark.usefixtures("live_fires")
+def test_moneyline_fire_two_is_live_but_not_a_pick_while_spread_fire_two_is() -> None:
+    """Owner decision 2026-12-06: moneyline picks need fire 3+; spread stays at 2+."""
+    row = _row(
+        home_cover_edge_prob=-0.025,
+        away_cover_edge_prob=0.025,
+        home_ml_edge_prob=-0.025,
+        away_ml_edge_prob=0.025,
+    )
+    publish_canonical_fire(row)
+    spread, ml = row["fire_ratings"]["spread"], row["fire_ratings"]["moneyline"]
+    assert spread["rating"] == 2 and spread["live_pick"] is True
+    assert spread["label"] == "Live pick"
+    assert ml["rating"] == 2 and ml["status"] == LIVE
+    assert ml["live_pick"] is False and ml["label"] == "Live" and ml["stake_type"] is None
+
+    row = _row(home_ml_edge_prob=-0.045, away_ml_edge_prob=0.045)
+    publish_canonical_fire(row)
+    ml = row["fire_ratings"]["moneyline"]
+    assert ml["rating"] == 3 and ml["live_pick"] is True and ml["stake_units"] == 1.0

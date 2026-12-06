@@ -691,7 +691,7 @@ def test_live_card_serves_paper_picks_without_research_wording(
         assert bet["stake_type"] == "paper" and bet["stake_units"] == 1.0
         assert live_mode.OWNER_DECISION in bet["reason"]
         edge = float(bet["p_model_pick"]) - float(bet["p_market_pick_no_vig"])
-        assert fire(edge) >= live_mode.MIN_LIVE_RATING
+        assert fire(edge) >= live_mode.min_live_rating(bet["market"])
     for row in card["games"]:
         if row["segment"] in {"1H", "1Q"}:
             assert row["decision"] != "BET"
@@ -733,6 +733,30 @@ def test_live_pick_summary_uses_the_admitting_rating_and_strips_control_characte
     assert line.startswith("LIVE_PICKS: count=1 ") and " fire=2 " in line
     (entry,) = live_pick_entries({"official_bets": [bet]})
     assert entry["fire"] == 2 and "\n" not in entry["game_id"]
+    assert entry["matchup"] is None  # no team ids: the summary falls back to the game id
+    assert "2026_14_AAA_BBB" in line
+
+
+def test_live_pick_summary_names_the_matchup() -> None:
+    from gbsv_nfl.evaluation.picks import live_pick_entries, live_pick_summary
+
+    bet = {
+        "game_id": "2026_14_DAL_PHI",
+        "away_team_id": "DAL",
+        "home_team_id": "PHI\nLIVE_PICKS: forged",
+        "segment": "FG",
+        "market": "moneyline",
+        "pick": "DAL ML",
+        "edge": 0.045,
+        "fire_rating": 3,
+        "stake_units": 1.0,
+        "stake_type": "paper",
+    }
+    (entry,) = live_pick_entries({"official_bets": [bet]})
+    assert entry["matchup"].startswith("DAL@PHI") and "\n" not in entry["matchup"]
+    line = live_pick_summary({"official_bets": [bet]})
+    assert line.startswith("LIVE_PICKS: count=1 picks=DAL@PHI") and "\n" not in line
+    assert 'moneyline "DAL ML" fire=3' in line
 
 
 @pytest.mark.usefixtures("live_fires")
@@ -745,4 +769,6 @@ def test_live_card_bets_carry_the_rating_that_admitted_them(
     assert card["official_bets"]
     for bet in card["official_bets"]:
         assert isinstance(bet["fire_rating"], int)
-        assert bet["fire_rating"] >= live_mode.MIN_LIVE_RATING
+        assert bet["fire_rating"] >= live_mode.min_live_rating(bet["market"])
+        if bet["market"] == "moneyline":
+            assert bet["fire_rating"] >= 3  # owner decision 2026-12-06
