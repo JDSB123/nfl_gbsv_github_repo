@@ -22,6 +22,20 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' existin
   name: workspaceName
 }
 
+// Odds store capacity (docs/decisions/ADR_ODDS_RETENTION.md): the free-offer database is capped
+// at 32 GB and every odds pull fails once it is full. Page at 90% used.
+param sqlServerName string = 'azsqlw4mvyt43ca5us'
+param sqlDatabaseName string = 'gbsv-nfl-observations'
+
+resource sqlServer 'Microsoft.Sql/servers@2021-11-01' existing = {
+  name: sqlServerName
+}
+
+resource oddsDatabase 'Microsoft.Sql/servers/databases@2021-11-01' existing = {
+  parent: sqlServer
+  name: sqlDatabaseName
+}
+
 resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
   name: 'nfl-gbsv-alerts'
   location: 'global'
@@ -120,3 +134,32 @@ resource logAlerts 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' =
     actions: { actionGroups: [ actionGroup.id ] }
   }
 }]
+
+resource oddsStorageAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'nfl-gbsv-odds-db-storage-90pct'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'Odds SQL database data space used is above 90% of its max size; run the odds retention (docs/runbooks/ODDS_RETENTION.md) before inserts fail'
+    severity: 1
+    enabled: true
+    scopes: [ oddsDatabase.id ]
+    evaluationFrequency: 'PT1H'
+    windowSize: 'PT1H'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'StoragePercent'
+          metricName: 'storage_percent'
+          metricNamespace: 'Microsoft.Sql/servers/databases'
+          operator: 'GreaterThan'
+          threshold: 90
+          timeAggregation: 'Maximum'
+          criterionType: 'StaticThresholdCriterion'
+        }
+      ]
+    }
+    actions: [ { actionGroupId: actionGroup.id } ]
+  }
+}

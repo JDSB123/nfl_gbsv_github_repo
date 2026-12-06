@@ -1,6 +1,8 @@
 """Container Apps Job entrypoint: ``python -m gbsv_nfl.batch_job <kind>``.
 
-Kinds: ``model``, ``train``, ``refit``, ``selfcheck``, ``selfcheck-train``.
+Kinds: ``model``, ``train``, ``refit``, ``selfcheck``, ``selfcheck-train``,
+``odds-retention`` (operator-started archive-and-purge of old odds rows; dry run unless
+``--apply``; docs/runbooks/ODDS_RETENTION.md).
 ``model`` / ``train`` run the exact Functions timer bodies
 (``function_app.run_model_pipeline_once`` / ``run_model_training_once``) under the
 same blob leases. ``refit`` (``function_app.run_model_refit_once``) is the weekly shadow
@@ -16,7 +18,7 @@ import logging
 import os
 import sys
 
-KINDS = ("model", "train", "refit", "selfcheck", "selfcheck-train")
+KINDS = ("model", "train", "refit", "selfcheck", "selfcheck-train", "odds-retention")
 
 
 def _configure_logging() -> None:
@@ -59,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
             ok = all(item.get("ok") for item in results.values())
             logger.info("SELFCHECK_RESULT ok=%s %s", ok, json.dumps(results, default=str))
             code = 0 if ok else 1
+        elif kind == "odds-retention":
+            from gbsv_nfl.batch.odds_retention_job import run_odds_retention_once
+
+            report = run_odds_retention_once(args[1:])
+            logger.info("BATCH_JOB_END kind=%s status=%s", kind, report.mode)
+            code = 1 if report.failures else 0
         else:
             import function_app
 

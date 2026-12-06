@@ -93,3 +93,11 @@ def test_ci_compiles_log_alerts_and_deploy_applies_it_with_kill_switch() -> None
     assert "${{" not in step.split("run:", 1)[1]  # no expression-interpolated target
     for script in ("deploy_production.sh", "deploy_batch_jobs.sh"):
         assert "log_alerts" not in (ROOT / "scripts/ado" / script).read_text(encoding="utf-8")
+
+
+def test_odds_database_storage_alert_pages_before_the_cap() -> None:
+    assert "name: 'nfl-gbsv-odds-db-storage-90pct'" in BICEP
+    assert "metricName: 'storage_percent'" in BICEP and "threshold: 90" in BICEP
+    assert "name: 'gbsv-nfl-observations'" not in BICEP  # referenced via the param default
+    assert "param sqlDatabaseName string = 'gbsv-nfl-observations'" in BICEP
+    assert "actionGroupId: actionGroup.id" in BICEP
