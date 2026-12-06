@@ -194,6 +194,10 @@ def migrate_data(
 def main(
     dry_run: bool = typer.Option(False, help="Preview migration without writing to SQL"),
     batch_size: int = typer.Option(1000, help="Batch size for bulk inserts"),
+    allow_after_retention: bool = typer.Option(
+        False,
+        help="Migrate even after an odds retention purge (re-inserts purged rows)",
+    ),
 ) -> None:
     """Migrate observation data from SQLite blob to Azure SQL."""
     logging.basicConfig(
@@ -212,6 +216,21 @@ def main(
         )
         raise typer.Exit(1)
     
+    if not dry_run and not allow_after_retention:
+        # Re-migrating the frozen SQLite snapshot would re-insert rows the odds retention
+        # archived and deleted (docs/runbooks/ODDS_RETENTION.md). Fails closed.
+        from gbsv_nfl.storage.blob_sync import open_container
+        from gbsv_nfl.storage.odds_retention import migration_blocked_reason
+
+        try:
+            container = open_container()
+        except Exception:
+            container = None
+        blocked = migration_blocked_reason(container)
+        if blocked:
+            logger.error("Refusing to migrate: %s (see --allow-after-retention)", blocked)
+            raise typer.Exit(1)
+
     logger.info(
         "Target SQL: server=%s, database=%s",
         settings.sql_server_name,
