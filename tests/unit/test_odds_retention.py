@@ -296,9 +296,11 @@ def test_sqlite_remigration_is_refused_once_a_purge_ran(monkeypatch: pytest.Monk
     monkeypatch.setattr(function_app, "Settings", Cfg)
     monkeypatch.setattr(sql_observations, "SqlObservationStore", Store)
     monkeypatch.setattr(blob_sync, "open_container", lambda: box)
-    monkeypatch.setattr(
-        sql_migration, "migrate_chunk", lambda store, **kw: calls.append(kw) or {"ok": True}
-    )
+    def fake_migrate(store: Any, **kw: Any) -> dict[str, bool]:
+        calls.append(kw)
+        return {"ok": True}
+
+    monkeypatch.setattr(sql_migration, "migrate_chunk", fake_migrate)
 
     def post(query: str) -> func.HttpResponse:
         req = func.HttpRequest(
@@ -307,7 +309,8 @@ def test_sqlite_remigration_is_refused_once_a_purge_ran(monkeypatch: pytest.Monk
             body=b"",
             params=dict(p.split("=") for p in query.split("&") if p),
         )
-        return function_app.admin_sql_migrate(req)
+        response: func.HttpResponse = function_app.admin_sql_migrate(req)
+        return response
 
     assert post("action=migrate").status_code == 200  # no purge yet
     box.blobs[f"{r.MANIFEST_PREFIX}RUN.json"] = b"{}"
