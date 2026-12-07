@@ -36,8 +36,9 @@ id).
    plan blob `archive/odds_observations/v1/plans/<run_id>.json`. Check `seasons_loaded` and
    the `not_in_schedule` count: a game is eligible only when its season's schedule loaded.
 3. **Apply.** Use the same call with
-   `args` = `["odds-retention","--apply","--max-minutes","150"]`. Add `"--max-games","5"` for a
-   first, small pass. Re-run until the plan shows `eligible_games=0`.
+   `args` = `["odds-retention","--apply","--max-minutes","120"]`. Add `"--max-games","5"` for a
+   first, small pass. Re-run until the plan shows `eligible_games=0`. 120 is the cap: the
+   budget is checked only between games, and the job's replica timeout is 180 min.
 4. **Verify.**
    - The manifest `archive/odds_observations/v1/manifests/<run_id>.json` has `failures: 0`,
      `manifest_failures: 0`, and every result `status: done` with `verified: true`.
@@ -57,6 +58,20 @@ id).
 - Before the first delete, an apply run writes `manifests/<run_id>.started.json`. If that
   write fails, the run stops with nothing deleted.
 - `--max-minutes` stops before the next game, never mid-delete. Re-run to resume.
+- Each game's read and delete statements have a 600 s timeout (set after the inventory,
+  which is not bounded by it). A stalled statement fails that game (`failed` or `partial`,
+  exact counts) and the run moves on.
+- Each game also has a hard deadline at budget + 40 min (160 min for the 120 cap). Past it
+  the game stops before its next delete chunk and reads `partial`; the run then ends with its
+  summary, inside the 180-min replica timeout. On 2026-12-07 a 150-minute run (before these
+  limits) stalled on one delete chunk and the platform killed it with no summary; the open
+  chunk rolled back and a later run finished the game.
+- An execution with status `Failed` and no `ODDS_RETENTION:` line: first look for
+  `BATCH_JOB_FAILED` and `exceptions` for that execution (inventory or setup errors end the
+  run before the summary). Only when there is neither, and the execution ran for about 180
+  min, was it killed by the replica timeout. Either way nothing is lost: deleted rows are in a
+  verified archive, an open chunk rolls back, and a re-run archives the remaining rows to a
+  new blob.
 
 ## Restore a game
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.storage.odds_retention import (
+    MAX_MINUTES_CAP,
     RetentionReport,
     ScheduledGame,
     new_run_id,
@@ -29,12 +30,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="odds-retention")
     parser.add_argument("--apply", action="store_true", help="archive and delete (default: plan)")
     parser.add_argument("--max-games", type=int, default=None)
-    parser.add_argument("--max-minutes", type=float, default=150.0)
+    parser.add_argument("--max-minutes", type=float, default=MAX_MINUTES_CAP)
     args = parser.parse_args(argv)
     if args.max_games is not None and args.max_games < 1:
         parser.error("--max-games must be >= 1")
-    if not 1.0 <= args.max_minutes <= 165.0:
-        parser.error("--max-minutes must be within 1..165 (the job timeout is 180 min)")
+    if not 1.0 <= args.max_minutes <= MAX_MINUTES_CAP:
+        parser.error(
+            f"--max-minutes must be within 1..{MAX_MINUTES_CAP:g} (the job timeout is 180 min)"
+        )
     return args
 
 
