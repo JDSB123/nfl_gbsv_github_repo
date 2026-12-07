@@ -36,8 +36,9 @@ id).
    plan blob `archive/odds_observations/v1/plans/<run_id>.json`. Check `seasons_loaded` and
    the `not_in_schedule` count: a game is eligible only when its season's schedule loaded.
 3. **Apply.** Use the same call with
-   `args` = `["odds-retention","--apply","--max-minutes","150"]`. Add `"--max-games","5"` for a
-   first, small pass. Re-run until the plan shows `eligible_games=0`.
+   `args` = `["odds-retention","--apply","--max-minutes","120"]`. Add `"--max-games","5"` for a
+   first, small pass. Re-run until the plan shows `eligible_games=0`. 120 is the cap: the
+   budget is checked only between games, and the job's replica timeout is 180 min.
 4. **Verify.**
    - The manifest `archive/odds_observations/v1/manifests/<run_id>.json` has `failures: 0`,
      `manifest_failures: 0`, and every result `status: done` with `verified: true`.
@@ -57,6 +58,14 @@ id).
 - Before the first delete, an apply run writes `manifests/<run_id>.started.json`. If that
   write fails, the run stops with nothing deleted.
 - `--max-minutes` stops before the next game, never mid-delete. Re-run to resume.
+- Every SQL statement on the retention connection has a 600 s timeout. A stalled read or
+  delete fails that game (`failed` or `partial`, exact counts) and the run moves on, instead of
+  hanging until the 180-min replica timeout kills the container with no summary. On
+  2026-12-07 a 150-minute run stalled on one delete chunk and was killed that way; the
+  uncommitted chunk rolled back and the next run finished the game.
+- An execution with status `Failed` and no `ODDS_RETENTION:` line was killed by the platform.
+  Nothing is lost: committed chunks are in that run's verified archive, the open chunk rolls
+  back, and a re-run archives the remaining rows to a new blob.
 
 ## Restore a game
 

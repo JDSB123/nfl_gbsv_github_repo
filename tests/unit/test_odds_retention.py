@@ -335,9 +335,10 @@ def test_job_arguments_are_bounded() -> None:
     from gbsv_nfl.batch.odds_retention_job import parse_args
 
     args = parse_args([])
-    assert args.apply is False and args.max_games is None and args.max_minutes == 150.0
+    assert args.apply is False and args.max_games is None and args.max_minutes == 120.0
     assert parse_args(["--apply", "--max-games", "5"]).apply is True
-    for bad in (["--max-games", "0"], ["--max-minutes", "200"]):
+    # 150 + inventory + one stalled game overran the 180-min replica timeout (2026-12-07).
+    for bad in (["--max-games", "0"], ["--max-minutes", "150"], ["--max-minutes", "200"]):
         with pytest.raises(SystemExit):
             parse_args(bad)
 
@@ -415,3 +416,53 @@ def test_sqlite_remigration_is_refused_once_a_purge_ran(monkeypatch: pytest.Monk
     assert unverifiable.status_code == 409
     assert json.loads(unverifiable.get_body())["error"] == "odds_retention_state_unverifiable"
     assert len(calls) == 3
+
+
+def test_retention_connection_gets_a_statement_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled statement must fail its game, not hang until the replica timeout."""
+    from gbsv_nfl import settings as settings_module
+    from gbsv_nfl.batch import odds_retention_job
+    from gbsv_nfl.storage import blob_sync, sql_observations
+
+    class Conn:
+        timeout = 0
+
+    conn = Conn()
+    seen: dict[str, object] = {}
+
+    class Store:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        def _get_connection(self) -> Conn:
+            return conn
+
+        def close(self) -> None:
+            seen["closed"] = True
+
+    class Cfg:
+        sql_server_name = "srv"
+        sql_database_name = "db"
+
+    def fake_run(c: Conn, *_: object, **kwargs: object) -> r.RetentionReport:
+        seen["timeout_at_run"] = c.timeout
+        seen["max_minutes"] = kwargs["max_minutes"]
+        return r.RetentionReport(
+            rule_id=r.RULE_ID,
+            run_id="R",
+            mode="plan",
+            now_utc="2026-12-07T00:00:00+00:00",
+            cutoff_kickoff_utc="2026-11-23T00:00:00+00:00",
+            retention_days_after_kickoff=14,
+        )
+
+    monkeypatch.setattr(settings_module, "Settings", Cfg)
+    monkeypatch.setattr(sql_observations, "SqlObservationStore", Store)
+    monkeypatch.setattr(blob_sync, "open_container", lambda: None)
+    monkeypatch.setattr(odds_retention_job, "run_retention", fake_run)
+
+    odds_retention_job.run_odds_retention_once([])
+
+    assert seen["timeout_at_run"] == odds_retention_job.STATEMENT_TIMEOUT_S == 600
+    assert seen["max_minutes"] == 120.0
+    assert seen["closed"] is True
