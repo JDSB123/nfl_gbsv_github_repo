@@ -58,6 +58,14 @@ ARCHIVE_PREFIX = "archive/odds_observations/v1/"
 MANIFEST_PREFIX = f"{ARCHIVE_PREFIX}manifests/"  # apply runs only (and their started markers)
 PLAN_PREFIX = f"{ARCHIVE_PREFIX}plans/"  # dry runs
 DELETE_CHUNK = 1000  # SQL Server allows 2100 parameters per statement
+# The train job's replica timeout is 180 min and a platform kill leaves no summary. The budget
+# is checked only between games, so it is capped, and each game gets a hard deadline after
+# which it stops deleting (``partial``, exact counts; a re-run finishes it).
+MAX_MINUTES_CAP = 120.0
+GAME_GRACE_MINUTES = 40.0  # budget + grace = 160 min from start, inside the 180 min timeout
+# Per-statement limit for the per-game read and deletes (not the inventory, which takes ~8 min).
+# A normal chunk takes seconds; a stall fails that game instead of hanging the run.
+STATEMENT_TIMEOUT_S = 600
 FETCH_BATCH = 5000
 ARCHIVE_COLUMNS = ("observation_id", "provider_timestamp_date", "created_at", "observation_json")
 
@@ -313,11 +321,14 @@ def archive_and_purge_game(
     run_id: str,
     *,
     clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
 ) -> GameResult:
     """Archive one game's rows, verify the blob, then delete exactly the archived ids.
 
     Never raises for a per-game problem: the returned result carries ``status`` and the
     exact ``rows_deleted`` (so a failure after some committed chunks reads ``partial``).
+    ``deadline`` (a ``clock`` value) is checked before each delete chunk; past it the game
+    stops deleting and reads ``partial`` (or ``failed`` if nothing was deleted yet).
     """
     assert decision.game_id is not None and decision.season is not None
     game_id = decision.game_id
@@ -356,6 +367,8 @@ def archive_and_purge_game(
         result.verified = True
         ordered = sorted(ids)
         for start in range(0, len(ordered), DELETE_CHUNK):
+            if deadline is not None and clock() > deadline:
+                raise TimeoutError("game deadline reached; a re-run archives and deletes the rest")
             chunk = ordered[start : start + DELETE_CHUNK]
             marks = ",".join("?" for _ in chunk)  # placeholders only; values are bound
             cursor.execute(
@@ -403,12 +416,19 @@ def run_retention(
     run_id: str,
     apply: bool = False,
     max_games: int | None = None,
-    max_minutes: float = 150.0,
+    max_minutes: float = MAX_MINUTES_CAP,
+    statement_timeout_s: int | None = STATEMENT_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> RetentionReport:
-    """Plan (default) or apply the retention rule; resumable (a re-run continues)."""
+    """Plan (default) or apply the retention rule; resumable (a re-run continues).
+
+    In apply mode ``statement_timeout_s`` is set as ``conn.timeout`` (pyodbc query timeout)
+    after the inventory, so it bounds each game's read and delete statements only.
+    """
     if apply and container is None:
         raise RuntimeError("apply needs the blob container for the archive")
+    if not 0 < max_minutes <= MAX_MINUTES_CAP:
+        raise ValueError(f"max_minutes must be within (0, {MAX_MINUTES_CAP:g}]")
     started = clock()
     cutoff = now_utc.astimezone(UTC) - timedelta(days=RETENTION_DAYS_AFTER_KICKOFF)
     report = RetentionReport(
@@ -443,12 +463,17 @@ def run_retention(
             f"{MANIFEST_PREFIX}{run_id}.started.json",
             {"rule_id": RULE_ID, "run_id": run_id, "started_utc": report.now_utc},
         )
+        if statement_timeout_s is not None:
+            conn.timeout = statement_timeout_s
         budget_s = max_minutes * 60.0
+        game_deadline = started + (max_minutes + GAME_GRACE_MINUTES) * 60.0
         for index, decision in enumerate(eligible):
             if (max_games is not None and index >= max_games) or clock() - started > budget_s:
                 report.stopped_by_budget = True
                 break
-            result = archive_and_purge_game(conn, container, decision, run_id, clock=clock)
+            result = archive_and_purge_game(
+                conn, container, decision, run_id, clock=clock, deadline=game_deadline
+            )
             report.results.append(result)
             report.rows_deleted += result.rows_deleted
             if result.status in {"done", "empty"}:

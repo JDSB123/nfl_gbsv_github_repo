@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from gbsv_nfl.storage.odds_retention import (
+    MAX_MINUTES_CAP,
     RetentionReport,
     ScheduledGame,
     new_run_id,
@@ -24,21 +25,12 @@ from gbsv_nfl.storage.odds_retention import (
 
 logger = logging.getLogger(__name__)
 
-# The train job's replica timeout is 180 min. The budget is checked only between games, so
-# it must leave room for the inventory (~8 min) plus one slow final game (~45 min seen).
-MAX_MINUTES_DEFAULT = 120.0
-MAX_MINUTES_CAP = 120.0
-# Per-statement limit on the retention connection. A normal delete chunk takes seconds and a
-# game's read a few minutes; a statement stalled past this fails that game (failed/partial,
-# exact counts) instead of hanging until the replica timeout kills the run unreported.
-STATEMENT_TIMEOUT_S = 600
-
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="odds-retention")
     parser.add_argument("--apply", action="store_true", help="archive and delete (default: plan)")
     parser.add_argument("--max-games", type=int, default=None)
-    parser.add_argument("--max-minutes", type=float, default=MAX_MINUTES_DEFAULT)
+    parser.add_argument("--max-minutes", type=float, default=MAX_MINUTES_CAP)
     args = parser.parse_args(argv)
     if args.max_games is not None and args.max_games < 1:
         parser.error("--max-games must be >= 1")
@@ -97,10 +89,8 @@ def run_odds_retention_once(argv: list[str]) -> RetentionReport:
     now = datetime.now(UTC)
     run_id = new_run_id(now)
     try:
-        conn = store._get_connection()
-        conn.timeout = STATEMENT_TIMEOUT_S  # pyodbc query timeout for every later statement
         report = run_retention(
-            conn,
+            store._get_connection(),
             container,
             _load_schedule,
             now_utc=now,

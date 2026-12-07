@@ -33,6 +33,7 @@ class FakeCursor:
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> FakeCursor:
         self.db.statements.append(sql)
+        self.db.timeouts.append((sql.split()[0], self.db.timeout))
         if sql == r.INVENTORY_SQL:
             groups: dict[str | None, list[dict[str, Any]]] = {}
             for row in self.db.rows.values():
@@ -87,6 +88,8 @@ class FakeDb:
         self.insert_after_read = False
         self.fail_delete_at: int | None = None
         self.delete_calls = 0
+        self.timeout = 0  # pyodbc Connection.timeout (0 = none)
+        self.timeouts: list[tuple[str, int]] = []
 
     def add(self, game_id: str | None, oid: str) -> None:
         payload = json.dumps({"observation_id": oid, "game_id": game_id, "line": -3.5, "note": "é"})
@@ -418,24 +421,60 @@ def test_sqlite_remigration_is_refused_once_a_purge_ran(monkeypatch: pytest.Monk
     assert len(calls) == 3
 
 
-def test_retention_connection_gets_a_statement_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stalled statement must fail its game, not hang until the replica timeout."""
+def test_statement_timeout_bounds_game_statements_not_the_inventory() -> None:
+    db, box = _db(), FakeContainer()
+    report = r.run_retention(db, box, _loader, now_utc=NOW, run_id="RUNT", apply=True)
+    assert report.ok and report.rows_deleted == 2500
+    assert db.timeouts[0] == ("SELECT", 0)  # the ~8 min inventory is not bounded
+    assert all(t == r.STATEMENT_TIMEOUT_S == 600 for _, t in db.timeouts[1:])
+    plan = _db()
+    r.run_retention(plan, box, _loader, now_utc=NOW, run_id="RUNP")
+    assert plan.timeout == 0  # a dry run leaves the connection alone
+
+
+def test_a_game_past_its_deadline_stops_partial_and_a_rerun_finishes() -> None:
+    db, box = _db(), FakeContainer()
+    now = [0.0]
+
+    def clock() -> float:
+        # Each delete chunk "takes" 150 min: chunk 1 commits, then the 100-min deadline passes.
+        if db.delete_calls:
+            now[0] = 150.0 * 60 * db.delete_calls
+        return now[0]
+
+    report = r.run_retention(
+        db, box, _loader, now_utc=NOW, run_id="RUNG", apply=True, max_minutes=60, clock=clock
+    )
+    (result,) = report.results
+    assert result.status == "partial" and result.verified
+    assert result.rows_deleted == r.DELETE_CHUNK and "deadline" in (result.error or "")
+    assert report.failures == 1 and not report.ok and _old_rows(db) == 1500
+    again = r.run_retention(db, box, _loader, now_utc=NOW, run_id="RUNH", apply=True)
+    assert again.ok and again.rows_deleted == 1500 and _old_rows(db) == 0
+
+
+def test_run_budget_is_capped_inside_the_180_minute_job_timeout() -> None:
+    assert r.MAX_MINUTES_CAP + r.GAME_GRACE_MINUTES <= 165
+    for bad in (0, 150):
+        with pytest.raises(ValueError, match="max_minutes"):
+            r.run_retention(
+                _db(), FakeContainer(), _loader, now_utc=NOW, run_id="X", max_minutes=bad
+            )
+
+
+def test_job_passes_the_capped_default_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     from gbsv_nfl import settings as settings_module
     from gbsv_nfl.batch import odds_retention_job
     from gbsv_nfl.storage import blob_sync, sql_observations
 
-    class Conn:
-        timeout = 0
-
-    conn = Conn()
     seen: dict[str, object] = {}
 
     class Store:
         def __init__(self, **_: object) -> None:
             pass
 
-        def _get_connection(self) -> Conn:
-            return conn
+        def _get_connection(self) -> FakeDb:
+            return FakeDb()
 
         def close(self) -> None:
             seen["closed"] = True
@@ -444,13 +483,12 @@ def test_retention_connection_gets_a_statement_timeout(monkeypatch: pytest.Monke
         sql_server_name = "srv"
         sql_database_name = "db"
 
-    def fake_run(c: Conn, *_: object, **kwargs: object) -> r.RetentionReport:
-        seen["timeout_at_run"] = c.timeout
+    def fake_run(*_: object, **kwargs: object) -> r.RetentionReport:
         seen["max_minutes"] = kwargs["max_minutes"]
         return r.RetentionReport(
             rule_id=r.RULE_ID,
             run_id="R",
-            mode="plan",
+            mode="dry_run",
             now_utc="2026-12-07T00:00:00+00:00",
             cutoff_kickoff_utc="2026-11-23T00:00:00+00:00",
             retention_days_after_kickoff=14,
@@ -462,7 +500,4 @@ def test_retention_connection_gets_a_statement_timeout(monkeypatch: pytest.Monke
     monkeypatch.setattr(odds_retention_job, "run_retention", fake_run)
 
     odds_retention_job.run_odds_retention_once([])
-
-    assert seen["timeout_at_run"] == odds_retention_job.STATEMENT_TIMEOUT_S == 600
-    assert seen["max_minutes"] == 120.0
-    assert seen["closed"] is True
+    assert seen == {"max_minutes": 120.0, "closed": True}

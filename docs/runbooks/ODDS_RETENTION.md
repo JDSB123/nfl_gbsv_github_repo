@@ -58,14 +58,20 @@ id).
 - Before the first delete, an apply run writes `manifests/<run_id>.started.json`. If that
   write fails, the run stops with nothing deleted.
 - `--max-minutes` stops before the next game, never mid-delete. Re-run to resume.
-- Every SQL statement on the retention connection has a 600 s timeout. A stalled read or
-  delete fails that game (`failed` or `partial`, exact counts) and the run moves on, instead of
-  hanging until the 180-min replica timeout kills the container with no summary. On
-  2026-12-07 a 150-minute run stalled on one delete chunk and was killed that way; the
-  uncommitted chunk rolled back and the next run finished the game.
-- An execution with status `Failed` and no `ODDS_RETENTION:` line was killed by the platform.
-  Nothing is lost: committed chunks are in that run's verified archive, the open chunk rolls
-  back, and a re-run archives the remaining rows to a new blob.
+- Each game's read and delete statements have a 600 s timeout (set after the inventory,
+  which is not bounded by it). A stalled statement fails that game (`failed` or `partial`,
+  exact counts) and the run moves on.
+- Each game also has a hard deadline at budget + 40 min (160 min for the 120 cap). Past it
+  the game stops before its next delete chunk and reads `partial`; the run then ends with its
+  summary, inside the 180-min replica timeout. On 2026-12-07 a 150-minute run (before these
+  limits) stalled on one delete chunk and the platform killed it with no summary; the open
+  chunk rolled back and a later run finished the game.
+- An execution with status `Failed` and no `ODDS_RETENTION:` line: first look for
+  `BATCH_JOB_FAILED` and `exceptions` for that execution (inventory or setup errors end the
+  run before the summary). Only when there is neither, and the execution ran for about 180
+  min, was it killed by the replica timeout. Either way nothing is lost: deleted rows are in a
+  verified archive, an open chunk rolls back, and a re-run archives the remaining rows to a
+  new blob.
 
 ## Restore a game
 
