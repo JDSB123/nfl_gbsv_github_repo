@@ -14,8 +14,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN
-
 NO_LINE = "no_line"
 NO_PREDICTION = "no_prediction"
 PUSH = "push"
@@ -54,36 +52,6 @@ def _total(row: dict[str, Any]) -> float | None:
     return None if h is None or a is None else h + a
 
 
-def _american_implied(price: float) -> float:
-    return 100.0 / (price + 100.0) if price > 0 else -price / (-price + 100.0)
-
-
-def _ml_value_diff(row: dict[str, Any]) -> float | None:
-    """Model home win prob minus the displayed price's no-vig home prob.
-
-    The moneyline side is priced like every other side: the stats-only projection (its
-    win probability, derived from the predicted score) against the price shown. The side
-    is the team the projection says is underpriced, which is the same rule the pick card
-    uses (``p_model_home`` vs ``p_market_home_no_vig`` on the board's displayed quote), so
-    board and card always agree. Picking the projected winner instead disagreed with the
-    card whenever a favourite was priced above its projected win probability.
-    """
-    # Always derive the public ML probability from the public margin, never a
-    # separately calibrated value supplied by a caller.
-    margin = _margin(row)
-    if margin is None:
-        return None
-    p_model = 0.5 * (1.0 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2.0))))
-    p_market = _num(row.get("market_home_ml_prob"))
-    if p_market is None:
-        home, away = _num(row.get("market_home_ml")), _num(row.get("market_away_ml"))
-        if home is None or away is None or abs(home) < 100 or abs(away) < 100:
-            return None
-        h, a = _american_implied(home), _american_implied(away)
-        p_market = h / (h + a)
-    return p_model - p_market
-
-
 def projection_sides(row: dict[str, Any]) -> dict[str, str]:
     """Side per market from predicted score vs displayed line (``no_line`` if no line)."""
     margin, total = _margin(row), _total(row)
@@ -105,10 +73,11 @@ def projection_sides(row: dict[str, Any]) -> dict[str, str]:
         else _sign_side(None if total is None else total - total_line, "over", "under")
         or NO_PREDICTION
     )
+    # Moneyline side = the projected winner (owner rule 2026-12-08: a pick never contradicts
+    # the predicted score). An underdog priced above its projected win chance is not a pick;
+    # the winner's own edge at its price decides whether the market is rated at all.
     out["moneyline_side"] = (
-        (_sign_side(_ml_value_diff(row), "home_ml", "away_ml") or NO_PREDICTION)
-        if has_ml
-        else NO_LINE
+        (_sign_side(margin, "home_ml", "away_ml") or NO_PREDICTION) if has_ml else NO_LINE
     )
     for team in ("home", "away"):
         p = f"{team}_team_total"
@@ -126,11 +95,19 @@ def projection_sides(row: dict[str, Any]) -> dict[str, str]:
 _NO_SIDE = (NO_LINE, NO_PREDICTION)
 
 
-def _fill(row: dict[str, Any], key: str, side: str) -> None:
+def _fill(
+    row: dict[str, Any], key: str, side: str, agrees_with: frozenset[str] | None = None
+) -> None:
     current = row.get(key)
+    # An edge side is kept only when it agrees with the predicted score; any other side is
+    # replaced by the projection's, so a fire rating can never back the side the score loses.
+    # ``agrees_with``: the projection sides that count as agreement (the aggregate headline may
+    # hold a spread or a total side).
     if current is not None and current not in _NO_SIDE and side not in _NO_SIDE:
-        row[f"{key}_basis"] = BASIS_EDGE
-        return
+        if current in (agrees_with or {side}):
+            row[f"{key}_basis"] = BASIS_EDGE
+            return
+        row[f"{key}_overridden_edge_side"] = current
     row[key] = side
     row[f"{key}_basis"] = side if side in _NO_SIDE else BASIS_PROJECTION
 
@@ -165,7 +142,12 @@ def publish_row_sides(row: dict[str, Any]) -> None:
     )
     if row.get("best_edge_side") not in (None, *_NO_SIDE) and headline in _NO_SIDE:
         headline = str(row["best_edge_side"])
-    _fill(row, "best_edge_side", headline)
+    _fill(
+        row,
+        "best_edge_side",
+        headline,
+        agrees_with=frozenset({sides["spread_side"], sides["total_side"]}),
+    )
     _fill(row, "moneyline_best_edge_side", sides["moneyline_side"])
     for team in ("home", "away"):
         p = f"{team}_team_total"

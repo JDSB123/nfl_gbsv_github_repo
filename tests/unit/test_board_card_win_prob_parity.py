@@ -108,3 +108,17 @@ def test_fg_moneyline_pick_and_fire_follow_calibrated_prob() -> None:
     align_fg_win_probs(no_market)
     assert no_market["moneyline_best_edge_side"] is None
     assert no_market["moneyline_fire_rating"] == 1
+
+
+@pytest.mark.usefixtures("pre_round2_fg_moneyline")
+def test_fg_moneyline_never_names_the_projected_loser() -> None:
+    from gbsv_nfl.pipeline.board_preview_segments import align_fg_win_probs
+
+    # DAL @ SEA 2026-12-07 shape: SEA projected to win (0.66) but priced at 0.71, so only the
+    # away side (DAL) has a positive edge. Owner rule 2026-12-08: no side, fire 1.
+    preview: dict[str, object] = {"home_win_prob": 0.66, "market_home_ml_prob": 0.71}
+    align_fg_win_probs(preview)
+    assert isinstance(preview["away_ml_edge_prob"], float) and preview["away_ml_edge_prob"] > 0
+    assert preview["moneyline_best_edge_side"] is None
+    assert preview["moneyline_fire_rating"] == 1
+    assert preview["moneyline_best_edge_side_overridden_edge_side"] == "away_ml"  # audit only

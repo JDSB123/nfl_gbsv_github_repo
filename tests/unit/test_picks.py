@@ -641,9 +641,12 @@ def test_build_today_pick_card_passes_when_edge_is_below_threshold(
 
 
 @patch("gbsv_nfl.evaluation.picks.NflverseSchedules")
-def test_build_today_pick_card_selects_away_when_away_has_better_edge(
+def test_build_today_pick_card_never_backs_the_projected_loser(
     mock_schedules: object, tmp_path: Path
 ) -> None:
+    # Home projected to win (53%) but priced at 61%: the away side has the value edge, yet
+    # the model says it loses. Owner rule 2026-12-08: the side is the projected winner, and
+    # its negative edge makes the cell a PASS, never an away pick.
     _write_artifacts(tmp_path, [_prediction("home_win", 0.53)])
     ObservationStore(tmp_path).persist(
         _two_sided(segment=Segment.FULL_GAME, market=Market.MONEYLINE, p_home=0.61)
@@ -652,9 +655,16 @@ def test_build_today_pick_card_selects_away_when_away_has_better_edge(
 
     result = build_today_pick_card(tmp_path, season=2026, now_utc=NOW, lookahead_hours=24)
 
-    assert result.payload["tracking_lean_count"] == 1
-    assert result.payload["picks"][0]["side"] == "away"
-    assert result.payload["picks"][0]["pick_team_id"] == "BAL"
+    assert result.payload["tracking_lean_count"] == 0
+    assert result.payload["picks"] == []
+    (pick,) = [
+        row
+        for row in result.payload["games"]
+        if row["segment"] == "FG" and row["market"] == "moneyline"
+    ]
+    assert pick["side"] == "home"
+    assert pick["decision"] == "PASS"
+    assert pick["edge"] < 0
 
 
 @pytest.mark.usefixtures("open_segment_gates")
@@ -1384,7 +1394,7 @@ def test_card_projects_from_board_stats_score_not_market_family(
                     },
                 },
             }
-        ]
+        ],
     }
     (tmp_path / "predictions").mkdir(parents=True, exist_ok=True)
     (tmp_path / "predictions" / "latest.json").write_text(json.dumps(board), encoding="utf-8")
@@ -1484,35 +1494,35 @@ def test_board_ml_probabilities_must_be_complementary_with_mixed_sources() -> No
     # Simulate the production scenario: preview has FG ML from one quote
     preview = {
         "market_home_ml_prob": 0.200,  # From board_preview's FG ML cell
-        "market_home_ml": -400,         # Paired home price
-        "market_away_ml": 300,          # Paired away price from SAME quote
+        "market_home_ml": -400,  # Paired home price
+        "market_away_ml": 300,  # Paired away price from SAME quote
     }
-    
+
     # Segments has FG moneyline from a DIFFERENT quote/snapshot
     segments = {
         "fg": {
             "moneyline": {
                 "market_away_ml_prob": 0.772,  # From different snapshot - would cause .200+.772!
-                "market_away_ml": -250,         # Different away price
+                "market_away_ml": -250,  # Different away price
                 "away_win_prob": 0.445,
                 "away_ml_edge_prob": 0.1,
             }
         }
     }
-    
+
     # Call the actual function
     attach_dashboard_preview(preview, segments)
-    
+
     # CRITICAL: must be complementary
     p_home = preview["market_home_ml_prob"]
     p_away = preview["market_away_ml_prob"]
     assert abs(p_home + p_away - 1.0) < 1e-6, (
         f"NONCOMPLEMENTARY after attach: {p_home} + {p_away} = {p_home + p_away}"
     )
-    
+
     # Away prob must be computed as 1 - home, not taken from segment
     assert abs(p_away - 0.800) < 1e-6, f"Expected 1-0.200=0.800, got {p_away}"
-    
+
     # Prices must stay from preview (not overwritten from segment)
     assert preview["market_away_ml"] == 300, "Away price was overwritten from segment!"
 
@@ -1525,7 +1535,7 @@ def test_board_ml_probabilities_when_preview_missing_uses_segment() -> None:
     preview = {
         "home_win_prob": 0.55,
     }
-    
+
     # Segments has FG moneyline (internally complementary)
     segments = {
         "fg": {
@@ -1539,13 +1549,13 @@ def test_board_ml_probabilities_when_preview_missing_uses_segment() -> None:
             }
         }
     }
-    
+
     attach_dashboard_preview(preview, segments)
-    
+
     # Should use segment values (which are already complementary)
     assert preview["market_away_ml_prob"] == 0.400
     assert preview["market_away_ml"] == 125
-    
+
     # Still complementary
     if "market_home_ml_prob" in preview:
         p_home = preview["market_home_ml_prob"]
