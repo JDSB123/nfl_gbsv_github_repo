@@ -927,14 +927,15 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
     )
     # FG moneyline pick/fire from the same value probability (the 1H/1Q segment rows already
     # carry these; the dashboard reads them for the FG moneyline cell). Only a positive edge
-    # names a side.
+    # on the projected winner names a side (as 1H/1Q): a pick never contradicts the score.
+    projected_winner = "home_ml" if hwp > 0.5 else "away_ml" if hwp < 0.5 else None
     ml_edges = {
         side: e
         for side, e in (
             ("home_ml", preview["home_ml_edge_prob"]),
             ("away_ml", preview["away_ml_edge_prob"]),
         )
-        if e is not None and e > 0
+        if e is not None and e > 0 and side == projected_winner
     }
     ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
     preview["moneyline_best_edge_side"] = ml_best

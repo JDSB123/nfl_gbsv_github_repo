@@ -116,9 +116,11 @@ def test_edge_based_headline_side_is_kept_for_its_market() -> None:
     assert p["spread_best_edge_side_basis"] == "projection_vs_line"
 
 
-def test_moneyline_side_is_projection_vs_displayed_price_not_projected_winner() -> None:
-    # IND @ MIN 2026-10-23: model makes MIN a 67.5% favourite but the displayed -286/+241
-    # prices MIN at 71.6% no-vig, so the underpriced side is IND (the card's pick).
+def test_moneyline_side_is_the_projected_winner_never_the_value_underdog() -> None:
+    # IND @ MIN 2026-10-23: model makes MIN a 67.5% favourite; the displayed -286/+241 prices
+    # MIN at 71.6% no-vig. Value alone would back IND, which the predicted score says loses.
+    # Owner rule 2026-12-08: the side is the projected winner (MIN); its edge is negative,
+    # so the market goes unrated instead of naming IND.
     row: dict[str, Any] = {
         "predicted_home_score": 25.2,
         "predicted_away_score": 19.3,
@@ -129,21 +131,34 @@ def test_moneyline_side_is_projection_vs_displayed_price_not_projected_winner() 
         "moneyline_best_edge_side": None,
     }
     publish_projection_sides(row)
-    assert row["moneyline_side"] == "away_ml"
-    assert row["moneyline_best_edge_side"] == "away_ml"
+    assert row["moneyline_side"] == "home_ml"
+    assert row["moneyline_best_edge_side"] == "home_ml"
     # A stale or separately calibrated probability cannot override the public margin.
     row2 = dict(row, home_win_prob=0.20, moneyline_best_edge_side=None)
     publish_projection_sides(row2)
-    assert row2["moneyline_side"] == "away_ml"
+    assert row2["moneyline_side"] == "home_ml"
 
 
-def test_moneyline_side_matches_normal_margin_rule() -> None:
-    import math
+def test_an_edge_side_against_the_predicted_score_is_replaced() -> None:
+    # DAL @ SEA 2026-12-07: SEA projected 27.4-21.7; DAL +229 carried a value edge. The
+    # published side is SEA's, and the overridden value side is kept only for audit.
+    row: dict[str, Any] = {
+        "predicted_home_score": 27.4,
+        "predicted_away_score": 21.7,
+        "market_home_ml": -280,
+        "market_away_ml": 229,
+        "moneyline_best_edge_side": "away_ml",
+    }
+    publish_projection_sides(row)
+    assert row["moneyline_best_edge_side"] == "home_ml"
+    assert row["moneyline_best_edge_side_basis"] == "projection_vs_line"
+    assert row["moneyline_best_edge_side_overridden_edge_side"] == "away_ml"
 
-    from gbsv_nfl.pipeline.board_pricing import FG_SIGMA_MARGIN
+
+def test_moneyline_side_follows_the_sign_of_the_margin_whatever_the_price() -> None:
     from gbsv_nfl.pipeline.board_sides import projection_sides
 
-    for margin, p_market in ((3.0, 0.60), (3.0, 0.58), (-3.0, 0.37), (-3.0, 0.40)):
+    for margin, p_market in ((3.0, 0.60), (3.0, 0.70), (-3.0, 0.30), (-3.0, 0.40)):
         side = projection_sides(
             {
                 "predicted_margin": margin,
@@ -154,5 +169,4 @@ def test_moneyline_side_matches_normal_margin_rule() -> None:
                 "market_home_ml_prob": p_market,
             }
         )["moneyline_side"]
-        p_model = 0.5 * (1 + math.erf(margin / (FG_SIGMA_MARGIN * math.sqrt(2))))
-        assert side == ("home_ml" if p_model >= p_market else "away_ml")
+        assert side == ("home_ml" if margin > 0 else "away_ml")

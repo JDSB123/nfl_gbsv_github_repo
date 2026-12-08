@@ -1564,6 +1564,8 @@ def _build_pick_row(
     no_signal = slope is not None and not has_market_signal(slope)
     p_value = p_home
     projection_side: str | None = None
+    # Projected winner from the stats-only win probability (derived from the predicted score).
+    score_side = "home" if p_home >= 0.5 else "away"
     if no_signal:
         p_value = quote.p_primary
         projection_side = "home" if p_home >= quote.p_primary else "away"
@@ -1580,6 +1582,7 @@ def _build_pick_row(
         config=config,
         unlock_staking=unlock_staking,
         projection_side=projection_side,
+        score_side=score_side,
     )
     if slope is not None:
         row["calibration_slope"] = slope
@@ -1704,12 +1707,14 @@ def _build_regression_pick_row(
             ),
             quote.p_primary,
         )
+    # Side from the predicted score vs the line (the only side the cell may take).
+    diff = mu + quote.line if config.market == "spread" else mu - quote.line
+    if config.selection_mode == "home_away":
+        score_side = "home" if diff >= 0 else "away"
+    else:
+        score_side = "over" if diff >= 0 else "under"
     if no_signal:
-        diff = mu + quote.line if config.market == "spread" else mu - quote.line
-        if config.selection_mode == "home_away":
-            projection_side = "home" if diff >= 0 else "away"
-        else:
-            projection_side = "over" if diff >= 0 else "under"
+        projection_side = score_side
 
     priced = {
         **prediction,
@@ -1733,6 +1738,7 @@ def _build_regression_pick_row(
         config=config,
         unlock_staking=unlock_staking,
         projection_side=projection_side,
+        score_side=score_side,
     )
     if no_signal:
         raw = outcome.p_primary if row["side"] in {"home", "over"} else 1.0 - outcome.p_primary
@@ -1816,10 +1822,16 @@ def _score_row(
     config: CellConfig,
     unlock_staking: bool,
     projection_side: str | None = None,
+    score_side: str | None = None,
 ) -> dict[str, Any]:
     """``projection_side`` (with ``p_home`` equal to the market) marks a cell whose live
     calibration slope is 0: the value probability is the market's, the edge is 0 and the
-    side shown is the projection's, never a value pick."""
+    side shown is the projection's, never a value pick.
+
+    ``score_side`` is the side the predicted score favours (projected winner, or projection
+    vs line). When given, it is the only side the cell can take (owner rule 2026-12-08: a
+    pick never contradicts the predicted score); its own edge decides BET/LEAN/PASS, so a
+    projected winner priced past its win chance is a PASS, never the other side."""
     consensus_home = quote.p_primary
     consensus_away = quote.p_secondary
     p_other = 1.0 - p_home
@@ -1827,7 +1839,8 @@ def _score_row(
     other_edge = p_other - consensus_away
     if projection_side is not None:
         home_edge = other_edge = 0.0
-    primary = projection_side in {"home", "over"} if projection_side else home_edge >= other_edge
+    forced = projection_side or score_side
+    primary = forced in {"home", "over"} if forced else home_edge >= other_edge
 
     if config.selection_mode == "home_away":
         side = "home" if primary else "away"
