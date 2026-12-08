@@ -170,3 +170,28 @@ def test_moneyline_side_follows_the_sign_of_the_margin_whatever_the_price() -> N
             }
         )["moneyline_side"]
         assert side == ("home_ml" if margin > 0 else "away_ml")
+
+
+def test_projection_on_the_line_clears_a_directional_edge_side() -> None:
+    from gbsv_nfl.pipeline.board_fire import market_fire
+
+    # Spread projection exactly on the line (margin 3 vs home -3): no side favoured. A stale
+    # edge side must not survive as a rated pick.
+    row: dict[str, Any] = {
+        "predicted_home_score": 24.0,
+        "predicted_away_score": 21.0,
+        "market_home_spread": -3.0,
+        "market_total": 41.0,
+        "spread_best_edge_side": "home_cover",
+        "home_cover_edge_prob": 0.04,
+        "best_edge_side": "over",
+    }
+    publish_projection_sides(row)
+    assert row["spread_best_edge_side"] == "push"
+    assert row["spread_best_edge_side_overridden_edge_side"] == "home_cover"
+    assert market_fire(row, "spread", segment="FG")["rating"] is None
+    # The headline keeps only a side that agrees with its own market: 45 > 41 is over.
+    assert row["best_edge_side"] == "over"
+    row2 = dict(row, market_total=48.0, best_edge_side="over", spread_best_edge_side="home_cover")
+    publish_projection_sides(row2)
+    assert row2["best_edge_side"] == "push"  # over contradicts the under projection

@@ -109,6 +109,7 @@ _MARKETS = {
     "away_team_total": Market.AWAY_TEAM_TOTAL,
     "home_team_total": Market.HOME_TEAM_TOTAL,
 }
+PROJECTION_PUSH_REASON = "projection is a push (no projected winner or on the line): no side"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1386,8 +1387,7 @@ def _quote_for_prediction(
         or quote.secondary_price_american != secondary
     ):
         return MarketQuoteUnavailable(
-            "board quote does not match the displayed book's snapshot at board build; "
-            "rebuild board"
+            "board quote does not match the displayed book's snapshot at board build; rebuild board"
         )
     moved = _material_move_since_board(observations, quote, cutoff, cell_line, common)
     if moved is not None:
@@ -1564,11 +1564,12 @@ def _build_pick_row(
     no_signal = slope is not None and not has_market_signal(slope)
     p_value = p_home
     projection_side: str | None = None
-    # Projected winner from the stats-only win probability (derived from the predicted score).
-    score_side = "home" if p_home >= 0.5 else "away"
+    # Projected winner from the stats-only win probability (derived from the predicted score);
+    # an exact 0.5 has no winner ("push": the cell is a PASS).
+    score_side = "home" if p_home > 0.5 else "away" if p_home < 0.5 else "push"
     if no_signal:
         p_value = quote.p_primary
-        projection_side = "home" if p_home >= quote.p_primary else "away"
+        projection_side = score_side
     elif slope is not None:
         p_value = market_relative_prob(p_home, quote.p_primary, slope) or p_home
     row = _score_row(
@@ -1709,10 +1710,12 @@ def _build_regression_pick_row(
         )
     # Side from the predicted score vs the line (the only side the cell may take).
     diff = mu + quote.line if config.market == "spread" else mu - quote.line
-    if config.selection_mode == "home_away":
-        score_side = "home" if diff >= 0 else "away"
+    if diff == 0:
+        score_side = "push"  # projection on the line: no side (PASS)
+    elif config.selection_mode == "home_away":
+        score_side = "home" if diff > 0 else "away"
     else:
-        score_side = "over" if diff >= 0 else "under"
+        score_side = "over" if diff > 0 else "under"
     if no_signal:
         projection_side = score_side
 
@@ -1839,8 +1842,10 @@ def _score_row(
     other_edge = p_other - consensus_away
     if projection_side is not None:
         home_edge = other_edge = 0.0
-    forced = projection_side or score_side
-    primary = forced in {"home", "over"} if forced else home_edge >= other_edge
+    # The predicted score's side wins over every other choice; a push names no side.
+    forced = score_side or projection_side
+    no_side = forced == "push"
+    primary = forced in {"home", "over"} if forced and not no_side else home_edge >= other_edge
 
     if config.selection_mode == "home_away":
         side = "home" if primary else "away"
@@ -1905,6 +1910,9 @@ def _score_row(
     if decision == "LEAN" and config.segment in NO_SKILL_SEGMENTS:
         decision = "PASS"
         reason = NO_SKILL_SEGMENT_REASON
+    if no_side and decision in {"BET", "LEAN"}:
+        decision = "PASS"
+        reason = PROJECTION_PUSH_REASON
 
     line_used_value = _as_float(prediction.get("line_used"))
     pick_text = _format_pick_text(

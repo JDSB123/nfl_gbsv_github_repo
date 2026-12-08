@@ -104,7 +104,7 @@ def _fill(
     # ``agrees_with``: the projection sides that count as agreement (the aggregate headline may
     # hold a spread or a total side).
     if current is not None and current not in _NO_SIDE and side not in _NO_SIDE:
-        if current in (agrees_with or {side}) or side == PUSH:
+        if current in (agrees_with or {side}):
             row[f"{key}_basis"] = BASIS_EDGE
             return
         row[f"{key}_overridden_edge_side"] = current

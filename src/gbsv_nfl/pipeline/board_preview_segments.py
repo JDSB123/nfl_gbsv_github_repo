@@ -236,9 +236,7 @@ def _displayed_rows(
     if market is Market.MONEYLINE:
         key: float | None = None
     elif isinstance(cell_line, (int, float)) and not isinstance(cell_line, bool):
-        key = next(
-            (k for k in by_line if k is not None and abs(k - float(cell_line)) < 1e-9), None
-        )
+        key = next((k for k in by_line if k is not None and abs(k - float(cell_line)) < 1e-9), None)
         if key is None:
             return None
     else:
@@ -856,13 +854,13 @@ def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) 
     fg = segments.get("fg") or {}
     preview.update(team_total_fields(fg))
     fml = fg.get("moneyline") or {}
-    
+
     # If preview already has FG ML market_home_ml_prob (from board_preview.py's ml_cell),
     # then market_home_ml and market_away_ml are ALREADY set from the same quote pair.
     # Computing market_away_ml_prob as 1 - market_home_ml_prob ensures complementarity.
     # Do NOT mix away price/prob from segment, which may be from a different snapshot/book.
     has_preview_ml = preview.get("market_home_ml_prob") is not None
-    
+
     if has_preview_ml:
         # Preview has the FG ML cell: use its complementary away prob, don't touch prices.
         home_prob = float(preview["market_home_ml_prob"])
@@ -871,11 +869,11 @@ def attach_dashboard_preview(preview: dict[str, Any], segments: dict[str, Any]) 
         # Preview has no FG ML cell: use segment's values (already internally complementary).
         for k in ("market_away_ml", "market_away_ml_prob"):
             preview.setdefault(k, fml.get(k))
-    
+
     # Win probs and edges use the unified home_win_prob, safe to default from segment.
     for k in ("away_win_prob", "away_ml_edge_prob"):
         preview.setdefault(k, fml.get(k))
-    
+
     align_fg_win_probs(preview)
     preview["segments"] = {
         "1H": flat_segment_preview(segments.get("1h") or {}),
@@ -939,6 +937,18 @@ def align_fg_win_probs(preview: dict[str, Any]) -> None:
     }
     ml_best = max(ml_edges, key=ml_edges.__getitem__) if ml_edges else None
     preview["moneyline_best_edge_side"] = ml_best
+    # Audit: a positive value edge on the projected loser is published, never picked.
+    loser_edges = [
+        side
+        for side, e in (
+            ("home_ml", preview["home_ml_edge_prob"]),
+            ("away_ml", preview["away_ml_edge_prob"]),
+        )
+        if e is not None and e > 0 and side != projected_winner
+    ]
+    preview["moneyline_best_edge_side_overridden_edge_side"] = (
+        loser_edges[0] if loser_edges else None
+    )
     ml_edge = ml_edges[ml_best] if ml_best else None
     ml_fire = fire(ml_edge)
     # Research fire is the pre-gate bucket. Eligibility changes only the official rating.

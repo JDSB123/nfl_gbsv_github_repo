@@ -121,3 +121,4 @@ def test_fg_moneyline_never_names_the_projected_loser() -> None:
     assert isinstance(preview["away_ml_edge_prob"], float) and preview["away_ml_edge_prob"] > 0
     assert preview["moneyline_best_edge_side"] is None
     assert preview["moneyline_fire_rating"] == 1
+    assert preview["moneyline_best_edge_side_overridden_edge_side"] == "away_ml"  # audit only

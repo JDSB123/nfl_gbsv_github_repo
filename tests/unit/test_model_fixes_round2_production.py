@@ -419,3 +419,19 @@ def test_card_fg_moneyline_projection_carries_the_live_slope() -> None:
     half = {"1H": {"predicted_home_score": 12.0, "predicted_away_score": 9.0}}
     seg_proj = stats_projection({**preview, "segments": half}, "1H", "moneyline")
     assert seg_proj is not None and "calibration_slope" not in seg_proj
+
+
+def test_card_slope_zero_moneyline_names_the_projected_winner_not_the_value_side() -> None:
+    # Home projected to win (0.52) but priced at ~0.55: the price comparison favours away.
+    # Owner rule 2026-12-08: the side is the projected winner, and with slope 0 the edge is 0.
+    row = _card_ml_row({"calibration_slope": 0.0, "p_calibrated": 0.52})
+    assert row["side"] == "home"
+    assert row["edge"] == 0.0
+    assert row["decision"] not in {"LEAN", "BET"}
+
+
+def test_card_tied_moneyline_projection_is_a_pass() -> None:
+    # No projected winner (0.5): the away side has a positive edge at ~0.45, but a tie names
+    # no side, so the cell can never be a LEAN or BET.
+    row = _card_ml_row({"p_calibrated": 0.5})
+    assert row["decision"] not in {"LEAN", "BET"}
