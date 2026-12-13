@@ -74,6 +74,27 @@ def game_source_coverage(target: GameRow, index: CoverageIndex) -> dict[str, Any
     }
 
 
+def injury_team_coverage(target: GameRow, injuries: Iterable[Any]) -> dict[str, Any]:
+    """Report rows by team and exact target week; no rows is unknown, not healthy."""
+    rows = list(injuries)
+    result: dict[str, Any] = {}
+    for side, team in (("home", target.home), ("away", target.away)):
+        key = canonical_team(team)
+        mine = [
+            row for row in rows
+            if row.season == target.season and row.week == target.week
+            and canonical_team(str(
+                getattr(row, "team_id", None) or getattr(row, "team", "")
+            )) == key
+        ]
+        result[side] = {
+            "team": team,
+            "report_rows": len(mine),
+            "status": "ROWS_PRESENT" if mine else "UNKNOWN",
+        }
+    return result
+
+
 def retrieval_provenance(stamp: datetime | None, now: datetime) -> dict[str, Any]:
     """Describe retrieval/aggregate creation, never claim the provider published at that time."""
     age = None if stamp is None else (now - stamp).total_seconds()
@@ -140,7 +161,13 @@ def publish_prediction_confidence(
     """
     pred = prediction or {}
     coverage = pred.get("source_coverage") or {}
-    report = (pred.get("availability_input") or {}).get("injury_report")
+    availability = pred.get("availability_input") or {}
+    report = availability.get("injury_report")
+    team_reports = availability.get("team_reports") or {}
+    both_teams = all(
+        (team_reports.get(side) or {}).get("status") == "ROWS_PRESENT"
+        for side in ("home", "away")
+    )
     status = coverage.get("status", "UNKNOWN")
     wx = (pred.get("weather_freshness") or {}).get("status", "UNKNOWN")
     blocked = (
@@ -155,6 +182,7 @@ def publish_prediction_confidence(
         else "PRIOR_WEEK_COVERED"
         if status == "CURRENT"
         and report is True
+        and both_teams
         and (
             preview.get("weather_integrity_status") != "AVAILABLE" or wx == "FRESH"
         )

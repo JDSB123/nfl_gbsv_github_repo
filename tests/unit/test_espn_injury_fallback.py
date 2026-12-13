@@ -55,7 +55,7 @@ class _Ctx:
 
 
 def _t(week: int) -> Any:
-    return SimpleNamespace(season=2026, week=week)
+    return SimpleNamespace(season=2026, week=week, home="LA", away="BUF")
 
 
 def test_fallback_fills_current_unpublished_week_only() -> None:
@@ -72,7 +72,10 @@ def test_fallback_noop_when_published() -> None:
     assert (
         _espn_injury_fallback(
             cast(Any, ctx),
-            [SimpleNamespace(season=2026, week=7)],
+            [
+                SimpleNamespace(season=2026, week=7, team_id=team)
+                for team in ("LA", "BUF")
+            ],
             [_t(7), _t(8)],
             2026,
             current_week=7,
@@ -121,3 +124,13 @@ def test_prior_snap_counts_survive_current_season_failure() -> None:
         rows = _load_availability_snaps(cast(Any, None), 2026, missing)
     assert rows == [row]
     assert missing == ["snap_counts_2026"]
+
+
+def test_fallback_fills_missing_team_not_another_week() -> None:
+    ctx = _Ctx()
+    existing = [SimpleNamespace(season=2026, week=7, team_id="BUF")]
+    rows = _espn_injury_fallback(
+        cast(Any, ctx), existing, [_t(7), _t(8)], 2026, current_week=7
+    )
+    assert ctx.calls == [(2026, 7)]
+    assert len(rows) == 1 and rows[0].team == "LA"

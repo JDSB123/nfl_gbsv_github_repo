@@ -6,6 +6,7 @@ from gbsv_nfl.models.stats_ensemble import GameRow
 from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
     game_source_coverage,
+    injury_team_coverage,
     publish_prediction_confidence,
     retrieval_provenance,
     source_coverage_summary,
@@ -99,3 +100,13 @@ def test_source_summary_distinguishes_unknown_from_current() -> None:
     ])
     assert result["prior_week_coverage_counts"] == {"CURRENT": 0, "LAGGING": 1, "UNKNOWN": 1}
     assert result["lagging_game_ids"] == ["one"]
+
+
+def test_injury_coverage_is_team_and_week_specific() -> None:
+    rows = [
+        SimpleNamespace(season=2026, week=13, team_id="BUF"),
+        SimpleNamespace(season=2026, week=14, team="LAR"),
+    ]
+    result = injury_team_coverage(_game(14), rows)
+    assert result["home"]["status"] == "ROWS_PRESENT"
+    assert result["away"]["status"] == "UNKNOWN"

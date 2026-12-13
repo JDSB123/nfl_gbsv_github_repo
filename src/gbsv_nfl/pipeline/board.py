@@ -47,9 +47,11 @@ from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snapshot, pick_forecast
+from gbsv_nfl.pipeline.recent_form import recent_team_form
 from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
     game_source_coverage,
+    injury_team_coverage,
     publish_prediction_confidence,
     retrieval_provenance,
     source_coverage_summary,
@@ -196,6 +198,10 @@ def _apply_weather_integrity(
         status = "BLOCKED"
         reasons = ["WEATHER_DATA_QUALITY_BLOCK: outdoor kickoff weather unavailable or incomplete"]
     prediction["weather_integrity"] = {"status": status, "reasons": reasons}
+    if status in {"NOT_APPLICABLE_INDOOR", "OUTSIDE_FORECAST_WINDOW"}:
+        freshness = prediction.get("weather_freshness")
+        if isinstance(freshness, dict):
+            freshness["status"] = status
     preview = entry.get("preview")
     if not isinstance(preview, dict):
         return
@@ -635,14 +641,27 @@ def _espn_injury_fallback(
     *,
     current_week: int,
 ) -> tuple[Any, ...]:
-    """Fill only the current report week; never relabel it as a future week's report."""
-    published = {r.week for r in injuries if r.season == season}
-    target_weeks = {t.week for t in targets if t.season == season}
-    if current_week not in target_weeks or current_week in published:
+    """Supplement missing current-week teams, never relabel reports as future weeks."""
+    target_teams = {
+        stats_joint_team(team)
+        for t in targets
+        if t.season == season and t.week == current_week
+        for team in (t.home, t.away)
+    }
+    published = {
+        stats_joint_team(str(getattr(r, "team_id", None) or getattr(r, "team", "")))
+        for r in injuries
+        if r.season == season and r.week == current_week
+    }
+    missing_teams = target_teams - published
+    if not missing_teams:
         return ()
-    week = current_week
     try:
-        return ctx.espn_injury_report(season=season, week=week)
+        return tuple(
+            row
+            for row in ctx.espn_injury_report(season=season, week=current_week)
+            if stats_joint_team(row.team) in missing_teams
+        )
     except Exception as error:
         logging.getLogger(__name__).warning("espn injury fallback failed: %s", error)
         return ()
@@ -864,6 +883,7 @@ def _stats_ensemble_predictions(
         timings["availability"] = time.monotonic() - t0
         rosters = _espn_roster_status(ctx, targets)
         coverage_index = build_coverage_index(played, team_eff, snaps, season)
+        recent_form = recent_team_form(targets, played, team_eff)
         target_by_id = {target.game_id: target for target in targets}
         record_by_id = {record.game.game_id: record for record in selected}
         # Capture actual cache timestamps, not the board timestamp. Failed feeds are unknown.
@@ -921,6 +941,8 @@ def _stats_ensemble_predictions(
                 )
             }
             target = target_by_id[pred["game_id"]]
+            pred["availability_input"]["team_reports"] = injury_team_coverage(target, injuries)
+            pred["recent_form"] = recent_form[target.game_id]
             pred["source_coverage"] = game_source_coverage(target, coverage_index)
             pred["source_coverage"]["rest_days"] = {
                 "home": target.home_rest,
