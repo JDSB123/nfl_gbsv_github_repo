@@ -670,6 +670,7 @@ def build_candidate(
                 in_sample[g] = overlap
     candidate_bytes = reg.canonical_bytes(candidate)
     # The shadow experiment cannot modify the registered promotion gate.
+    from gbsv_nfl.models.player_production_research import evaluate_player_production
     from gbsv_nfl.models.recent_form_research import evaluate_recent_form
 
     try:
@@ -677,6 +678,11 @@ def build_candidate(
     except Exception as error:
         logger.warning("Recent-form shadow evaluation unavailable: %s", type(error).__name__)
         form_research = {"status": "ERROR", "reason": type(error).__name__}
+    try:
+        player_research = evaluate_player_production(frame)
+    except Exception as error:
+        logger.warning("Player-production shadow evaluation unavailable: %s", type(error).__name__)
+        player_research = {"status": "ERROR", "reason": type(error).__name__}
     evaluation = {
         "schema_version": EVALUATION_SCHEMA,
         "protocol": REFIT_PROTOCOL_ID,
@@ -716,6 +722,7 @@ def build_candidate(
         "owner_overrides": [o.model_dump(mode="json") for o in overrides],
         "refit_notes": _jsonable(notes),
         "recent_form_research": _jsonable(form_research),
+        "player_production_research": _jsonable(player_research),
         "inputs": inputs.digests,
     }
     if evaluation["leakage_checks"]["holdout_seasons_in_any_fit"]:
