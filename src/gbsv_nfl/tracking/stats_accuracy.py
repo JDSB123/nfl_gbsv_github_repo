@@ -154,6 +154,7 @@ def preview_rows(board: dict[str, Any], run_name: str) -> dict[str, dict[str, An
             "predicted_total": _number(preview.get("predicted_total")),
             "home_win_prob": _probability(preview.get("home_win_prob")),
             "source_run": run_name,
+            "published_at_utc": None if published is None else published.isoformat(),
             "publication_verified": published is not None and kickoff is not None
             and published < kickoff,
         }
@@ -289,6 +290,9 @@ def update_tracker(
                             loaded[name] = {}
                 row = loaded[name].get(final["game_id"])
                 if row is not None:
+                    published = _timestamp(row.get("published_at_utc"))
+                    if published is not None and published >= kickoff:
+                        continue
                     cache[final["game_id"]] = row
                     break
         upload(cache_name, json.dumps(cache, indent=1, sort_keys=True).encode("utf-8"))
@@ -311,7 +315,7 @@ def update_tracker(
         "season": season,
         "generated_at_utc": now.isoformat(),
         "scope": "stats-only pregame predictions; verified publication preferred; markets not read",
-        "tie_policy": "exclude actual ties from winner accuracy; half outcome for probability scoring",
+        "tie_policy": "exclude actual ties from winner accuracy; half outcome in probability scores",
         "overall": overall,
         "coverage": {
             "completed_games": len(by_id),
