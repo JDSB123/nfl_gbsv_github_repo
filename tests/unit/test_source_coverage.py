@@ -5,6 +5,8 @@ from typing import Any
 from gbsv_nfl.models.stats_ensemble import GameRow
 from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
+    completed_stat_rows,
+    completed_team_keys,
     game_source_coverage,
     injury_team_coverage,
     publish_prediction_confidence,
@@ -110,3 +112,37 @@ def test_injury_coverage_is_team_and_week_specific() -> None:
     result = injury_team_coverage(_game(14), rows)
     assert result["home"]["status"] == "ROWS_PRESENT"
     assert result["away"]["status"] == "UNKNOWN"
+
+
+def test_only_completed_current_season_stats_enter_future_week_projection() -> None:
+    completed = completed_team_keys([_game(12, complete=True), _game(13)], 2026)
+    rows = [
+        SimpleNamespace(season=2025, week=18, team="BUF"),
+        SimpleNamespace(season=2026, week=12, team="LAR"),
+        SimpleNamespace(season=2026, week=13, team="BUF"),
+        SimpleNamespace(season=2027, week=1, team="BUF"),
+    ]
+    assert completed_stat_rows(rows, 2026, completed) == rows[:2]
+    matchup = [
+        SimpleNamespace(season=2026, week=12, offense="LA", defense="BUF"),
+        SimpleNamespace(season=2026, week=12, offense="LA", defense="KC"),
+    ]
+    assert completed_stat_rows(
+        matchup, 2026, completed, team_field="offense", opponent_field="defense"
+    ) == matchup[:1]
+
+
+def test_freshness_summary_separates_pbp_and_snap_lag() -> None:
+    played = [_game(12, complete=True)]
+    pbp = [
+        SimpleNamespace(season=2026, week=12, offense=team, plays=55)
+        for team in ("LA", "BUF")
+    ]
+    snaps = [SimpleNamespace(season=2026, week=12, team="LA", share=0.8)]
+    diagnostic = game_source_coverage(_game(14), build_coverage_index(played, pbp, snaps, 2026))
+    result = source_coverage_summary([
+        {"game": {"game_id": "one"}, "prediction": {"source_coverage": diagnostic}}
+    ])
+    assert result["freshness_status"] == "LAGGING"
+    assert result["team_source_counts"]["pbp"]["CURRENT"] == 2
+    assert result["team_source_counts"]["snaps"]["LAGGING"] == 1

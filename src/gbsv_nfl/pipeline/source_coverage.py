@@ -14,6 +14,42 @@ from gbsv_nfl.pipeline.forecast_weather import FILL_REFRESH_AFTER, SOURCE
 CoverageIndex = dict[str, dict[str, set[int]]]
 
 
+def completed_team_keys(
+    played: Iterable[GameRow], season: int
+) -> set[tuple[int, str]]:
+    """Current-season team-weeks certified final by the schedule."""
+    return {
+        (game.week, canonical_team(team))
+        for game in played
+        if game.season == season and game.completed
+        for team in (game.home, game.away)
+    }
+
+
+def completed_stat_rows(
+    rows: Iterable[Any],
+    season: int,
+    completed: set[tuple[int, str]],
+    *,
+    team_field: str = "team",
+    opponent_field: str | None = None,
+) -> list[Any]:
+    """Keep historical rows and current-season rows for completed team-weeks only."""
+    return [
+        row
+        for row in rows
+        if row.season < season
+        or (
+            row.season == season
+            and (row.week, canonical_team(getattr(row, team_field))) in completed
+            and (
+                opponent_field is None
+                or (row.week, canonical_team(getattr(row, opponent_field))) in completed
+            )
+        )
+    ]
+
+
 def build_coverage_index(
     played: Iterable[GameRow], team_eff: Iterable[Any], snaps: Iterable[Any], season: int
 ) -> CoverageIndex:
@@ -135,6 +171,10 @@ def source_coverage_summary(games: Iterable[Mapping[str, Any]]) -> dict[str, Any
     counts: dict[str, int] = {"CURRENT": 0, "LAGGING": 0, "UNKNOWN": 0}
     weather: dict[str, int] = {}
     lagging: list[str] = []
+    source_counts = {
+        source: {"CURRENT": 0, "LAGGING": 0, "UNKNOWN": 0}
+        for source in ("pbp", "snaps")
+    }
     for entry in games:
         pred = entry.get("prediction") or {}
         status = (pred.get("source_coverage") or {}).get("status", "UNKNOWN")
@@ -142,10 +182,21 @@ def source_coverage_summary(games: Iterable[Mapping[str, Any]]) -> dict[str, Any
         counts[status] += 1
         if status == "LAGGING":
             lagging.append(str((entry.get("game") or {}).get("game_id", "")))
+        teams = (pred.get("source_coverage") or {}).get("teams") or {}
+        for side in ("home", "away"):
+            sources = (teams.get(side) or {}).get("sources") or {}
+            for source, tally in source_counts.items():
+                source_status = (sources.get(source) or {}).get("status", "UNKNOWN")
+                tally[source_status if source_status in tally else "UNKNOWN"] += 1
         wx = (pred.get("weather_freshness") or {}).get("status", "UNKNOWN")
         weather[wx] = weather.get(wx, 0) + 1
     return {
         "prior_week_coverage_counts": counts,
+        "freshness_status": (
+            "LAGGING" if counts["LAGGING"] else "UNKNOWN" if counts["UNKNOWN"] else
+            "CURRENT" if counts["CURRENT"] else "NO_GAMES"
+        ),
+        "team_source_counts": source_counts,
         "lagging_game_ids": lagging,
         "weather_freshness_counts": weather,
     }

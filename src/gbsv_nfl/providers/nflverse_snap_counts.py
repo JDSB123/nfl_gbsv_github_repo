@@ -39,7 +39,7 @@ POSITION_WEIGHTS = {
 STATUS_WEIGHTS = {"Out": 1.0, "Doubtful": 0.85, "Questionable": 0.25}
 _ALIASES = {"STL": "LA", "SD": "LAC", "OAK": "LV", "LAR": "LA"}
 _CACHE: dict[int, tuple[datetime, tuple[SnapShareRow, ...]]] = {}
-_CURRENT_TTL_SECONDS = 6 * 3600
+_CURRENT_TTL_SECONDS = 3600
 
 
 @dataclass(frozen=True, slots=True)

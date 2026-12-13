@@ -50,6 +50,8 @@ from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snap
 from gbsv_nfl.pipeline.recent_form import recent_team_form
 from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
+    completed_stat_rows,
+    completed_team_keys,
     game_source_coverage,
     injury_team_coverage,
     publish_prediction_confidence,
@@ -745,6 +747,15 @@ def _stats_ensemble_predictions(
                 units.extend(u_rows)
             except Exception:  # pbp is optional; ensemble falls back to v2 stack
                 missing.append(f"pbp_{yr}")
+        # Future-week projections must not include PBP from games still in progress.
+        completed = completed_team_keys(played, season)
+        team_eff = completed_stat_rows(
+            team_eff, season, completed, team_field="offense", opponent_field="defense"
+        )
+        units = completed_stat_rows(
+            units, season, completed, team_field="offense", opponent_field="defense"
+        )
+        qb_eff = completed_stat_rows(qb_eff, season, completed)
         timings["pbp"] = time.monotonic() - t0
         ctx = NflverseQbContext(raw_store)
         qbr: tuple[Any, ...] = ()
@@ -752,7 +763,7 @@ def _stats_ensemble_predictions(
         depth: tuple[Any, ...] = ()
         t0 = time.monotonic()
         try:
-            qbr = ctx.qbr(season - 2)
+            qbr = tuple(completed_stat_rows(ctx.qbr(season - 2), season, completed))
         except Exception:
             missing.append("qbr")
         try:
@@ -856,7 +867,9 @@ def _stats_ensemble_predictions(
         t0 = time.monotonic()
         # (season, week) pairs with an injury report loaded (nflverse or ESPN fallback);
         # None when the feed failed. Lets feature_health ignore weeks with no report yet.
-        snaps = _load_availability_snaps(raw_store, season, missing)
+        snaps = completed_stat_rows(
+            _load_availability_snaps(raw_store, season, missing), season, completed
+        )
         # Reuse the same injury snapshot as the QB resolver. An nflverse failure must
         # not prevent the independent ESPN current-week fallback or snap continuity.
         fallback = _espn_injury_fallback(

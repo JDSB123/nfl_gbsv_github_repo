@@ -24,7 +24,11 @@ from typing import Any
 
 from gbsv_nfl.models.segment_score_coefs import COEFS
 from gbsv_nfl.providers.aggregate_cache import cached_aggregate
-from gbsv_nfl.providers.nflverse_pbp_efficiency import PBP_RELEASE_URL, _team
+from gbsv_nfl.providers.nflverse_pbp_efficiency import (
+    CURRENT_STATS_TTL_SECONDS,
+    PBP_RELEASE_URL,
+    _team,
+)
 
 SEGMENT_SCORE_MODEL_ID = "stats_segment_ridge_v1"
 SCORE_LABEL = "stats prediction - not validated vs market"
@@ -221,5 +225,8 @@ def fetch_segment_rows(client: Any, seasons: Iterable[int]) -> list[TeamGameRow]
             del response
             return data
 
-        rows.extend(tuple(r) for r in cached_aggregate("pbp_segment_scores_v1", season, build))
+        data = cached_aggregate(
+            "pbp_segment_scores_v1", season, build, ttl_seconds=CURRENT_STATS_TTL_SECONDS
+        )
+        rows.extend(tuple(r) for r in data)
     return rows

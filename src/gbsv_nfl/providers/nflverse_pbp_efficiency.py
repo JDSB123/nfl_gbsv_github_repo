@@ -22,7 +22,7 @@ PROVIDER = "nflverse_pbp"
 PBP_RELEASE_URL = (
     "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
 )
-_CURRENT_TTL_SECONDS = 6 * 3600
+CURRENT_STATS_TTL_SECONDS = 3600
 _ALIASES = {"STL": "LA", "SD": "LAC", "OAK": "LV", "LAR": "LA"}
 
 
@@ -294,7 +294,7 @@ class NflversePbpEfficiency:
 
         # v1 discarded canonical passer IDs; v2 had no per-QB cpoe; v3 had no rz_drives.
         data = cached_aggregate(
-            "pbp_units_v4_rzdrives", season, build, ttl_seconds=_CURRENT_TTL_SECONDS
+            "pbp_units_v4_rzdrives", season, build, ttl_seconds=CURRENT_STATS_TTL_SECONDS
         )
         return (
             tuple(TeamGameEfficiency(*r) for r in data[0]),
