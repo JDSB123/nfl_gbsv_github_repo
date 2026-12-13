@@ -570,7 +570,8 @@ def predict(
         wx = (
             0.0
             if indoor
-            else -0.15 * max((g.wind or 0) - 10, 0) - (1.5 if (g.temp or 60) < 25 else 0)
+            else -0.15 * max((g.wind or 0) - 10, 0)
+            - (1.5 if g.temp is not None and g.temp < 25 else 0)
         )
         elo_proj = elo_model.project(g, elo_target_flags.get(g.game_id, (0, 0)))
         elo_sp = elo_proj.home_spread_points

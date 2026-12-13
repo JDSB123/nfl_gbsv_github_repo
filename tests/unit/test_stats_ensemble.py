@@ -26,3 +26,11 @@ def test_prediction_ignores_market_and_compares_after() -> None:
     )
     assert "over_prob" not in a["market_comparison"], "Raw probability should not be published"
     assert "_margins" not in a
+
+
+def test_zero_degree_weather_is_cold_not_missing() -> None:
+    cold = GameRow("cold", 2026, 6, "AAA", "CCC", temp=0.0)
+    warm = GameRow("warm", 2026, 6, "AAA", "CCC", temp=60.0)
+    freezing = predict([cold], _hist(), sims=2000)[0]
+    mild = predict([warm], _hist(), sims=2000)[0]
+    assert freezing["ensemble"]["total"] < mild["ensemble"]["total"]

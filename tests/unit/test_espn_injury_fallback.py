@@ -1,8 +1,9 @@
 import json
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
-from gbsv_nfl.pipeline.board import _espn_injury_fallback
+from gbsv_nfl.pipeline.board import _espn_injury_fallback, _load_availability_snaps
 from gbsv_nfl.providers.nflverse_qb_context import parse_espn_injury_report
 from gbsv_nfl.providers.nflverse_snap_counts import SnapShareRow, team_availability
 
@@ -96,3 +97,27 @@ def test_espn_rows_feed_team_availability() -> None:
     rows = _Ctx().espn_injury_report(season=2026, week=7)
     impact, _ = team_availability(snaps, rows, team="LA", season=2026, week=7)
     assert impact > 0
+
+
+def test_current_snap_counts_survive_prior_season_failure() -> None:
+    row = SnapShareRow(
+        season=2026, week=6, team="LA", player_key="astar", position="WR", share=0.9
+    )
+    missing: list[str] = []
+    with patch("gbsv_nfl.pipeline.board.NflverseSnapCounts") as provider:
+        provider.return_value.fetch.side_effect = [RuntimeError("prior unavailable"), (row,)]
+        rows = _load_availability_snaps(cast(Any, None), 2026, missing)
+    assert rows == [row]
+    assert missing == ["snap_counts_2025"]
+
+
+def test_prior_snap_counts_survive_current_season_failure() -> None:
+    row = SnapShareRow(
+        season=2025, week=18, team="LA", player_key="astar", position="WR", share=0.9
+    )
+    missing: list[str] = []
+    with patch("gbsv_nfl.pipeline.board.NflverseSnapCounts") as provider:
+        provider.return_value.fetch.side_effect = [(row,), RuntimeError("current unavailable")]
+        rows = _load_availability_snaps(cast(Any, None), 2026, missing)
+    assert rows == [row]
+    assert missing == ["snap_counts_2026"]

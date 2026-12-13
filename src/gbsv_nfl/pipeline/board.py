@@ -8,7 +8,7 @@ import math
 import os
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -648,6 +648,19 @@ def _espn_injury_fallback(
         return ()
 
 
+def _load_availability_snaps(
+    raw_store: RawObjectStore, season: int, missing: list[str]
+) -> list[Any]:
+    """Keep each successful season of snap data even if the other download fails."""
+    snaps: list[Any] = []
+    for year in (season - 1, season):
+        try:
+            snaps.extend(NflverseSnapCounts(raw_store).fetch(year))
+        except Exception:
+            missing.append(f"snap_counts_{year}")
+    return snaps
+
+
 def _segment_stats_scores(
     raw_store: RawObjectStore, selected: Any, season: int
 ) -> dict[str, dict[str, Any]]:
@@ -778,8 +791,12 @@ def _stats_ensemble_predictions(
         except Exception:
             missing.append("espn_roster")
         weekly_available = False
+        injury_retrieved: datetime | None = None
+        injuries: list[Any] = []
         try:
             nfl_inj = NflverseInjuries(raw_store).fetch(season)
+            injury_retrieved = datetime.now(UTC)
+            injuries.extend(nfl_inj)
             weekly_available = any(
                 r.season == season and r.week == current_week for r in nfl_inj
             )
@@ -820,31 +837,30 @@ def _stats_ensemble_predictions(
         t0 = time.monotonic()
         # (season, week) pairs with an injury report loaded (nflverse or ESPN fallback);
         # None when the feed failed. Lets feature_health ignore weeks with no report yet.
-        report_weeks: set[tuple[int, int]] | None = None
-        injury_retrieved: datetime | None = None
-        espn_report_used = False
-        try:  # injuries + snap continuity are optional; ensemble falls back to v3 stack
-            snaps = [
-                *NflverseSnapCounts(raw_store).fetch(season - 1),
-                *NflverseSnapCounts(raw_store).fetch(season),
-            ]
-            injuries = list(NflverseInjuries(raw_store).fetch(season))
-            injury_retrieved = datetime.now(UTC)
-            fallback = _espn_injury_fallback(
-                ctx, injuries, targets, season, current_week=current_week
-            )
-            espn_report_used = bool(fallback)
-            injuries.extend(fallback)
-            report_weeks = {(int(r.season), int(r.week)) for r in injuries}
-            for tgt in targets:
-                for team in (tgt.home, tgt.away):
-                    availability[(tgt.game_id, team)] = team_availability(
-                        snaps, injuries, team=team, season=tgt.season, week=tgt.week
-                    )
+        snaps = _load_availability_snaps(raw_store, season, missing)
+        # Reuse the same injury snapshot as the QB resolver. An nflverse failure must
+        # not prevent the independent ESPN current-week fallback or snap continuity.
+        fallback = _espn_injury_fallback(
+            ctx, injuries, targets, season, current_week=current_week
+        )
+        espn_report_used = bool(fallback)
+        injuries.extend(fallback)
+        report_weeks: set[tuple[int, int]] | None = (
+            {(int(r.season), int(r.week)) for r in injuries}
+            if injury_retrieved is not None or espn_report_used
+            else None
+        )
+        try:
+            if snaps:
+                for tgt in targets:
+                    for team in (tgt.home, tgt.away):
+                        availability[(tgt.game_id, team)] = team_availability(
+                            snaps, injuries, team=team, season=tgt.season, week=tgt.week
+                        )
         except Exception:
             availability = {}
-            report_weeks = None
-            snaps, injuries = [], []
+            missing.append("team_availability")
+        joint = replace(joint, missing=tuple(missing))
         timings["availability"] = time.monotonic() - t0
         rosters = _espn_roster_status(ctx, targets)
         coverage_index = build_coverage_index(played, team_eff, snaps, season)
@@ -854,14 +870,16 @@ def _stats_ensemble_predictions(
         source_stamps = {
             "pbp": aggregate_built_at("pbp_units_v4_rzdrives", season)
             if f"pbp_{season}" not in missing else None,
-            "snap_counts": snap_counts_retrieved_at(season) if snaps else None,
+            "snap_counts": (
+                snap_counts_retrieved_at(season) if f"snap_counts_{season}" not in missing else None
+            ),
             "qbr": aggregate_built_at("qbr_week_v2_full_names", season - 2)
             if "qbr" not in missing else None,
             "ngs": aggregate_built_at("ngs_passing_v1", season - 2)
             if "ngs" not in missing else None,
             "depth_charts": aggregate_built_at("depth_v2", season)
             if "depth_charts" not in missing else None,
-            "nflverse_injuries": injury_retrieved if report_weeks is not None else None,
+            "nflverse_injuries": injury_retrieved,
             "espn_injury_fallback": aggregate_built_at("espn_injury_report_v1", None)
             if espn_report_used else None,
             "espn_qb_injuries": aggregate_built_at("espn_qb_injuries_v1", None)
