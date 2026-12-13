@@ -137,7 +137,7 @@ def _record(temp: float | None, wind: float | None) -> Any:
     )
 
 
-def test_board_rows_use_forecast_only_when_schedule_blank() -> None:
+def test_board_rows_prefer_complete_kickoff_forecast() -> None:
     pick = ForecastPick(53.8, 13.2, KICK, NOW)
     blank = _record(None, None)
     (row,) = _to_rows([blank], {"g1": pick})
@@ -148,8 +148,14 @@ def test_board_rows_use_forecast_only_when_schedule_blank() -> None:
     assert _weather_input(blank, None)["source"] is None
     observed = _record(40.0, 3.0)
     (row,) = _to_rows([observed], {"g1": pick})
+    assert (row.temp, row.wind) == (53.8, 13.2)
+    assert _weather_input(observed, pick)["source"] == "virtual_crossing_forecast"
+    incomplete = ForecastPick(None, 13.2, KICK, NOW)
+    (row,) = _to_rows([observed], {"g1": incomplete})
     assert (row.temp, row.wind) == (40.0, 3.0)
-    assert _weather_input(observed, pick)["source"] == "nflverse_schedule"
+    assert _weather_input(observed, incomplete)["source"] == "nflverse_schedule"
+    (row,) = _to_rows([observed])
+    assert (row.temp, row.wind) == (40.0, 3.0)
 
 
 def test_weather_snapshot_is_publishable(tmp_path: Path) -> None:
