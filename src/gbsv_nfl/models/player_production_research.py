@@ -75,7 +75,7 @@ def aggregate_players(payload: bytes) -> dict[tuple[str, str], PlayerGame]:
     if payload[:2] == b"\x1f\x8b":
         raw = gzip.GzipFile(fileobj=raw)
     reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", errors="replace"))
-    if not REQUIRED_COLUMNS <= set(reader.fieldnames or []):
+    if not REQUIRED_COLUMNS.issubset(reader.fieldnames or []):
         return {}
     games: dict[tuple[str, str], PlayerGame] = {}
     for row in reader:
