@@ -190,3 +190,57 @@ def test_tied_outcome_does_not_count_as_correct_away_winner() -> None:
     assert result["winner_pct"] is None
     assert result["tied_games"] == 1
     assert result["probability_games"] == 1
+
+
+def test_period_accuracy_preserves_stats_only_probabilities_and_missing_actuals() -> None:
+    published = K - timedelta(minutes=10)
+    store: dict[str, bytes] = {}
+    board = {
+        "season": 2026,
+        "generated_at_utc": (published - timedelta(minutes=2)).isoformat(),
+        "games": [{
+            "game": {"game_id": "g1", "kickoff_utc": K.isoformat()},
+            "preview": {
+                "predicted_margin": 3.0,
+                "predicted_total": 44.0,
+                "home_win_prob": 0.6,
+                "segments": {
+                    "1H": {
+                        "predicted_margin": 2.0,
+                        "predicted_total": 21.0,
+                        "stats_home_win_prob": 0.6,
+                        "home_win_prob": 0.95,
+                    },
+                    "1Q": {
+                        "predicted_margin": 1.0,
+                        "predicted_total": 10.0,
+                        "stats_home_win_prob": 0.55,
+                    },
+                },
+            },
+        }],
+    }
+    assert archive_published_board(board, store.__setitem__, published_at=published) == 1
+    finals = [{
+        "game_id": "g1",
+        "week": 7,
+        "kickoff_utc": K,
+        "home_score": 24,
+        "away_score": 20,
+        "period_scores": {"1H": {"home_score": 14, "away_score": 7}},
+    }]
+    update_tracker(
+        season=2026,
+        finals=finals,
+        list_names=lambda prefix: [n for n in store if n.startswith(prefix)],
+        download=store.get,
+        upload=store.__setitem__,
+    )
+    summary = json.loads(store["tracking/stats_accuracy/season=2026/summary.json"])
+    half = summary["period_accuracy"]["1H"]
+    quarter = summary["period_accuracy"]["1Q"]
+    assert half["overall"]["margin_mae"] == 5.0
+    assert half["overall"]["brier"] == 0.16
+    assert half["overall"]["verified_publication_games"] == 1
+    assert quarter["missing_period_outcome"] == 1
+    assert quarter["overall"]["games"] == 0

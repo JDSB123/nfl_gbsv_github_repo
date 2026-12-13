@@ -2916,8 +2916,10 @@ def post_game_enrichment_timer(timer: func.TimerRequest) -> None:
 def stats_accuracy_timer(timer: func.TimerRequest) -> None:
     """Score the last pre-kickoff stats prediction of every final game this season."""
     del timer
+    from gbsv_nfl.evaluation.realized_outcomes import build_realized_outcomes
     from gbsv_nfl.pipeline.kickoff_windows import get_current_nfl_season
     from gbsv_nfl.providers.nflverse import NflverseSchedules
+    from gbsv_nfl.providers.nflverse_pbp import NflversePlayByPlay
     from gbsv_nfl.storage.raw import RawObjectStore
     from gbsv_nfl.tracking.stats_accuracy import update_tracker
 
@@ -2929,7 +2931,7 @@ def stats_accuracy_timer(timer: func.TimerRequest) -> None:
         settings = Settings()
         season = get_current_nfl_season()
         schedule = NflverseSchedules(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(season)
-        finals = [
+        finals: list[dict[str, Any]] = [
             {
                 "game_id": r.game.game_id,
                 "week": r.game.week,
@@ -2940,6 +2942,22 @@ def stats_accuracy_timer(timer: func.TimerRequest) -> None:
             for r in schedule.records
             if r.home_score is not None and r.away_score is not None
         ]
+        # Period outcomes are labels only. A delayed PBP release must not stop FG scoring.
+        if finals:
+            try:
+                boxes = NflversePlayByPlay(RawObjectStore(settings.gbsv_nfl_data_dir)).fetch(
+                    season
+                )
+                realized = build_realized_outcomes(schedule.records, boxes, seasons=(season,))
+                for final in finals:
+                    outcome = realized.outcomes.get(str(final["game_id"]))
+                    if outcome is not None:
+                        final["period_scores"] = {
+                            "1H": {"home_score": outcome.h1_home, "away_score": outcome.h1_away},
+                            "1Q": {"home_score": outcome.q1_home, "away_score": outcome.q1_away},
+                        }
+            except Exception as error:
+                logger.warning("STATS_ACCURACY_PERIODS unavailable: %s", safe_error_text(error))
         client: Any = container.container_client
 
         def list_names(prefix: str) -> list[str]:

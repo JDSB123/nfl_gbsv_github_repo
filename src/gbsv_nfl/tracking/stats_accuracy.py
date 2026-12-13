@@ -58,6 +58,29 @@ def _probability(value: Any) -> float | None:
     return p if p is not None and 0 <= p <= 1 else None
 
 
+PERIODS = ("1H", "1Q")
+
+
+def _period_predictions(preview: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Extract only stats scores and stats-only outcome probabilities."""
+    out: dict[str, dict[str, Any]] = {}
+    segments = preview.get("segments") or {}
+    for period in PERIODS:
+        row = segments.get(period) or {}
+        margin = _number(row.get("predicted_margin"))
+        total = _number(row.get("predicted_total"))
+        if margin is None or total is None:
+            continue
+        out[period] = {
+            "model_id": row.get("model_id"),
+            "predicted_margin": margin,
+            "predicted_total": total,
+            "stats_home_win_prob": _probability(row.get("stats_home_win_prob")),
+            "score_validation_status": row.get("score_validation_status"),
+        }
+    return out
+
+
 def archive_published_board(
     board: dict[str, Any],
     upload: Callable[[str, bytes], None],
@@ -96,6 +119,7 @@ def archive_published_board(
                 "predicted_margin": preview.get("predicted_margin"),
                 "predicted_total": preview.get("predicted_total"),
                 "home_win_prob": preview.get("home_win_prob"),
+                "segments": _period_predictions(preview),
             },
         })
     if not games:
@@ -153,6 +177,7 @@ def preview_rows(board: dict[str, Any], run_name: str) -> dict[str, dict[str, An
             "predicted_margin": _number(preview.get("predicted_margin")),
             "predicted_total": _number(preview.get("predicted_total")),
             "home_win_prob": _probability(preview.get("home_win_prob")),
+            "segments": _period_predictions(preview),
             "source_run": run_name,
             "published_at_utc": None if published is None else published.isoformat(),
             "publication_verified": published is not None and kickoff is not None
@@ -225,6 +250,38 @@ def score(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "total_mae": round(mae_t / n_t, 3) if n_t else None,
         "brier": round(brier / n_p, 4) if n_p else None,
         "calibration": table,
+    }
+
+
+def _period_summary(
+    rows: list[dict[str, Any]], finals: dict[str, dict[str, Any]], period: str
+) -> dict[str, Any]:
+    """Score frozen period predictions against independently joined period outcomes."""
+    available = 0
+    missing_actual = 0
+    scored: list[dict[str, Any]] = []
+    for row in rows:
+        pred = (row.get("segments") or {}).get(period)
+        if not pred:
+            continue
+        available += 1
+        actual = (finals[row["game_id"]].get("period_scores") or {}).get(period) or {}
+        if actual.get("home_score") is None or actual.get("away_score") is None:
+            missing_actual += 1
+            continue
+        scored.append({
+            **pred,
+            "home_win_prob": pred.get("stats_home_win_prob"),
+            "home_score": actual["home_score"],
+            "away_score": actual["away_score"],
+            "publication_verified": row.get("publication_verified"),
+        })
+    return {
+        "completed_games": len(finals),
+        "games_with_frozen_period_prediction": available,
+        "missing_period_prediction": len(finals) - available,
+        "missing_period_outcome": missing_actual,
+        "overall": score(scored),
     }
 
 
@@ -333,6 +390,9 @@ def update_tracker(
             for model in sorted({str(r.get("model_id") or "unknown") for r in rows})
         },
         "games_without_pregame_prediction": missing,
+        "period_accuracy": {
+            period: _period_summary(rows, by_id, period) for period in PERIODS
+        },
     }
     upload(REPORT_BLOB.format(season=season), json.dumps(summary, indent=1).encode("utf-8"))
     return {
