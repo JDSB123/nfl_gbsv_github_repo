@@ -315,7 +315,7 @@ def update_tracker(
         "season": season,
         "generated_at_utc": now.isoformat(),
         "scope": "stats-only pregame predictions; verified publication preferred; markets not read",
-        "tie_policy": "exclude actual ties from winner accuracy; half outcome in probability scores",
+        "tie_policy": "exclude ties from winner accuracy; half outcome in probability scores",
         "overall": overall,
         "coverage": {
             "completed_games": len(by_id),
