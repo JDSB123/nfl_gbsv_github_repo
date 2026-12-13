@@ -29,8 +29,8 @@ def test_player_aggregation_counts_ids_and_not_turnover_tackles() -> None:
     })
     games = aggregate_players(buf.getvalue().encode())
     assert games[("g", "LA")].targets.total() == 2
-    assert games[("g", "LA")].receiving.total() == 12
-    assert games[("g", "LA")].rushing.total() == -2
+    assert sum(games[("g", "LA")].receiving.values()) == 12
+    assert sum(games[("g", "LA")].rushing.values()) == -2
     assert games[("g", "BUF")].tackles == {"d1": 1, "d3": 1}
 
 
