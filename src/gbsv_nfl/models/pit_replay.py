@@ -209,6 +209,9 @@ def replay_season(
     hide_scores: bool = True,
 ) -> pd.DataFrame:
     """Replay every completed week of ``season`` (through ``max_week``) on point-in-time data."""
+    from gbsv_nfl.models.recent_form_research import flatten_recent_form
+    from gbsv_nfl.pipeline.recent_form import recent_team_form
+
     if mode not in MODES:
         raise ValueError(f"unknown replay mode {mode!r}")
     missing = [str(p) for p in required_inputs(season, cache, extra) if not p.is_file()]
@@ -269,10 +272,13 @@ def replay_season(
                 tg, hist, sims=1, team_eff=te, qb_eff=qe, availability=av, joint=joint
             )
         ev = extra_fn(hist, tg, venues) if extra_fn is not None else {}
+        form = recent_team_form(tg, hist, te) if mode == "pregame" else {}
         for p in preds:
             rec = _record(p, s, int(w), mode, ev)
             if mode != "scores":
                 rec.update(served_stages(p, tg, qe, sn, ij, un))
+            if mode == "pregame":
+                rec.update(flatten_recent_form(form[p["game_id"]]))
             out.append(rec)
         if log is not None:
             log(f"{s} {w} {len(preds)}")
