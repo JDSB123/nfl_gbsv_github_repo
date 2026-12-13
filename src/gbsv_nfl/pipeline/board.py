@@ -47,6 +47,11 @@ from gbsv_nfl.pipeline.board_sides import publish_projection_sides
 from gbsv_nfl.pipeline.board_stale import suppress_stale_edges
 from gbsv_nfl.pipeline.feature_health import safe_feature_health
 from gbsv_nfl.pipeline.forecast_weather import MAX_LEAD, ForecastPick, load_snapshot, pick_forecast
+from gbsv_nfl.pipeline.source_coverage import (
+    build_coverage_index,
+    game_source_coverage,
+    publish_prediction_confidence,
+)
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
@@ -441,6 +446,7 @@ def run_prediction_board(
         _apply_weather_integrity(entry, roof_by_game.get(game.game_id), now)
         publish_canonical_fire(entry["preview"])
         apply_fire_status(entry["preview"], fire_statuses)
+        publish_prediction_confidence(entry["preview"], entry["prediction"])
         games_payload.append(entry)
     payload = {
         "release": load_release_metadata(),
@@ -607,19 +613,19 @@ def _weather_input(rec: Any, pick: ForecastPick | None) -> dict[str, Any]:
 
 
 def _espn_injury_fallback(
-    ctx: NflverseQbContext, injuries: list[Any], targets: list[GameRow], season: int
+    ctx: NflverseQbContext,
+    injuries: list[Any],
+    targets: list[GameRow],
+    season: int,
+    *,
+    current_week: int,
 ) -> tuple[Any, ...]:
-    """ESPN's live report for the current week when nflverse has not published it yet.
-
-    nflverse injuries lag about a week (e.g. on a Sunday it may stop at the previous week),
-    which zeroed ``inj_d`` for every game of the week being bet. Only the earliest unpublished
-    target week is filled: ESPN's report describes the next game, not later weeks.
-    """
+    """Fill only the current report week; never relabel it as a future week's report."""
     published = {r.week for r in injuries if r.season == season}
-    missing = sorted({t.week for t in targets if t.season == season} - published)
-    if not missing:
+    target_weeks = {t.week for t in targets if t.season == season}
+    if current_week not in target_weeks or current_week in published:
         return ()
-    week = missing[0]
+    week = current_week
     try:
         return ctx.espn_injury_report(season=season, week=week)
     except Exception as error:
@@ -806,7 +812,9 @@ def _stats_ensemble_predictions(
                 *NflverseSnapCounts(raw_store).fetch(season),
             ]
             injuries = list(NflverseInjuries(raw_store).fetch(season))
-            injuries.extend(_espn_injury_fallback(ctx, injuries, targets, season))
+            injuries.extend(
+                _espn_injury_fallback(ctx, injuries, targets, season, current_week=current_week)
+            )
             report_weeks = {(int(r.season), int(r.week)) for r in injuries}
             for tgt in targets:
                 for team in (tgt.home, tgt.away):
@@ -819,6 +827,8 @@ def _stats_ensemble_predictions(
             snaps, injuries = [], []
         timings["availability"] = time.monotonic() - t0
         rosters = _espn_roster_status(ctx, targets)
+        coverage_index = build_coverage_index(played, team_eff, snaps, season)
+        target_by_id = {target.game_id: target for target in targets}
         t0 = time.monotonic()
         out: dict[str, dict[str, Any]] = {}
         for pred, rec in zip(
@@ -846,6 +856,12 @@ def _stats_ensemble_predictions(
                 "injury_report": (
                     None if report_weeks is None else (g.season, g.week or 0) in report_weeks
                 )
+            }
+            target = target_by_id[pred["game_id"]]
+            pred["source_coverage"] = game_source_coverage(target, coverage_index)
+            pred["source_coverage"]["rest_days"] = {
+                "home": target.home_rest,
+                "away": target.away_rest,
             }
             out[pred["game_id"]] = pred
         timings["predict"] = time.monotonic() - t0

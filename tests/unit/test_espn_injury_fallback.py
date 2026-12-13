@@ -57,19 +57,35 @@ def _t(week: int) -> Any:
     return SimpleNamespace(season=2026, week=week)
 
 
-def test_fallback_fills_first_unpublished_week_only() -> None:
+def test_fallback_fills_current_unpublished_week_only() -> None:
     ctx = _Ctx()
     inj = [SimpleNamespace(season=2026, week=6)]
-    rows = _espn_injury_fallback(cast(Any, ctx), inj, [_t(6), _t(7), _t(8)], 2026)
+    rows = _espn_injury_fallback(
+        cast(Any, ctx), inj, [_t(6), _t(7), _t(8)], 2026, current_week=7
+    )
     assert ctx.calls == [(2026, 7)] and rows[0].week == 7
 
 
 def test_fallback_noop_when_published() -> None:
     ctx = _Ctx()
     assert (
-        _espn_injury_fallback(cast(Any, ctx), [SimpleNamespace(season=2026, week=7)], [_t(7)], 2026)
+        _espn_injury_fallback(
+            cast(Any, ctx),
+            [SimpleNamespace(season=2026, week=7)],
+            [_t(7), _t(8)],
+            2026,
+            current_week=7,
+        )
         == ()
     )
+    assert ctx.calls == []
+
+
+def test_fallback_never_labels_future_week_when_current_week_finished() -> None:
+    ctx = _Ctx()
+    assert _espn_injury_fallback(
+        cast(Any, ctx), [], [_t(8)], 2026, current_week=7
+    ) == ()
     assert ctx.calls == []
 
 
