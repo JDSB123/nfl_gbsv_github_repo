@@ -10,7 +10,7 @@ import csv
 import gzip
 import io
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,9 +46,9 @@ REQUIRED_COLUMNS = frozenset({
 @dataclass
 class PlayerGame:
     targets: Counter[str] = field(default_factory=Counter)
-    receiving: Counter[str] = field(default_factory=Counter)
+    receiving: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     rushes: Counter[str] = field(default_factory=Counter)
-    rushing: Counter[str] = field(default_factory=Counter)
+    rushing: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     tackles: Counter[str] = field(default_factory=Counter)
 
 
@@ -117,13 +117,18 @@ def _summarize(rows: list[PlayerGame]) -> dict[str, float] | None:
         return None
     totals = PlayerGame()
     for row in rows:
-        for name in ("targets", "receiving", "rushes", "rushing", "tackles"):
-            getattr(totals, name).update(getattr(row, name))
+        totals.targets.update(row.targets)
+        totals.rushes.update(row.rushes)
+        totals.tackles.update(row.tackles)
+        for player, yards in row.receiving.items():
+            totals.receiving[player] += yards
+        for player, yards in row.rushing.items():
+            totals.rushing[player] += yards
     return {
-        "receiving_yards_per_game": totals.receiving.total() / WINDOW,
+        "receiving_yards_per_game": sum(totals.receiving.values()) / WINDOW,
         "top_receiver_yards_per_game": max(totals.receiving.values()) / WINDOW,
         "target_hhi": _hhi(totals.targets),
-        "rushing_yards_per_game": totals.rushing.total() / WINDOW,
+        "rushing_yards_per_game": sum(totals.rushing.values()) / WINDOW,
         "top_rusher_yards_per_game": max(totals.rushing.values()) / WINDOW,
         "rush_hhi": _hhi(totals.rushes),
         "tackle_involvements_per_game": totals.tackles.total() / WINDOW,
