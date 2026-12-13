@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,91 @@ REPORT_BLOB = "tracking/stats_accuracy/season={season}/summary.json"
 BINS = (0.5, 0.55, 0.6, 0.65, 0.7, 0.8, 1.0001)
 ARCHIVE_LOOKBACK = timedelta(days=7)
 MAX_ARCHIVE_CANDIDATES = 24
+EVIDENCE_PREFIX = "accuracy_archive/season={season}/"
+CAPTURE_HORIZON = timedelta(hours=24)
+MAX_PUBLISH_DELAY = timedelta(hours=2)
+
+
+def _timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp.astimezone(UTC) if stamp.tzinfo is not None else None
+
+
+def _number(value: Any) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ):
+        return float(value)
+    return None
+
+
+def _probability(value: Any) -> float | None:
+    p = _number(value)
+    return p if p is not None and 0 <= p <= 1 else None
+
+
+def archive_published_board(
+    board: dict[str, Any],
+    upload: Callable[[str, bytes], None],
+    *,
+    published_at: datetime,
+) -> int:
+    """Persist a compact independent copy only after the latest board upload succeeds.
+
+    Both board generation and confirmed publication must precede kickoff. Limit to
+    games starting within 24 hours, to keep the long-lived evidence small.
+    """
+    generated = _timestamp(board.get("generated_at_utc"))
+    if (
+        generated is None
+        or not isinstance(board.get("season"), int)
+        or generated > published_at
+        or published_at - generated > MAX_PUBLISH_DELAY
+    ):
+        return 0
+    games = []
+    for entry in board.get("games", []):
+        game = entry.get("game") or {}
+        preview = entry.get("preview") or {}
+        kickoff = _timestamp(game.get("kickoff_utc"))
+        if (
+            not game.get("game_id")
+            or kickoff is None
+            or not published_at < kickoff <= published_at + CAPTURE_HORIZON
+            or _number(preview.get("predicted_margin")) is None
+        ):
+            continue
+        games.append({
+            "game": {"game_id": game["game_id"], "kickoff_utc": kickoff.isoformat()},
+            "preview": {
+                "model_id": preview.get("model_id"),
+                "predicted_margin": preview.get("predicted_margin"),
+                "predicted_total": preview.get("predicted_total"),
+                "home_win_prob": preview.get("home_win_prob"),
+            },
+        })
+    if not games:
+        return 0
+    prefix = EVIDENCE_PREFIX.format(season=board["season"])
+    run = published_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    body = {
+        "schema": "published_pregame_evidence_v1",
+        "season": board["season"],
+        "generated_at_utc": generated.isoformat(),
+        "published_at_utc": published_at.isoformat(),
+        "coefficient_version": board.get("coefficient_version"),
+        "release": board.get("release"),
+        "games": games,
+    }
+    upload(f"{prefix}run={run}/board.json", json.dumps(body, separators=(",", ":")).encode())
+    return len(games)
 
 
 def run_time(name: str) -> datetime | None:
@@ -50,15 +136,26 @@ def preview_rows(board: dict[str, Any], run_name: str) -> dict[str, dict[str, An
     for game in board.get("games", []):
         preview = game.get("preview") or {}
         gid = (game.get("game") or {}).get("game_id")
-        if not gid or preview.get("predicted_margin") is None:
+        if not gid or _number(preview.get("predicted_margin")) is None:
+            continue
+        # Compact evidence has an explicit publication timestamp; older board archives
+        # only have a run timestamp and are retained as a separately labelled fallback.
+        published = _timestamp(board.get("published_at_utc"))
+        kickoff = _timestamp((game.get("game") or {}).get("kickoff_utc"))
+        if run_name.startswith("accuracy_archive/") and (
+            published is None or kickoff is None or published >= kickoff
+        ):
             continue
         rows[gid] = {
             "game_id": gid,
             "model_id": preview.get("model_id"),
-            "predicted_margin": preview.get("predicted_margin"),
-            "predicted_total": preview.get("predicted_total"),
-            "home_win_prob": preview.get("home_win_prob"),
+            "coefficient_version": board.get("coefficient_version"),
+            "predicted_margin": _number(preview.get("predicted_margin")),
+            "predicted_total": _number(preview.get("predicted_total")),
+            "home_win_prob": _probability(preview.get("home_win_prob")),
             "source_run": run_name,
+            "publication_verified": published is not None and kickoff is not None
+            and published < kickoff,
         }
     return rows
 
@@ -71,26 +168,31 @@ def score(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     n = len(scored)
     if n == 0:
         return {"games": 0}
-    win_hits = mae_m = mae_t = brier = 0.0
-    n_t = n_p = 0
+    win_hits = mae_m = mae_t = brier = log_loss = 0.0
+    n_t = n_p = n_winner = ties = 0
     bins: list[dict[str, float]] = [
         {"lo": lo, "hi": min(hi, 1.0), "n": 0, "pred": 0.0, "won": 0.0} for lo, hi in pairwise(BINS)
     ]
     for r in scored:
         margin = float(r["home_score"]) - float(r["away_score"])
         pm = float(r["predicted_margin"])
-        win_hits += 1.0 if (pm > 0) == (margin > 0) else 0.0
+        if margin == 0:
+            ties += 1
+        else:
+            n_winner += 1
+            win_hits += 0.5 if pm == 0 else float((pm > 0) == (margin > 0))
         mae_m += abs(margin - pm)
         if r.get("predicted_total") is not None:
             mae_t += abs(
                 float(r["home_score"]) + float(r["away_score"]) - float(r["predicted_total"])
             )
             n_t += 1
-        p = r.get("home_win_prob")
+        p = _probability(r.get("home_win_prob"))
         if p is not None:
-            p = float(p)
             outcome = 1.0 if margin > 0 else 0.0 if margin < 0 else 0.5
             brier += (p - outcome) ** 2
+            clipped = min(max(p, 1e-6), 1 - 1e-6)
+            log_loss -= outcome * math.log(clipped) + (1 - outcome) * math.log(1 - clipped)
             n_p += 1
             fav = max(p, 1 - p)
             won = outcome if p >= 0.5 else 1 - outcome
@@ -112,7 +214,12 @@ def score(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     ]
     return {
         "games": n,
-        "winner_pct": round(win_hits / n, 4),
+        "winner_pct": round(win_hits / n_winner, 4) if n_winner else None,
+        "decisive_games": n_winner,
+        "tied_games": ties,
+        "probability_games": n_p,
+        "log_loss": round(log_loss / n_p, 4) if n_p else None,
+        "verified_publication_games": sum(r.get("publication_verified") is True for r in scored),
         "margin_mae": round(mae_m / n, 3),
         "total_mae": round(mae_t / n_t, 3) if n_t else None,
         "brier": round(brier / n_p, 4) if n_p else None,
@@ -142,15 +249,29 @@ def update_tracker(
     if pending:
         # The nearest pre-kickoff board might no longer contain the matchup.
         # Search actual archived boards newest first; never invent past forecasts.
-        runs = sorted(
+        # Prefer publication-verified evidence; retain legacy archives as fallback
+        # for games predating the new archive. No historical forecast reconstruction.
+        evidence_prefix = EVIDENCE_PREFIX.format(season=season)
+        evidence_runs = sorted(
+            ((ts, n) for n in list_names(evidence_prefix) if (ts := run_time(n)) is not None),
+            reverse=True,
+        )
+        legacy_runs = sorted(
             ((ts, n) for n in list_names(BOARD_PREFIX) if (ts := run_time(n)) is not None),
             reverse=True,
         )
         for final in pending:
             kickoff = final["kickoff_utc"]
             earliest = kickoff - ARCHIVE_LOOKBACK
-            names = (name for ts, name in runs if earliest <= ts < kickoff)
-            for name in islice(names, MAX_ARCHIVE_CANDIDATES):
+            names = (
+                name
+                for group in (evidence_runs, legacy_runs)
+                for name in islice(
+                    (name for ts, name in group if earliest <= ts < kickoff),
+                    MAX_ARCHIVE_CANDIDATES,
+                )
+            )
+            for name in names:
                 if name not in loaded:
                     body = download(name)
                     if not body:
@@ -189,7 +310,8 @@ def update_tracker(
         "schema": "stats_accuracy_live_v1",
         "season": season,
         "generated_at_utc": now.isoformat(),
-        "scope": "stats-only pregame predictions (last board run before kickoff); markets not read",
+        "scope": "stats-only pregame predictions; verified publication preferred; markets not read",
+        "tie_policy": "exclude actual ties from winner accuracy; half outcome for probability scoring",
         "overall": overall,
         "coverage": {
             "completed_games": len(by_id),
@@ -202,6 +324,10 @@ def update_tracker(
             "max_archive_candidates_per_game": MAX_ARCHIVE_CANDIDATES,
         },
         "by_week": {str(w): score([r for r in rows if r["week"] == w]) for w in weeks},
+        "by_model": {
+            model: score([r for r in rows if str(r.get("model_id") or "unknown") == model])
+            for model in sorted({str(r.get("model_id") or "unknown") for r in rows})
+        },
         "games_without_pregame_prediction": missing,
     }
     upload(REPORT_BLOB.format(season=season), json.dumps(summary, indent=1).encode("utf-8"))

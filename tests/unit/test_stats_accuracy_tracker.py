@@ -1,8 +1,14 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from gbsv_nfl.models.stats_ensemble import calibrated_home_win_prob
-from gbsv_nfl.tracking.stats_accuracy import last_run_before, run_time, score, update_tracker
+from gbsv_nfl.tracking.stats_accuracy import (
+    archive_published_board,
+    last_run_before,
+    run_time,
+    score,
+    update_tracker,
+)
 
 K = datetime(2026, 10, 19, 17, 0, tzinfo=UTC)
 
@@ -136,3 +142,51 @@ def test_update_tracker_skips_malformed_archives() -> None:
     )
     assert result["games"] == 1
     assert result["boards_opened"] == 2
+
+
+def test_compact_archive_only_captures_actually_pregame_publication() -> None:
+    published = K - timedelta(minutes=10)
+    store: dict[str, bytes] = {}
+    board = {
+        "season": 2026,
+        "generated_at_utc": (published - timedelta(minutes=2)).isoformat(),
+        "coefficient_version": "v1",
+        "games": [
+            {
+                "game": {"game_id": gid, "kickoff_utc": kickoff.isoformat()},
+                "preview": {"predicted_margin": 3.0, "predicted_total": 44.0, "home_win_prob": 0.6},
+            }
+            for gid, kickoff in [
+                ("g1", K),
+                ("already_started", published),
+                ("far", K + timedelta(days=2)),
+            ]
+        ],
+    }
+    assert archive_published_board(board, store.__setitem__, published_at=published) == 1
+    finals = [{"game_id": "g1", "week": 7, "kickoff_utc": K, "home_score": 24, "away_score": 20}]
+    result = update_tracker(
+        season=2026,
+        finals=finals,
+        list_names=lambda prefix: [n for n in store if n.startswith(prefix)],
+        download=store.get,
+        upload=store.__setitem__,
+    )
+    assert result["games"] == 1
+    summary = json.loads(store["tracking/stats_accuracy/season=2026/summary.json"])
+    assert summary["overall"]["verified_publication_games"] == 1
+    assert summary["overall"]["probability_games"] == 1
+    assert summary["overall"]["log_loss"] is not None
+
+
+def test_tied_outcome_does_not_count_as_correct_away_winner() -> None:
+    result = score([{
+        "predicted_margin": -2.0,
+        "predicted_total": 40.0,
+        "home_win_prob": 0.45,
+        "home_score": 20,
+        "away_score": 20,
+    }])
+    assert result["winner_pct"] is None
+    assert result["tied_games"] == 1
+    assert result["probability_games"] == 1
