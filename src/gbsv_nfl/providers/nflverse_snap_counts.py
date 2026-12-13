@@ -140,6 +140,12 @@ def team_availability(
     return impact, continuity
 
 
+def snap_counts_retrieved_at(season: int) -> datetime | None:
+    """Retrieval timestamp of the current process's snap-count cache."""
+    hit = _CACHE.get(season)
+    return None if hit is None else hit[0]
+
+
 class NflverseSnapCounts:
     def __init__(self, raw_store: RawObjectStore, *, client: httpx.Client | None = None) -> None:
         self._raw_store = raw_store
