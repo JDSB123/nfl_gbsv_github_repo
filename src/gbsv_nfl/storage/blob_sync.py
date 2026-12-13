@@ -9,6 +9,7 @@ import re
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -605,7 +606,22 @@ def persist_data_dir(data_dir: Path, container: BlobContainer | None = None) -> 
         if _is_synced(path):
             skipped += 1
             continue
-        client.upload_blob(relative, path.read_bytes())
+        body = path.read_bytes()
+        client.upload_blob(relative, body)
+        if relative == LATEST_BOARD_BLOB:
+            # Capture evidence only after the board has actually been published.
+            # A separate compact archive survives normal full-board retention.
+            try:
+                from gbsv_nfl.tracking.stats_accuracy import archive_published_board
+
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    captured = archive_published_board(
+                        parsed, client.upload_blob, published_at=datetime.now(UTC)
+                    )
+                    logger.info("STATS_ACCURACY_CAPTURE: games=%d", captured)
+            except Exception as error:
+                logger.warning("STATS_ACCURACY_CAPTURE_FAILED: %s", type(error).__name__)
         _mark_synced(path)
         count += 1
     logger.info(
