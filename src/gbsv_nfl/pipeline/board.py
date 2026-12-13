@@ -51,12 +51,20 @@ from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
     game_source_coverage,
     publish_prediction_confidence,
+    retrieval_provenance,
+    source_coverage_summary,
+    weather_freshness,
 )
+from gbsv_nfl.providers.aggregate_cache import aggregate_built_at
 from gbsv_nfl.providers.nflverse import NflverseScheduleRecord, NflverseSchedules
 from gbsv_nfl.providers.nflverse_injuries import NflverseInjuries
 from gbsv_nfl.providers.nflverse_pbp_efficiency import NflversePbpEfficiency
 from gbsv_nfl.providers.nflverse_qb_context import NflverseQbContext
-from gbsv_nfl.providers.nflverse_snap_counts import NflverseSnapCounts, team_availability
+from gbsv_nfl.providers.nflverse_snap_counts import (
+    NflverseSnapCounts,
+    snap_counts_retrieved_at,
+    team_availability,
+)
 from gbsv_nfl.providers.the_odds_api import TheOddsApi
 from gbsv_nfl.release_metadata import load_release_metadata
 from gbsv_nfl.settings import Settings
@@ -478,6 +486,11 @@ def run_prediction_board(
         run_id=run_id,
         generated_at_utc=now,
     )
+    source_summary = source_coverage_summary(games_payload)
+    payload["feature_health"]["source_coverage"] = source_summary
+    logging.getLogger(__name__).info(
+        "SOURCE_COVERAGE: run_id=%s summary=%s", run_id, source_summary
+    )
     digest = _payload_hash(payload)
     payload["board_sha256"] = digest
     _write_atomic(out_dir / "board.json", json.dumps(payload, indent=2))
@@ -573,10 +586,9 @@ def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> 
     rows = []
     for r in records:
         g = r.game
-        temp, wind = r.temp, r.wind
         pick = (forecasts or {}).get(g.game_id)
-        if pick is not None and temp is None and wind is None:
-            temp, wind = pick.temp, pick.wind
+        weather = _weather_input(r, pick)
+        temp, wind = weather["temp"], weather["wind"]
         rows.append(
             GameRow(
                 game_id=g.game_id,
@@ -605,6 +617,9 @@ def _to_rows(records: Any, forecasts: dict[str, ForecastPick] | None = None) -> 
 
 
 def _weather_input(rec: Any, pick: ForecastPick | None) -> dict[str, Any]:
+    # Upcoming games use a complete kickoff forecast instead of schedule placeholders.
+    if pick is not None and pick.temp is not None and pick.wind is not None:
+        return pick.as_dict()
     if rec.temp is not None or rec.wind is not None:
         return {"source": "nflverse_schedule", "temp": rec.temp, "wind": rec.wind}
     if pick is not None:
@@ -806,15 +821,20 @@ def _stats_ensemble_predictions(
         # (season, week) pairs with an injury report loaded (nflverse or ESPN fallback);
         # None when the feed failed. Lets feature_health ignore weeks with no report yet.
         report_weeks: set[tuple[int, int]] | None = None
+        injury_retrieved: datetime | None = None
+        espn_report_used = False
         try:  # injuries + snap continuity are optional; ensemble falls back to v3 stack
             snaps = [
                 *NflverseSnapCounts(raw_store).fetch(season - 1),
                 *NflverseSnapCounts(raw_store).fetch(season),
             ]
             injuries = list(NflverseInjuries(raw_store).fetch(season))
-            injuries.extend(
-                _espn_injury_fallback(ctx, injuries, targets, season, current_week=current_week)
+            injury_retrieved = datetime.now(UTC)
+            fallback = _espn_injury_fallback(
+                ctx, injuries, targets, season, current_week=current_week
             )
+            espn_report_used = bool(fallback)
+            injuries.extend(fallback)
             report_weeks = {(int(r.season), int(r.week)) for r in injuries}
             for tgt in targets:
                 for team in (tgt.home, tgt.away):
@@ -829,20 +849,43 @@ def _stats_ensemble_predictions(
         rosters = _espn_roster_status(ctx, targets)
         coverage_index = build_coverage_index(played, team_eff, snaps, season)
         target_by_id = {target.game_id: target for target in targets}
+        record_by_id = {record.game.game_id: record for record in selected}
+        # Capture actual cache timestamps, not the board timestamp. Failed feeds are unknown.
+        source_stamps = {
+            "pbp": aggregate_built_at("pbp_units_v4_rzdrives", season)
+            if f"pbp_{season}" not in missing else None,
+            "snap_counts": snap_counts_retrieved_at(season) if snaps else None,
+            "qbr": aggregate_built_at("qbr_week_v2_full_names", season - 2)
+            if "qbr" not in missing else None,
+            "ngs": aggregate_built_at("ngs_passing_v1", season - 2)
+            if "ngs" not in missing else None,
+            "depth_charts": aggregate_built_at("depth_v2", season)
+            if "depth_charts" not in missing else None,
+            "nflverse_injuries": injury_retrieved if report_weeks is not None else None,
+            "espn_injury_fallback": aggregate_built_at("espn_injury_report_v1", None)
+            if espn_report_used else None,
+            "espn_qb_injuries": aggregate_built_at("espn_qb_injuries_v1", None)
+            if espn_available else None,
+        }
+        # Retrieval may finish after the board's as-of timestamp; use actual observation time.
+        observed_at = datetime.now(UTC)
+        provenance = {
+            name: retrieval_provenance(stamp, observed_at)
+            for name, stamp in source_stamps.items()
+        }
         t0 = time.monotonic()
         out: dict[str, dict[str, Any]] = {}
-        for pred, rec in zip(
-            stats_predict(
+        for pred in stats_predict(
                 targets,
                 prior + played,
                 team_eff=team_eff,
                 qb_eff=qb_eff,
                 availability=availability,
                 joint=joint,
-            ),
-            selected,
-            strict=False,
         ):
+            rec = record_by_id.get(pred["game_id"])
+            if rec is None:
+                continue
             _apply_qb_injury_residual(pred, targets, qb_eff, snaps, injuries, rosters)
             _apply_rz_total_residual(pred, targets, units)
             from gbsv_nfl.pipeline.board_projection import publish_public_projection
@@ -851,6 +894,8 @@ def _stats_ensemble_predictions(
             home_spread = -rec.spread_line if rec.spread_line is not None else None
             pred = attach_market_comparison(pred, home_spread, rec.total_line)
             pred["weather_input"] = _weather_input(rec, forecasts.get(pred["game_id"]))
+            pred["weather_freshness"] = weather_freshness(pred["weather_input"], now)
+            pred["source_retrieval"] = provenance
             g = rec.game
             pred["availability_input"] = {
                 "injury_report": (

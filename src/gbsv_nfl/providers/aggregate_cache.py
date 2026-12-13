@@ -81,5 +81,12 @@ def cached_aggregate(
     return data
 
 
+def aggregate_built_at(name: str, season: int | None) -> datetime | None:
+    """Timestamp of the aggregate actually loaded by this process (not provider publish time)."""
+    key = f"{name}_{season if season is not None else 'all'}"
+    hit = _MEMORY.get(key)
+    return None if hit is None else hit[0]
+
+
 def clear_memory_cache() -> None:
     _MEMORY.clear()

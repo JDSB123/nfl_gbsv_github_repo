@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -6,6 +7,9 @@ from gbsv_nfl.pipeline.source_coverage import (
     build_coverage_index,
     game_source_coverage,
     publish_prediction_confidence,
+    retrieval_provenance,
+    source_coverage_summary,
+    weather_freshness,
 )
 
 
@@ -55,3 +59,43 @@ def test_prediction_confidence_is_not_market_edge() -> None:
     assert half["stats_home_win_probability"] == 0.59
     assert fg["reliability_grade"] is None
     assert fg["data_status"] == "DEGRADED"
+
+
+def test_retrieval_timestamp_is_not_provider_publish_timestamp() -> None:
+    now = datetime(2026, 12, 13, 18, tzinfo=UTC)
+    result = retrieval_provenance(now - timedelta(minutes=20), now)
+    assert result["age_seconds"] == 1200
+    assert result["provider_published_at_utc"] is None
+    assert retrieval_provenance(None, now)["age_seconds"] is None
+
+
+def test_weather_freshness_rejects_unknown_and_future_timestamps() -> None:
+    now = datetime(2026, 12, 13, 18, tzinfo=UTC)
+    weather = {"source": "virtual_crossing_forecast"}
+    assert weather_freshness(weather, now)["status"] == "UNKNOWN"
+    weather["ingested_at_utc"] = (now + timedelta(minutes=1)).isoformat()
+    assert weather_freshness(weather, now)["status"] == "UNKNOWN"
+    weather["ingested_at_utc"] = (now - timedelta(hours=6)).isoformat()
+    assert weather_freshness(weather, now)["status"] == "FRESH"
+    weather["ingested_at_utc"] = (now - timedelta(hours=7)).isoformat()
+    assert weather_freshness(weather, now)["status"] == "STALE"
+
+
+def test_stale_outdoor_weather_degrades_data_status() -> None:
+    preview: dict[str, Any] = {"home_win_prob": 0.72, "weather_integrity_status": "AVAILABLE"}
+    prediction = {
+        "source_coverage": {"status": "CURRENT"},
+        "weather_freshness": {"status": "STALE"},
+        "availability_input": {"injury_report": True},
+    }
+    publish_prediction_confidence(preview, prediction)
+    assert preview["prediction_confidence"]["data_status"] == "DEGRADED"
+
+
+def test_source_summary_distinguishes_unknown_from_current() -> None:
+    result = source_coverage_summary([
+        {"game": {"game_id": "one"}, "prediction": {"source_coverage": {"status": "LAGGING"}}},
+        {"game": {"game_id": "two"}, "prediction": None},
+    ])
+    assert result["prior_week_coverage_counts"] == {"CURRENT": 0, "LAGGING": 1, "UNKNOWN": 1}
+    assert result["lagging_game_ids"] == ["one"]

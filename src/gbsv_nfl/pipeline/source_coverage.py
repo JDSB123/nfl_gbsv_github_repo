@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from gbsv_nfl.models.stats_ensemble import GameRow
 from gbsv_nfl.models.stats_joint import _t as canonical_team
+from gbsv_nfl.pipeline.forecast_weather import FILL_REFRESH_AFTER, SOURCE
 
 CoverageIndex = dict[str, dict[str, set[int]]]
 
@@ -72,6 +74,62 @@ def game_source_coverage(target: GameRow, index: CoverageIndex) -> dict[str, Any
     }
 
 
+def retrieval_provenance(stamp: datetime | None, now: datetime) -> dict[str, Any]:
+    """Describe retrieval/aggregate creation, never claim the provider published at that time."""
+    age = None if stamp is None else (now - stamp).total_seconds()
+    return {
+        "retrieved_or_built_at_utc": None if stamp is None else stamp.isoformat(),
+        "age_seconds": None if age is None or age < 0 else round(age, 1),
+        "provider_published_at_utc": None,
+    }
+
+
+def weather_freshness(weather: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    """Classify forecast age using the same six-hour refresh target as the weather worker."""
+    stamp: datetime | None = None
+    raw = weather.get("ingested_at_utc")
+    if weather.get("source") == SOURCE and isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw)
+            if parsed.tzinfo is not None:
+                stamp = parsed.astimezone(UTC)
+        except ValueError:
+            pass
+    age = None if stamp is None else (now - stamp).total_seconds()
+    if age is None or age < 0:
+        status = "UNKNOWN"
+    elif age > FILL_REFRESH_AFTER.total_seconds():
+        status = "STALE"
+    else:
+        status = "FRESH"
+    return {
+        **retrieval_provenance(stamp, now),
+        "status": status,
+        "max_age_seconds": FILL_REFRESH_AFTER.total_seconds(),
+    }
+
+
+def source_coverage_summary(games: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Board-wide counts of the actual game diagnostics; unknown is not current."""
+    counts: dict[str, int] = {"CURRENT": 0, "LAGGING": 0, "UNKNOWN": 0}
+    weather: dict[str, int] = {}
+    lagging: list[str] = []
+    for entry in games:
+        pred = entry.get("prediction") or {}
+        status = (pred.get("source_coverage") or {}).get("status", "UNKNOWN")
+        status = status if status in counts else "UNKNOWN"
+        counts[status] += 1
+        if status == "LAGGING":
+            lagging.append(str((entry.get("game") or {}).get("game_id", "")))
+        wx = (pred.get("weather_freshness") or {}).get("status", "UNKNOWN")
+        weather[wx] = weather.get(wx, 0) + 1
+    return {
+        "prior_week_coverage_counts": counts,
+        "lagging_game_ids": lagging,
+        "weather_freshness_counts": weather,
+    }
+
+
 def publish_prediction_confidence(
     preview: dict[str, Any], prediction: dict[str, Any] | None
 ) -> None:
@@ -84,16 +142,22 @@ def publish_prediction_confidence(
     coverage = pred.get("source_coverage") or {}
     report = (pred.get("availability_input") or {}).get("injury_report")
     status = coverage.get("status", "UNKNOWN")
+    wx = (pred.get("weather_freshness") or {}).get("status", "UNKNOWN")
     blocked = (
         preview.get("qb_integrity_status") == "BLOCKED"
         or preview.get("weather_integrity_status") == "BLOCKED"
         or status == "LAGGING"
+        or (preview.get("weather_integrity_status") == "AVAILABLE" and wx == "STALE")
     )
     data_status = (
         "DEGRADED"
         if blocked
         else "PRIOR_WEEK_COVERED"
-        if status == "CURRENT" and report is True
+        if status == "CURRENT"
+        and report is True
+        and (
+            preview.get("weather_integrity_status") != "AVAILABLE" or wx == "FRESH"
+        )
         else "UNVERIFIED"
     )
     rows = [("FG", preview)]
