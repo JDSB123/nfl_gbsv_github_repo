@@ -209,6 +209,7 @@ def replay_season(
     hide_scores: bool = True,
 ) -> pd.DataFrame:
     """Replay every completed week of ``season`` (through ``max_week``) on point-in-time data."""
+    from gbsv_nfl.models.player_production_research import aggregate_players, player_form_features
     from gbsv_nfl.models.recent_form_research import flatten_recent_form
     from gbsv_nfl.pipeline.recent_form import recent_team_form
 
@@ -239,6 +240,10 @@ def replay_season(
         parse_depth_csv(depth_2026.read_bytes())
         if s == 2026 and depth_2026 is not None and depth_2026.is_file()
         else ()
+    )
+    player_games = (
+        aggregate_players((cache / f"pbp_{s}.csv.gz").read_bytes())
+        if mode == "pregame" else {}
     )
     venues = dict(zip(games.game_id, games.stadium_id, strict=False))
     out: list[dict[str, Any]] = []
@@ -273,12 +278,14 @@ def replay_season(
             )
         ev = extra_fn(hist, tg, venues) if extra_fn is not None else {}
         form = recent_team_form(tg, hist, te) if mode == "pregame" else {}
+        target_by_id = {t.game_id: t for t in tg}
         for p in preds:
             rec = _record(p, s, int(w), mode, ev)
             if mode != "scores":
                 rec.update(served_stages(p, tg, qe, sn, ij, un))
             if mode == "pregame":
                 rec.update(flatten_recent_form(form[p["game_id"]]))
+                rec.update(player_form_features(target_by_id[p["game_id"]], hist, player_games))
             out.append(rec)
         if log is not None:
             log(f"{s} {w} {len(preds)}")

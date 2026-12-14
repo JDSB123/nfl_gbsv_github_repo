@@ -87,8 +87,22 @@ def evaluate_recent_form(frame: pd.DataFrame) -> dict[str, Any]:
     Both comparators use exactly the same games; no selection on test or holdout.
     Historical replay and the active baseline are not certified live predictions.
     """
+    return evaluate_feature_residuals(
+        frame, FEATURES, protocol="recent_form_fixed_split_v1",
+        coverage_policy="both teams complete all 3/5/8-game windows and both PBP directions",
+    )
+
+
+def evaluate_feature_residuals(
+    frame: pd.DataFrame,
+    features: tuple[str, ...],
+    *,
+    protocol: str,
+    coverage_policy: str,
+) -> dict[str, Any]:
+    """Shared fixed-split experiment. Feature sets are specified before looking at results."""
     policy: dict[str, Any] = {
-        "protocol": "recent_form_fixed_split_v1",
+        "protocol": protocol,
         "promotion_eligible": False,
         "train_end": TRAIN_END,
         "test_seasons": list(TEST_SEASONS),
@@ -96,17 +110,17 @@ def evaluate_recent_form(frame: pd.DataFrame) -> dict[str, Any]:
         "ridge_alpha": RIDGE_ALPHA,
         "min_train_games": MIN_TRAIN_GAMES,
         "min_evaluation_games": MIN_EVALUATION_GAMES,
-        "coverage_policy": "both teams complete all 3/5/8-game windows and both PBP directions",
+        "coverage_policy": coverage_policy,
         "baseline": "pregame replay served projection; existing coefficients may be in-sample",
-        "features": list(FEATURES),
+        "features": list(features),
     }
-    required = ("game_id", "season", "mode", *BASE, *LABELS, *FEATURES)
+    required = ("game_id", "season", "mode", *BASE, *LABELS, *features)
     if not set(required) <= set(frame.columns):
         return {**policy, "status": "UNAVAILABLE", "reason": "missing replay columns"}
     rows = frame.loc[frame["mode"] == "pregame", list(required)].copy()
     if rows["game_id"].duplicated().any():
         raise ValueError("recent form replay contains duplicate game IDs")
-    numbers = (*BASE, *LABELS, *FEATURES)
+    numbers = (*BASE, *LABELS, *features)
     vals = rows.loc[:, list(numbers)].apply(pd.to_numeric, errors="coerce")
     valid = np.isfinite(vals.to_numpy(dtype=float)).all(axis=1)
     rows.loc[:, list(numbers)] = vals
@@ -114,7 +128,7 @@ def evaluate_recent_form(frame: pd.DataFrame) -> dict[str, Any]:
     train = rows.loc[train_mask & valid]
     if len(train) < MIN_TRAIN_GAMES:
         return {**policy, "status": "INSUFFICIENT_TRAINING", "train_games": len(train)}
-    x = train.loc[:, list(FEATURES)].to_numpy(dtype=float)
+    x = train.loc[:, list(features)].to_numpy(dtype=float)
     mean, sd = x.mean(axis=0), x.std(axis=0)
     sd = np.where(sd > 1e-9, sd, 1.0)
     z = (x - mean) / sd
@@ -138,7 +152,7 @@ def evaluate_recent_form(frame: pd.DataFrame) -> dict[str, Any]:
             "status": "DESCRIPTIVE" if n >= MIN_EVALUATION_GAMES else "INSUFFICIENT",
         }
         if n:
-            x_eval = cohort.loc[:, list(FEATURES)].to_numpy(dtype=float)
+            x_eval = cohort.loc[:, list(features)].to_numpy(dtype=float)
             baseline = cohort.loc[:, list(BASE)].to_numpy(dtype=float)
             labels = cohort.loc[:, list(LABELS)].to_numpy(dtype=float)
             candidate = baseline + intercept + ((x_eval - mean) / sd) @ weights
